@@ -1,0 +1,64 @@
+name: Build Make Noise Stage 1 (Windows)
+
+# NOTE: GitHub only discovers workflows at the REPOSITORY root.
+# This file lives in stage1/.github/workflows/ as prepared; when creating the
+# GitHub repo, either make stage1/ the repo root, or copy this file to
+# <repo-root>/.github/workflows/ and set working-directory to the stage1 path.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain versions
+        shell: pwsh
+        run: |
+          cmake --version
+          git --version
+
+      - name: Configure (CMake, Visual Studio 2022, x64; JUCE fetched by CMake FetchContent)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 2>&1 | Tee-Object -FilePath artifact/configure.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Release x64 (MSVC)
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath artifact/build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect .exe + logs
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if ($exe) {
+            Copy-Item $exe.FullName artifact/
+            Write-Host "Collected: $($exe.FullName)"
+          } else {
+            Write-Warning "No Release .exe found under build/ (see build.log)"
+          }
+          Get-ChildItem artifact | Format-Table Name, Length
+
+      - name: Upload artifact (.exe + logs)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MakeNoiseStage1-Windows-Release-x64
+          path: artifact/
+          if-no-files-found: warn
+          retention-days: 30
