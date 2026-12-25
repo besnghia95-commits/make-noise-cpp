@@ -8,7 +8,7 @@ MainComponent::MainComponent(){
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
-              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel,(juce::Component*)&autoPeqButton,(juce::Component*)&subMapButton,(juce::Component*)&subBox,(juce::Component*)&giaoThoaButton}) addAndMakeVisible(c);
+              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel,(juce::Component*)&autoPeqButton,(juce::Component*)&subMapButton,(juce::Component*)&subBox,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton}) addAndMakeVisible(c);
  backendBox.addItemList({"WinMM","WASAPI Shared","WASAPI Exclusive","ASIO"},1); backendBox.setSelectedId(4);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
@@ -19,6 +19,12 @@ MainComponent::MainComponent(){
  tfLabel.setText("TF: Delay 0.00 ms",juce::dontSendNotification);
  engineBox.addItemList({"1 engine","2 engine","3 engine","4 engine"},1); engineBox.setSelectedId(1);
  engineBox.onChange=[this]{engineCount=engineBox.getSelectedId(); saveSettings();};
+ tfSelBox.addItemList({"TF1 xanh","TF2 cam","TF3 hồng","TF4 trắng"},1); tfSelBox.setSelectedId(1);
+ tfAvgBox.addItemList({"Avg 4","Avg 8","Avg 16","Avg 32"},1); tfAvgBox.setSelectedId(3);
+ tfAvgBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; engine.tfSettings[i].avgDepth=1<<(tfAvgBox.getSelectedId()+1);
+  engine.tfSettings[i].bandsPerOctave=octBox.getSelectedId()==1?3:(octBox.getSelectedId()==3?12:6); saveSettings();};
+ tfEnableButton.onClick=[this]{int i=tfSelBox.getSelectedId()-1; engine.tfSettings[i].enabled=!engine.tfSettings[i].enabled;
+  tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?" bật":" tắt"),juce::dontSendNotification); saveSettings();};
  genBox.addItemList({"Pink","Sine 1kHz","Vuông 1kHz (cảnh báo)","Sweep 10s"},1); genBox.setSelectedId(1);
  genBox.onChange=[this]{engine.setGenerator(genBox.getSelectedId()-1,1000,-48);};
  genLabel.setText("Generator -48 dBFS, không tự phát",juce::dontSendNotification);
@@ -60,7 +66,7 @@ MainComponent::MainComponent(){
   genLabel.setText("Cực tính: tương quan Mea/Ref "+juce::String(c,2)+(c>0.3?" — cùng cực":(c<-0.3?" — NGƯỢC CỰC":" — chưa rõ, phát Pink kiểm tra")),juce::dontSendNotification);};
  captureAllButton.onClick=[this]{juce::String meta="Capture All "+juce::Time::getCurrentTime().toString(true,true)+": ";
   for(int i=0;i<engineCount;++i){captureTFs[i]=lastTFs[i];
-   meta+="TF"+juce::String(i+1)+" Delay "+juce::String(tfDelayMs+engine.tfSettings[i].delayMs,2)+"ms Avg"+juce::String(engine.tfSettings[i].avgDepth)+" | ";}
+   captureMeta[i]="TF"+juce::String(i+1)+" "+juce::Time::getCurrentTime().toString(true,true); meta+=captureMeta[i]+" Delay "+juce::String(tfDelayMs+engine.tfSettings[i].delayMs,2)+"ms Avg"+juce::String(engine.tfSettings[i].avgDepth)+" | ";}
   hasCapture=true; result.setText(meta,juce::dontSendNotification); saveSettings();};
  findDelayButton.onClick=[this]{ if(analyzing.exchange(true)) return;
   juce::Thread::launch([this]{ auto r=engine.analyzeLoopback();
@@ -119,7 +125,9 @@ void MainComponent::updateButtons(){
 }
 void MainComponent::timerCallback(){updateButtons();
  int bands=octBox.getSelectedId()==1?3:(octBox.getSelectedId()==3?12:6);
- lastFrame=engine.spectrum(bands); lastTF=engine.tf(tfDelayMs); for(int i=0;i<engineCount;++i)lastTFs[i]=engine.tf(tfDelayMs,i);
+ lastFrame=engine.spectrum(bands,tfSelBox.getSelectedId()-1);
+ for(int i=0;i<engineCount;++i) if(engine.tfSettings[i].enabled) lastTFs[i]=engine.tf(tfDelayMs,i);
+ lastTF=lastTFs[0];
  if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
   if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
  splLabel.setText("SPL tuong doi (A): "+juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+" dBFS (chua calibrator, Cal Offset 0)",juce::dontSendNotification);
@@ -154,7 +162,7 @@ void MainComponent::resized(){
  polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);autoPeqButton.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);subBox.setBounds(row.removeFromLeft(90));row.removeFromLeft(8);subMapButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);giaoThoaButton.setBounds(row.removeFromLeft(190));row.removeFromLeft(8);genLabel.setBounds(row);
  area.removeFromTop(6); scopeArea=area.removeFromTop(70); area.removeFromTop(6);
  row=area.removeFromTop(36); findDelayButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);
- captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);engineBox.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);captureAllButton.setBounds(row.removeFromLeft(160));row.removeFromLeft(8);tfLabel.setBounds(row);
+ captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);engineBox.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);captureAllButton.setBounds(row.removeFromLeft(150));row.removeFromLeft(8);tfSelBox.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);tfAvgBox.setBounds(row.removeFromLeft(90));row.removeFromLeft(8);tfEnableButton.setBounds(row.removeFromLeft(100));row.removeFromLeft(8);tfLabel.setBounds(row);
  area.removeFromTop(8); tfArea=area.removeFromTop(140); area.removeFromTop(8);
  result.setBounds(area.removeFromBottom(64));
 }
@@ -213,7 +221,7 @@ void MainComponent::paint(juce::Graphics& g){
  if(hasCapture) drawTF(captureTF,juce::Colours::yellow,false);
  {juce::Colour cols[4]={juce::Colours::limegreen,juce::Colours::orange,juce::Colours::magenta,juce::Colours::white};
   for(int i=1;i<engineCount;++i)drawTF(lastTFs[i],cols[i],false);
-  if(hasCapture)for(int i=0;i<engineCount;++i)drawTF(captureTFs[i],juce::Colours::yellow,false);}
+  if(hasCapture)for(int i=0;i<engineCount;++i)drawTF(captureTFs[i],cols[i].withAlpha(0.55f),false);}
  g.setColour(juce::Colours::white);
  g.drawText("TF Mag xanh / Phase cyan / Capture vang",tfArea.getX()+6,tfArea.getY()+4,420,18,juce::Justification::centredLeft);
  auto& m=engine.meters(); int y=tfArea.getBottom()+12;
@@ -238,7 +246,11 @@ void MainComponent::saveSettings(){
  obj->setProperty("delayMs",tfDelayMs); obj->setProperty("backend",backendBox.getSelectedId());
  obj->setProperty("rate",rateBox.getSelectedId()); obj->setProperty("buffer",bufferBox.getSelectedId());
  for(int i=0;i<4;++i){obj->setProperty("tfDelay"+juce::String(i),engine.tfSettings[i].delayMs);
-  obj->setProperty("tfAvg"+juce::String(i),engine.tfSettings[i].avgDepth);}
+  obj->setProperty("tfAvg"+juce::String(i),engine.tfSettings[i].avgDepth);
+  obj->setProperty("tfOct"+juce::String(i),engine.tfSettings[i].bandsPerOctave);
+  obj->setProperty("tfOn"+juce::String(i),engine.tfSettings[i].enabled);
+  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]);}
+ obj->setProperty("inputId",inputBox.getSelectedId()); obj->setProperty("outputId",outputBox.getSelectedId());
  auto f=settingsFile(); auto tmp=f.getSiblingFile("settings.tmp.json"); auto bak=f.getSiblingFile("settings.bak.json");
  if(f.existsAsFile()) f.copyFileTo(bak);
  tmp.replaceWithText(juce::JSON::toString(juce::var(obj)));
@@ -251,7 +263,10 @@ void MainComponent::loadSettings(){
   if(bak.existsAsFile()) v=juce::JSON::parse(bak.loadFileAsString());}
  if(!v.isObject())return;
  for(int i=0;i<4;++i){engine.tfSettings[i].delayMs=(double)v.getProperty("tfDelay"+juce::String(i),0.0);
-  engine.tfSettings[i].avgDepth=juce::jlimit(1,64,(int)v.getProperty("tfAvg"+juce::String(i),16));}
+  engine.tfSettings[i].avgDepth=juce::jlimit(1,64,(int)v.getProperty("tfAvg"+juce::String(i),16));
+  engine.tfSettings[i].bandsPerOctave=(int)v.getProperty("tfOct"+juce::String(i),6);
+  engine.tfSettings[i].enabled=(bool)v.getProperty("tfOn"+juce::String(i),true);
+  captureMeta[i]=v.getProperty("captureMeta"+juce::String(i),"").toString();}
  octBox.setSelectedId((int)v.getProperty("oct",2)); engineCount=juce::jlimit(1,4,(int)v.getProperty("engines",1));
  engineBox.setSelectedId(engineCount); tfDelayMs=(double)v.getProperty("delayMs",0.0);
  backendBox.setSelectedId((int)v.getProperty("backend",4)); rateBox.setSelectedId((int)v.getProperty("rate",2));

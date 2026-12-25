@@ -26,15 +26,15 @@ public:
  TFSettings tfSettings[4];
  TFFrame tf(double delayMs,int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,delayMs+st.delayMs,st.avgDepth);}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
- SpectrumFrame spectrum(int bandsPerOctave){return spectrumEngine.compute(bandsPerOctave);}
- void resetSpectrumPeak(){spectrumEngine.resetPeak();}
- juce::String spectrumGolden(){return juce::String(spectrumEngine.goldenSelfTest());}
+ SpectrumFrame spectrum(int bandsPerOctave,int idx=0){return spectrumEngines[idx&3].compute(bandsPerOctave);}
+ void resetSpectrumPeak(){for(auto&e:spectrumEngines)e.resetPeak();}
+ juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
 private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  PinkNoise pink{42}; // mono, same sample L/R correlated
  std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeL,scopeR; std::atomic<double> pinkDb{-48.0};
- LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngine; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
+ LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }

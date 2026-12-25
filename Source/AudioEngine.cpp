@@ -18,7 +18,7 @@ static bool sameDeviceName(const juce::String& a,const juce::String& b){
  for(auto& t:ta) if(tb.count(t)) return true;
  return false;
 }
-AudioEngine::AudioEngine(){analyzer.prepare(48000);spectrumEngine.prepare(48000);for(auto&e:tfEngines)e.prepare(48000);}
+AudioEngine::AudioEngine(){analyzer.prepare(48000);for(auto&e:spectrumEngines)e.prepare(48000);for(auto&e:tfEngines)e.prepare(48000);}
 std::vector<DeviceInfo> AudioEngine::listAllDevices(){
  std::vector<DeviceInfo> all;
  std::unique_ptr<IAudioBackend> backends[]={makeWinMmBackend(),makeWasapiBackend(false),makeWasapiBackend(true),makeAsioBackend()};
@@ -30,7 +30,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail("Chặn: thu/phát khác backend/clock");
  if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail("Chặn: ASIO thu/phát phải cùng driver/clock");
  if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail("Chặn: thu/phát khác thiết bị, khác clock (loopback GĐ1 yêu cầu cùng soundcard)");
- config=cfg; analyzer.prepare(cfg.sampleRate); analyzer.clear(); spectrumEngine.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
+ config=cfg; analyzer.prepare(cfg.sampleRate); analyzer.clear(); for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
  switch(cfg.input.backend){
   case BackendKind::WinMM: backend=makeWinMmBackend(); break;
   case BackendKind::WasapiShared: backend=makeWasapiBackend(false); break;
@@ -72,6 +72,6 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
   polCorr=(xx>1e-12&&yy>1e-12)?xy/std::sqrt(xx*yy):0;
   scopeL.assign(inL,inL+std::min(frames,1024)); scopeR.assign(inR,inR+std::min(frames,1024));}
  analyzer.push(inL,inR,frames); // Mea=In1, Ref=In2
- spectrumEngine.push(inL,frames); for(auto&e:tfEngines)e.push(inL,inR,frames); // RTA tu In1 Mea
+ for(auto&e:spectrumEngines)e.push(inL,frames); for(auto&e:tfEngines)e.push(inL,inR,frames); // RTA tu In1 Mea
 }
 }
