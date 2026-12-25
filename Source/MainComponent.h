@@ -13,9 +13,9 @@ private:
  juce::Label title,status,result;
  juce::ComboBox backendBox,inputBox,outputBox,rateBox,bufferBox,octBox;
  juce::Label cursorLabel,splLabel; juce::TextButton peakResetButton{"Xoa Peak"};
- mn::SpectrumFrame lastFrame; juce::Rectangle<int> rtaArea,spectroArea;
+ mn::SpectrumFrame lastFrame; mn::TFFrame lastTF,captureTF; double tfDelayMs=0; bool hasCapture=false; juce::Rectangle<int> rtaArea,spectroArea,tfArea;
  std::vector<std::vector<double>> spectroHistory;
- juce::TextButton refreshButton{"Làm mới thiết bị"},openButton{"Mở thiết bị"},startButton{"Chạy"},
+ juce::TextButton findDelayButton{"Tìm độ trễ TF"},captureTFButton{"Chụp TF"}; juce::Label tfLabel; juce::TextButton refreshButton{"Làm mới thiết bị"},openButton{"Mở thiết bị"},startButton{"Chạy"},
   stopButton{"Dừng"},pinkButton{"Bật Pink -48 dBFS"},pink24Button{"Loopback Pink -24 dBFS (ngắt loa!)"},
   analyzeButton{"Phân tích loopback"},goldenButton{"Golden tự kiểm"};
  std::atomic<bool> analyzing{false};

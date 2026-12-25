@@ -4,6 +4,7 @@
 #include "PinkNoise.h"
 #include "LoopbackAnalyzer.h"
 #include "SpectrumEngine.h"
+#include "TFEngine.h"
 namespace mn {
 class AudioEngine{
 public:
@@ -17,6 +18,8 @@ public:
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
+ TFFrame tf(double delayMs){return tfEngine.compute(6,delayMs,16);}
+ juce::String tfGolden(){return juce::String(tfEngine.goldenSelfTest());}
  SpectrumFrame spectrum(int bandsPerOctave){return spectrumEngine.compute(bandsPerOctave);}
  void resetSpectrumPeak(){spectrumEngine.resetPeak();}
  juce::String spectrumGolden(){return juce::String(spectrumEngine.goldenSelfTest());}
@@ -26,6 +29,6 @@ private:
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  PinkNoise pink{42}; // mono, same sample L/R correlated
  std::atomic<bool> pinkOn{false}; std::atomic<double> pinkDb{-48.0};
- LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngine; juce::String lastStatus{"Chưa mở thiết bị"};
+ LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngine; TFEngine tfEngine; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }

@@ -2,13 +2,13 @@
 #include <cmath>
 static juce::String dbText(float v){return v>1e-6?juce::String(20*std::log10(v),1)+" dBFS":"-inf dBFS";}
 MainComponent::MainComponent(){
- title.setText("MAKE NOISE — Giai đoạn 2: Spectrum/RTA + Spectrograph + SPL (giữ GĐ1)",juce::dontSendNotification);
+ title.setText("MAKE NOISE — Giai đoạn 3: TF + Spectrum/RTA + SPL (giữ GĐ1-2)",juce::dontSendNotification);
  title.setFont(juce::FontOptions(20.0f,juce::Font::bold)); addAndMakeVisible(title);
  for(auto* c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
-              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton}) addAndMakeVisible(c);
+              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel}) addAndMakeVisible(c);
  backendBox.addItemList({"WinMM","WASAPI Shared","WASAPI Exclusive","ASIO"},1); backendBox.setSelectedId(4);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
@@ -16,6 +16,12 @@ MainComponent::MainComponent(){
  cursorLabel.setText("Con tro: re chuot tren RTA",juce::dontSendNotification);
  splLabel.setText("SPL tuong doi (A): -- dB (chua calibrator)",juce::dontSendNotification);
  peakResetButton.onClick=[this]{engine.resetSpectrumPeak();};
+ tfLabel.setText("TF: Delay 0.00 ms",juce::dontSendNotification);
+ findDelayButton.onClick=[this]{ if(analyzing.exchange(true)) return;
+  juce::Thread::launch([this]{ auto r=engine.analyzeLoopback();
+   juce::MessageManager::callAsync([this,r]{analyzing=false;tfDelayMs=r.delayMs;
+    tfLabel.setText("TF: Delay "+juce::String(tfDelayMs,2)+" ms (Find Delay)",juce::dontSendNotification);updateButtons();}); }); };
+ captureTFButton.onClick=[this]{captureTF=lastTF;hasCapture=captureTF.valid;};
  status.setText("Chưa mở thiết bị. Pink không tự phát.",juce::dontSendNotification);
  result.setText("Loopback: Out L -> In1 Mea, Out R -> In2 Ref. Ngắt loa trước Pink -24 dBFS.",juce::dontSendNotification);
  result.setJustificationType(juce::Justification::centredLeft);
@@ -34,7 +40,7 @@ MainComponent::MainComponent(){
   juce::Thread::launch([this]{ auto summary=engine.analyzeLoopback().summary;
    juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
  goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText("Đang chạy golden...",juce::dontSendNotification);
-  juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary+"\n"+engine.spectrumGolden();
+  juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary+"\n"+engine.spectrumGolden()+"\n"+engine.tfGolden();
    juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
  setSize(1180,860);
  refreshDevices(); updateButtons(); startTimerHz(20);
@@ -68,7 +74,7 @@ void MainComponent::updateButtons(){
 }
 void MainComponent::timerCallback(){updateButtons();
  int bands=octBox.getSelectedId()==1?3:(octBox.getSelectedId()==3?12:6);
- lastFrame=engine.spectrum(bands);
+ lastFrame=engine.spectrum(bands); lastTF=engine.tf(tfDelayMs);
  if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
   if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
  splLabel.setText("SPL tuong doi (A): "+juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+" dBFS (chua calibrator, Cal Offset 0)",juce::dontSendNotification);
@@ -97,8 +103,11 @@ void MainComponent::resized(){
  peakResetButton.setBounds(row.removeFromLeft(130)); row.removeFromLeft(8);
  cursorLabel.setBounds(row.removeFromLeft(420)); splLabel.setBounds(row);
  area.removeFromTop(8); status.setBounds(area.removeFromTop(26));
- rtaArea=area.removeFromTop(240); area.removeFromTop(8);
- spectroArea=area.removeFromTop(150); area.removeFromTop(8);
+ rtaArea=area.removeFromTop(170); area.removeFromTop(8);
+ spectroArea=area.removeFromTop(100); area.removeFromTop(8);
+ row=area.removeFromTop(36); findDelayButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);
+ captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);tfLabel.setBounds(row);
+ area.removeFromTop(8); tfArea=area.removeFromTop(180); area.removeFromTop(8);
  result.setBounds(area.removeFromBottom(64));
 }
 void MainComponent::paint(juce::Graphics& g){
@@ -130,8 +139,23 @@ void MainComponent::paint(juce::Graphics& g){
     g.setColour(juce::Colour::fromHSV((float)(0.66-0.66*f),0.9f,(float)(0.15+0.85*f),1.0f));
     g.fillRect(spectroArea.getX()+(int)(i*bw),y,juce::jmax(1,(int)bw),juce::jmax(1,(int)rh+1));}}
  }
+ // TF Magnitude (xanh, -24..+12dB) + Phase (cyan) + Coherence (do) + Capture (vang)
+ g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(tfArea);
+ g.setColour(juce::Colours::grey); g.drawRect(tfArea);
+ auto drawTF=[&](const mn::TFFrame& fr,juce::Colour magCol,bool phase){
+  if(!fr.valid||fr.centerHz.empty()) return; juce::Path path; bool started=false;
+  for(size_t i=0;i<fr.centerHz.size();++i){double f=std::log(fr.centerHz[i]/20.0)/std::log(1000.0);
+   int x=tfArea.getX()+(int)(f*tfArea.getWidth());
+   double v=phase?fr.phaseDeg[i]/180.0:juce::jlimit(-24.0,12.0,fr.magDb[i]);
+   int y=phase?tfArea.getCentreY()-(int)(v*tfArea.getHeight()/2)
+              :tfArea.getY()+(int)((12.0-v)/36.0*tfArea.getHeight());
+   if(!started){path.startNewSubPath((float)x,(float)y);started=true;}else path.lineTo((float)x,(float)y);}
+  g.setColour(magCol); g.strokePath(path,juce::PathStrokeType(1.6f));};
+ drawTF(lastTF,juce::Colours::limegreen,false); drawTF(lastTF,juce::Colours::cyan,true);
+ if(hasCapture) drawTF(captureTF,juce::Colours::yellow,false);
  g.setColour(juce::Colours::white);
- auto& m=engine.meters(); int y=spectroArea.getBottom()+12;
+ g.drawText("TF Mag xanh / Phase cyan / Capture vang",tfArea.getX()+6,tfArea.getY()+4,420,18,juce::Justification::centredLeft);
+ auto& m=engine.meters(); int y=tfArea.getBottom()+12;
  auto drawMeter=[&](const juce::String& label,float rms,float peak){
   g.drawText(label+" RMS "+dbText(rms)+"  Peak "+dbText(peak),16,y,520,22,juce::Justification::centredLeft);
   float frac=juce::jlimit(0.0f,1.0f,(20*std::log10(juce::jmax(rms,1e-6f))+60)/60);
