@@ -28,7 +28,7 @@ MainComponent::MainComponent(){
    for(size_t i=0;i<lastTF.centerHz.size();++i)if(lastTF.centerHz[i]>=60&&lastTF.centerHz[i]<=160&&lastTF.coherence[i]>=0.5&&lastTF.magDb[i]<bestDb){bestDb=lastTF.magDb[i];bestHz=lastTF.centerHz[i];}
    txt+="Giao Thoa: lõm nhất 60-160Hz tại "+juce::String(bestHz,0)+"Hz "+juce::String(bestDb,1)+"dB, gợi ý quét delay sub quanh điểm này. ";}
   else txt+="Giao Thoa: chưa có TF. ";
-  auto sp=engine.spectrum();
+  auto sp=engine.spectrum(6);
   if(sp.valid){size_t bi=0;for(size_t i=1;i<sp.bandDb.size();++i)if(sp.bandDb[i]>sp.bandDb[bi])bi=i;
    txt+="Chống hú: đỉnh RTA "+juce::String(sp.centerHz[bi],0)+"Hz "+juce::String(sp.bandDb[bi],1)+"dBFS, notch đề xuất Q8 -6dB (chỉ cảnh báo, nhập tay).";}
   result.setText(txt,juce::dontSendNotification); juce::SystemClipboard::copyTextToClipboard(txt);};
@@ -58,7 +58,10 @@ MainComponent::MainComponent(){
   juce::SystemClipboard::copyTextToClipboard(txt);};
  polarityButton.onClick=[this]{double c=engine.polarityCorrelation();
   genLabel.setText("Cực tính: tương quan Mea/Ref "+juce::String(c,2)+(c>0.3?" — cùng cực":(c<-0.3?" — NGƯỢC CỰC":" — chưa rõ, phát Pink kiểm tra")),juce::dontSendNotification);};
- captureAllButton.onClick=[this]{for(int i=0;i<engineCount;++i)captureTFs[i]=lastTFs[i];hasCapture=true;};
+ captureAllButton.onClick=[this]{juce::String meta="Capture All "+juce::Time::getCurrentTime().toString(true,true)+": ";
+  for(int i=0;i<engineCount;++i){captureTFs[i]=lastTFs[i];
+   meta+="TF"+juce::String(i+1)+" Delay "+juce::String(tfDelayMs+engine.tfSettings[i].delayMs,2)+"ms Avg"+juce::String(engine.tfSettings[i].avgDepth)+" | ";}
+  hasCapture=true; result.setText(meta,juce::dontSendNotification); saveSettings();};
  findDelayButton.onClick=[this]{ if(analyzing.exchange(true)) return;
   juce::Thread::launch([this]{ auto r=engine.analyzeLoopback();
    juce::MessageManager::callAsync([this,r]{analyzing=false;tfDelayMs=r.delayMs;
@@ -68,7 +71,7 @@ MainComponent::MainComponent(){
  result.setText("Loopback: Out L -> In1 Mea, Out R -> In2 Ref. Ngắt loa trước Pink -24 dBFS.",juce::dontSendNotification);
  result.setJustificationType(juce::Justification::centredLeft);
  refreshButton.onClick=[this]{refreshDevices();};
- backendBox.onChange=[this]{refreshDevices();};
+ backendBox.onChange=[this]{refreshDevices(); saveSettings();}; octBox.onChange=[this]{saveSettings();}; rateBox.onChange=[this]{saveSettings();}; bufferBox.onChange=[this]{saveSettings();};
  openButton.onClick=[this]{openSelected();};
  startButton.onClick=[this]{auto r=engine.start(); status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification); updateButtons();};
  stopButton.onClick=[this]{engine.stop(); status.setText(engine.status(),juce::dontSendNotification); updateButtons();};
@@ -87,7 +90,7 @@ MainComponent::MainComponent(){
  setSize(1180,860);
  refreshDevices(); loadSettings(); updateButtons(); startTimerHz(20);
 }
-MainComponent::~MainComponent(){stopTimer(); engine.close();}
+MainComponent::~MainComponent(){saveSettings(); stopTimer(); engine.close();}
 void MainComponent::refreshDevices(){
  devices=engine.listAllDevices(); inputBox.clear(); outputBox.clear();
  auto wanted=(mn::BackendKind)(backendBox.getSelectedId()-1); int inId=1,outId=1;
@@ -234,12 +237,21 @@ void MainComponent::saveSettings(){
  obj->setProperty("oct",octBox.getSelectedId()); obj->setProperty("engines",engineCount);
  obj->setProperty("delayMs",tfDelayMs); obj->setProperty("backend",backendBox.getSelectedId());
  obj->setProperty("rate",rateBox.getSelectedId()); obj->setProperty("buffer",bufferBox.getSelectedId());
- auto f=settingsFile(); auto tmp=f.getSiblingFile("settings.tmp.json");
- tmp.replaceWithText(juce::JSON::toString(juce::var(obj))); tmp.moveFileTo(f);
+ for(int i=0;i<4;++i){obj->setProperty("tfDelay"+juce::String(i),engine.tfSettings[i].delayMs);
+  obj->setProperty("tfAvg"+juce::String(i),engine.tfSettings[i].avgDepth);}
+ auto f=settingsFile(); auto tmp=f.getSiblingFile("settings.tmp.json"); auto bak=f.getSiblingFile("settings.bak.json");
+ if(f.existsAsFile()) f.copyFileTo(bak);
+ tmp.replaceWithText(juce::JSON::toString(juce::var(obj)));
+ if(juce::JSON::parse(tmp.loadFileAsString()).isObject()) tmp.moveFileTo(f);
 }
 void MainComponent::loadSettings(){
  auto f=settingsFile(); if(!f.existsAsFile())return;
- auto v=juce::JSON::parse(f.loadFileAsString()); if(!v.isObject())return;
+ auto v=juce::JSON::parse(f.loadFileAsString());
+ if(!v.isObject()){auto bak=f.getSiblingFile("settings.bak.json");
+  if(bak.existsAsFile()) v=juce::JSON::parse(bak.loadFileAsString());}
+ if(!v.isObject())return;
+ for(int i=0;i<4;++i){engine.tfSettings[i].delayMs=(double)v.getProperty("tfDelay"+juce::String(i),0.0);
+  engine.tfSettings[i].avgDepth=juce::jlimit(1,64,(int)v.getProperty("tfAvg"+juce::String(i),16));}
  octBox.setSelectedId((int)v.getProperty("oct",2)); engineCount=juce::jlimit(1,4,(int)v.getProperty("engines",1));
  engineBox.setSelectedId(engineCount); tfDelayMs=(double)v.getProperty("delayMs",0.0);
  backendBox.setSelectedId((int)v.getProperty("backend",4)); rateBox.setSelectedId((int)v.getProperty("rate",2));
