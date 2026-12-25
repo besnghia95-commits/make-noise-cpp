@@ -28,6 +28,7 @@ MainComponent::MainComponent(){
   engine.tfSettings[i].delayMs=vals[tfDelayBox.getSelectedId()-1]; saveSettings();};
  tfSelBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; auto&st=engine.tfSettings[i];
   tfAvgBox.setSelectedId(st.avgDepth<=4?1:(st.avgDepth<=8?2:(st.avgDepth<=16?3:4)),juce::dontSendNotification);
+  tfDelayBox.setSelectedId(st.delayMs<=-2?1:(st.delayMs<=-1?2:(st.delayMs<=0?3:(st.delayMs<=1?4:(st.delayMs<=2?5:6)))),juce::dontSendNotification);
   tfLabel.setText("TF"+juce::String(i+1)+" In1 Mea/In2 Ref Delay "+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?" bật":" tắt"),juce::dontSendNotification);};
  tfEnableButton.onClick=[this]{int i=tfSelBox.getSelectedId()-1; engine.tfSettings[i].enabled=!engine.tfSettings[i].enabled;
   tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?" bật":" tắt"),juce::dontSendNotification); saveSettings();};
@@ -263,13 +264,20 @@ void MainComponent::saveSettings(){
  obj->setProperty("inputDeviceId",ii>=0&&ii<(int)devices.size()?devices[(size_t)ii].id:juce::String());
  obj->setProperty("outputDeviceId",oo>=0&&oo<(int)devices.size()?devices[(size_t)oo].id:juce::String());
  for(int i=0;i<4;++i){juce::String mag; for(double v:captureTFs[i].magDb)mag+=juce::String(v,2)+",";
-  obj->setProperty("captureMag"+juce::String(i),mag);}
+  obj->setProperty("captureMag"+juce::String(i),mag);
+  juce::String hz,ph,co; for(double v:captureTFs[i].centerHz)hz+=juce::String(v,1)+",";
+  for(double v:captureTFs[i].phaseDeg)ph+=juce::String(v,1)+",";
+  for(double v:captureTFs[i].coherence)co+=juce::String(v,3)+",";
+  obj->setProperty("captureHz"+juce::String(i),hz); obj->setProperty("capturePhase"+juce::String(i),ph);
+  obj->setProperty("captureCoh"+juce::String(i),co);}
  auto f=settingsFile(); auto tmp=f.getSiblingFile("settings.tmp.json"); auto bak=f.getSiblingFile("settings.bak.json");
  if(f.existsAsFile()) f.copyFileTo(bak);
  tmp.replaceWithText(juce::JSON::toString(juce::var(obj)));
  if(juce::JSON::parse(tmp.loadFileAsString()).isObject()) tmp.moveFileTo(f);
 }
 void MainComponent::loadSettings(){
+ auto selectById=[this](juce::ComboBox&box,const juce::String&id){
+  for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
  auto f=settingsFile(); if(!f.existsAsFile())return;
  auto v=juce::JSON::parse(f.loadFileAsString());
  if(!v.isObject()){auto bak=f.getSiblingFile("settings.bak.json");
@@ -282,7 +290,13 @@ void MainComponent::loadSettings(){
   captureMeta[i]=v.getProperty("captureMeta"+juce::String(i),"").toString();
   auto mag=v.getProperty("captureMag"+juce::String(i),"").toString();
   if(mag.isNotEmpty()){captureTFs[i].magDb.clear(); for(auto&t:juce::StringArray::fromTokens(mag,",",""))if(t.isNotEmpty())captureTFs[i].magDb.push_back(t.getDoubleValue());
-   captureTFs[i].valid=!captureTFs[i].magDb.empty(); hasCapture=hasCapture||captureTFs[i].valid;}}
+   auto loadArr=[&](const char*key,std::vector<double>&out){out.clear();
+    for(auto&t:juce::StringArray::fromTokens(v.getProperty(juce::String(key)+juce::String(i),"").toString(),",",""))
+     if(t.isNotEmpty())out.push_back(t.getDoubleValue());};
+   loadArr("captureHz",captureTFs[i].centerHz); loadArr("capturePhase",captureTFs[i].phaseDeg);
+   loadArr("captureCoh",captureTFs[i].coherence);
+   captureTFs[i].valid=!captureTFs[i].magDb.empty()&&captureTFs[i].centerHz.size()==captureTFs[i].magDb.size();
+   hasCapture=hasCapture||captureTFs[i].valid;}}
  octBox.setSelectedId((int)v.getProperty("oct",2)); engineCount=juce::jlimit(1,4,(int)v.getProperty("engines",1));
  engineBox.setSelectedId(engineCount); tfDelayMs=(double)v.getProperty("delayMs",0.0);
  backendBox.setSelectedId((int)v.getProperty("backend",4)); rateBox.setSelectedId((int)v.getProperty("rate",2));
