@@ -26,11 +26,24 @@ jobs:
           cmake --version
           git --version
 
+      - name: Download Steinberg ASIO SDK (official)
+        shell: pwsh
+        run: |
+          $url = "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip"
+          Invoke-WebRequest -Uri $url -OutFile asiosdk.zip
+          Expand-Archive -Path asiosdk.zip -DestinationPath asiosdk-extract -Force
+          $hdr = Get-ChildItem -Path asiosdk-extract -Recurse -Filter iasiodrv.h | Select-Object -First 1
+          if (-not $hdr) { throw "iasiodrv.h not found in ASIO SDK zip" }
+          # iasiodrv.h lives in <sdk>/common/ -> sdk root is its grandparent
+          $sdkRoot = Split-Path (Split-Path $hdr.FullName -Parent) -Parent
+          Write-Host "ASIO SDK root: $sdkRoot"
+          "ASIO_SDK_PATH=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - name: Configure (CMake, Visual Studio 2022, x64; JUCE fetched by CMake FetchContent)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifact | Out-Null
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 2>&1 | Tee-Object -FilePath artifact/configure.log
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64 "-DASIO_SDK_PATH=$env:ASIO_SDK_PATH" 2>&1 | Tee-Object -FilePath artifact/configure.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Release x64 (MSVC)
