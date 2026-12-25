@@ -8,14 +8,14 @@ public:
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override;
 private:
- void timerCallback() override; void refreshDevices(); void openSelected(); void updateButtons();
+ void timerCallback() override; void saveSettings(); void loadSettings(); void refreshDevices(); void openSelected(); void updateButtons();
  mn::AudioEngine engine; std::vector<mn::DeviceInfo> devices;
  juce::Label title,status,result;
  juce::ComboBox backendBox,inputBox,outputBox,rateBox,bufferBox,octBox;
  juce::Label cursorLabel,splLabel; juce::TextButton peakResetButton{"Xoa Peak"};
- mn::SpectrumFrame lastFrame; mn::TFFrame lastTF,captureTF; double tfDelayMs=0; bool hasCapture=false; juce::Rectangle<int> rtaArea,spectroArea,tfArea;
+ mn::SpectrumFrame lastFrame; mn::TFFrame lastTF,captureTF; mn::TFFrame lastTFs[4],captureTFs[4]; int engineCount=1; double tfDelayMs=0; bool hasCapture=false; juce::Rectangle<int> rtaArea,spectroArea,tfArea;
  std::vector<std::vector<double>> spectroHistory;
- juce::TextButton findDelayButton{"Tìm độ trễ TF"},captureTFButton{"Chụp TF"}; juce::Label tfLabel; juce::TextButton refreshButton{"Làm mới thiết bị"},openButton{"Mở thiết bị"},startButton{"Chạy"},
+ juce::ComboBox engineBox; juce::TextButton captureAllButton{"Chụp tất cả TF"}; juce::TextButton findDelayButton{"Tìm độ trễ TF"},captureTFButton{"Chụp TF"}; juce::Label tfLabel; juce::TextButton refreshButton{"Làm mới thiết bị"},openButton{"Mở thiết bị"},startButton{"Chạy"},
   stopButton{"Dừng"},pinkButton{"Bật Pink -48 dBFS"},pink24Button{"Loopback Pink -24 dBFS (ngắt loa!)"},
   analyzeButton{"Phân tích loopback"},goldenButton{"Golden tự kiểm"};
  std::atomic<bool> analyzing{false};
