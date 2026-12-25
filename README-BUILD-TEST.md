@@ -76,3 +76,10 @@ Chưa biên dịch MSVC/Windows, chưa test soundcard thật — phê duyệt c�
 - Ring tăng 262144 -> 1048576 mẫu (1<<20): đủ 5 giây ở 96kHz (480000) và tới 192kHz (960000), không đọc dữ liệu đã ghi đè.
 - Avg 16: 16 segment 8192 mẫu rải đều trên 5 giây, trung bình Sxy/Sxx/Syy; dải tần bước 1/6 Oct (100Hz-10kHz), làm mượt 3 dải kề (Magnitude/Coherence trung bình, Phase trung bình vector đơn vị).
 - Kiểm tra Linux stub JUCE: golden Delay 5.00ms, Magnitude 0.00dB, Phase 0.0°, Coherence 100.0%, dropped 0. Chưa biên dịch MSVC/Windows thật.
+
+## Giai đoạn 2 (2026-12-25, test máy thật để sau theo Nguyen)
+- Spectrum/RTA 1 engine từ In1 Mea: FFT 8192 Hann, Oct 1/3-1/6-1/12, cột xanh thang -12..-96 dBFS, Peak hold vàng (decay ~4dB/s, nút Xóa Peak).
+- Spectrograph 120 hàng, màu theo biên độ. Con trỏ log 20Hz-20kHz hiện Hz/dBFS/Peak.
+- SPL tương đối A-weighted, Cal Offset 0, chưa calibrator — không phải SPL tuyệt đối.
+- Golden Spectrum: sine 1000Hz peak -20dBFS -> dải đỉnh 1016Hz -23.0dBFS, RMS -23.0, SPL(A) -23.0 (chạy Linux, chưa test Windows/soundcard/loa thật).
+- Giữ Giai đoạn 1: WinMM/WASAPI/ASIO, Pink, Loopback. CI run10 GĐ1 ĐẠT CÓ ĐIỀU KIỆN, test 4 đường để sau.
