@@ -6,14 +6,26 @@ if(NOT WIN32)
   message(WARNING "Stage1 targets Windows/MSVC x64; configure only for source inspection on other OS")
 endif()
 include(FetchContent)
-# JUCE 9.0.4 per Stage0 proposal; verify latest security patch + licence before release build.
-FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.4 GIT_SHALLOW TRUE)
+# JUCE 8.0.12: 9.0.4 triggered jassert in CI run3; verify licence before release build.
+FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.12 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 1" COMPANY_NAME "Make Noise")
 target_sources(MakeNoiseStage1 PRIVATE
   Source/Main.cpp Source/MainComponent.cpp Source/AudioEngine.cpp
   Source/WinMmBackend.cpp Source/WasapiBackend.cpp Source/AsioBackend.cpp
   Source/LoopbackAnalyzer.cpp) # PinkNoise header-only
+# ASIO SDK (Steinberg, downloaded separately - not redistributed in this repo).
+# Pass -DASIO_SDK_PATH=<sdk root containing common/iasiodrv.h> (CI does this).
+set(ASIO_SDK_PATH "" CACHE PATH "Root of Steinberg ASIO SDK (contains common/iasiodrv.h)")
+if(ASIO_SDK_PATH)
+  if(NOT EXISTS "${ASIO_SDK_PATH}/common/iasiodrv.h")
+    message(FATAL_ERROR "ASIO_SDK_PATH=${ASIO_SDK_PATH} but common/iasiodrv.h not found there")
+  endif()
+  target_include_directories(MakeNoiseStage1 PRIVATE "${ASIO_SDK_PATH}/common")
+  include_directories("${ASIO_SDK_PATH}/common") # JUCE module unity sources
+else()
+  message(WARNING "ASIO_SDK_PATH not set: JUCE_ASIO=1 build will fail on missing iasiodrv.h; download ASIO SDK from Steinberg and pass -DASIO_SDK_PATH=<sdk root>")
+endif()
 target_compile_definitions(MakeNoiseStage1 PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=1 JUCE_WASAPI=0 JUCE_DIRECTSOUND=0
   JUCE_DISPLAY_SPLASH_SCREEN=0)
