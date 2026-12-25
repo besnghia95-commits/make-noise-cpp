@@ -13,6 +13,10 @@ public:
  juce::Result open(const StreamConfig&);
  juce::Result start(); void stop(); void close();
  void setPinkEnabled(bool,double levelDbfs=-48.0);
+ void setGenerator(int type,double freqHz,double levelDbfs){genType=type;genFreq=freqHz;genDb=levelDbfs;}
+ int generatorType() const {return genType.load();}
+ double polarityCorrelation() const {return polCorr.load();}
+ std::vector<float> scopeMea() const {return scopeL;} std::vector<float> scopeRef() const {return scopeR;}
  bool pinkEnabled() const {return pinkOn.load();}
  double pinkLevelDbfs() const {return pinkDb.load();}
  MeterState& meters(){return meter;}
@@ -28,7 +32,7 @@ private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  PinkNoise pink{42}; // mono, same sample L/R correlated
- std::atomic<bool> pinkOn{false}; std::atomic<double> pinkDb{-48.0};
+ std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeL,scopeR; std::atomic<double> pinkDb{-48.0};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngine; TFEngine tfEngine; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }

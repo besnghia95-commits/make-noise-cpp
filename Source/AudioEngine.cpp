@@ -56,12 +56,21 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  for(int i=0;i<frames;++i){
   peakL=juce::jmax(peakL,std::abs(inL[i])); peakR=juce::jmax(peakR,std::abs(inR[i]));
   sumL+=(double)inL[i]*inL[i]; sumR+=(double)inR[i]*inR[i];
-  float s=on?juce::jlimit(-0.99f,0.99f,pink.next()*gain):0.0f; outL[i]=s; outR[i]=s; // identical L/R
+  float s=0.0f;
+  if(on){int gt=genType.load(); double g=dbToGain(genDb.load());
+   if(gt==0) s=juce::jlimit(-0.99f,0.99f,pink.next()*gain);
+   else if(gt==1){s=(float)(std::sin(genPhase)*g); genPhase+=2*3.141592653589793*genFreq.load()/config.sampleRate; if(genPhase>6.283185307)genPhase-=6.283185307;}
+   else if(gt==2){s=(float)((std::sin(genPhase)>=0?1:-1)*g*0.7); genPhase+=2*3.141592653589793*genFreq.load()/config.sampleRate; if(genPhase>6.283185307)genPhase-=6.283185307;}
+   else if(gt==3){double f=20*std::pow(1000.0,std::fmod(genPhase,10.0)/10.0); s=(float)(std::sin(2*3.141592653589793*f*genPhase)*g); genPhase+=1.0/config.sampleRate;}
+  } outL[i]=s; outR[i]=s; // identical L/R
   outPeakL=juce::jmax(outPeakL,std::abs(outL[i])); outPeakR=juce::jmax(outPeakR,std::abs(outR[i]));
  }
  meter.inPeakL=peakL; meter.inPeakR=peakR;
  meter.inRmsL=(float)std::sqrt(sumL/juce::jmax(1,frames)); meter.inRmsR=(float)std::sqrt(sumR/juce::jmax(1,frames));
  meter.outPeakL=outPeakL; meter.outPeakR=outPeakR; meter.frames+=(uint64_t)frames; if(backend) meter.xruns.store(backend->xruns());
+ {double xy=0,xx=0,yy=0;for(int i=0;i<frames;++i){xy+=(double)inL[i]*inR[i];xx+=(double)inL[i]*inL[i];yy+=(double)inR[i]*inR[i];}
+  polCorr=(xx>1e-12&&yy>1e-12)?xy/std::sqrt(xx*yy):0;
+  scopeL.assign(inL,inL+std::min(frames,1024)); scopeR.assign(inR,inR+std::min(frames,1024));}
  analyzer.push(inL,inR,frames); // Mea=In1, Ref=In2
  spectrumEngine.push(inL,frames); tfEngine.push(inL,inR,frames);for(auto&e:tfEngines)e.push(inL,inR,frames); // RTA tu In1 Mea
 }

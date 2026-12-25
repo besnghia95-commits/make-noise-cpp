@@ -2,13 +2,13 @@
 #include <cmath>
 static juce::String dbText(float v){return v>1e-6?juce::String(20*std::log10(v),1)+" dBFS":"-inf dBFS";}
 MainComponent::MainComponent(){
- title.setText("MAKE NOISE — Giai đoạn 4: Nhiều engine TF + tự lưu cài đặt (giữ GĐ1-3)",juce::dontSendNotification);
+ title.setText("MAKE NOISE — Giai đoạn 5: SPL + Function Generator + Oscilloscope + Cực tính",juce::dontSendNotification);
  title.setFont(juce::FontOptions(20.0f,juce::Font::bold)); addAndMakeVisible(title);
  for(auto* c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
-              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton}) addAndMakeVisible(c);
+              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel}) addAndMakeVisible(c);
  backendBox.addItemList({"WinMM","WASAPI Shared","WASAPI Exclusive","ASIO"},1); backendBox.setSelectedId(4);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
@@ -19,6 +19,11 @@ MainComponent::MainComponent(){
  tfLabel.setText("TF: Delay 0.00 ms",juce::dontSendNotification);
  engineBox.addItemList({"1 engine","2 engine","3 engine","4 engine"},1); engineBox.setSelectedId(1);
  engineBox.onChange=[this]{engineCount=engineBox.getSelectedId(); saveSettings();};
+ genBox.addItemList({"Pink","Sine 1kHz","Vuông 1kHz (cảnh báo)","Sweep 10s"},1); genBox.setSelectedId(1);
+ genBox.onChange=[this]{engine.setGenerator(genBox.getSelectedId()-1,1000,-48);};
+ genLabel.setText("Generator -48 dBFS, không tự phát",juce::dontSendNotification);
+ polarityButton.onClick=[this]{double c=engine.polarityCorrelation();
+  genLabel.setText("Cực tính: tương quan Mea/Ref "+juce::String(c,2)+(c>0.3?" — cùng cực":(c<-0.3?" — NGƯỢC CỰC":" — chưa rõ, phát Pink kiểm tra")),juce::dontSendNotification);};
  captureAllButton.onClick=[this]{for(int i=0;i<engineCount;++i)captureTFs[i]=lastTFs[i];hasCapture=true;};
  findDelayButton.onClick=[this]{ if(analyzing.exchange(true)) return;
   juce::Thread::launch([this]{ auto r=engine.analyzeLoopback();
@@ -106,11 +111,14 @@ void MainComponent::resized(){
  peakResetButton.setBounds(row.removeFromLeft(130)); row.removeFromLeft(8);
  cursorLabel.setBounds(row.removeFromLeft(420)); splLabel.setBounds(row);
  area.removeFromTop(8); status.setBounds(area.removeFromTop(26));
- rtaArea=area.removeFromTop(170); area.removeFromTop(8);
- spectroArea=area.removeFromTop(100); area.removeFromTop(8);
+ rtaArea=area.removeFromTop(130); area.removeFromTop(8);
+ spectroArea=area.removeFromTop(70); area.removeFromTop(8);
+ row=area.removeFromTop(36); genBox.setBounds(row.removeFromLeft(220));row.removeFromLeft(8);
+ polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);genLabel.setBounds(row);
+ area.removeFromTop(6); scopeArea=area.removeFromTop(70); area.removeFromTop(6);
  row=area.removeFromTop(36); findDelayButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);
  captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);engineBox.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);captureAllButton.setBounds(row.removeFromLeft(160));row.removeFromLeft(8);tfLabel.setBounds(row);
- area.removeFromTop(8); tfArea=area.removeFromTop(180); area.removeFromTop(8);
+ area.removeFromTop(8); tfArea=area.removeFromTop(140); area.removeFromTop(8);
  result.setBounds(area.removeFromBottom(64));
 }
 void MainComponent::paint(juce::Graphics& g){
@@ -142,6 +150,16 @@ void MainComponent::paint(juce::Graphics& g){
     g.setColour(juce::Colour::fromHSV((float)(0.66-0.66*f),0.9f,(float)(0.15+0.85*f),1.0f));
     g.fillRect(spectroArea.getX()+(int)(i*bw),y,juce::jmax(1,(int)bw),juce::jmax(1,(int)rh+1));}}
  }
+ // Oscilloscope Mea xanh / Ref cyan
+ g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(scopeArea);
+ g.setColour(juce::Colours::grey); g.drawRect(scopeArea);
+ auto drawScope=[&](std::vector<float> v,juce::Colour c){if(v.size()<2)return;juce::Path path;
+  for(size_t i=0;i<v.size();++i){int x=scopeArea.getX()+(int)(i*scopeArea.getWidth()/v.size());
+   int y=scopeArea.getCentreY()-(int)(juce::jlimit(-1.0f,1.0f,v[i])*scopeArea.getHeight()/2);
+   if(i==0)path.startNewSubPath((float)x,(float)y);else path.lineTo((float)x,(float)y);}
+  g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.2f));};
+ drawScope(engine.scopeMea(),juce::Colours::limegreen); drawScope(engine.scopeRef(),juce::Colours::cyan);
+ g.setColour(juce::Colours::white); g.drawText("Oscilloscope Mea/Ref",scopeArea.getX()+6,scopeArea.getY()+4,260,16,juce::Justification::centredLeft);
  // TF Magnitude (xanh, -24..+12dB) + Phase (cyan) + Coherence (do) + Capture (vang)
  g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(tfArea);
  g.setColour(juce::Colours::grey); g.drawRect(tfArea);
