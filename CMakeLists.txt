@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MakeNoiseStage1 VERSION 0.2.0 LANGUAGES C CXX)
+project(MakeNoiseStage1 VERSION 0.3.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT WIN32)
@@ -9,12 +9,12 @@ include(FetchContent)
 # JUCE 8.0.12: 9.0.4 triggered jassert in CI run3; verify licence before release build.
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.12 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
-juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 2" COMPANY_NAME "Make Noise")
+juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 3" COMPANY_NAME "Make Noise")
 juce_generate_juce_header(MakeNoiseStage1)
 target_sources(MakeNoiseStage1 PRIVATE
   Source/Main.cpp Source/MainComponent.cpp Source/AudioEngine.cpp
   Source/WinMmBackend.cpp Source/WasapiBackend.cpp Source/AsioBackend.cpp
-  Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp) # PinkNoise header-only
+  Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp Source/TFEngine.cpp) # PinkNoise header-only
 # ASIO SDK (Steinberg, downloaded separately - not redistributed in this repo).
 # Pass -DASIO_SDK_PATH=<sdk root containing common/iasiodrv.h> (CI does this).
 set(ASIO_SDK_PATH "" CACHE PATH "Root of Steinberg ASIO SDK (contains common/iasiodrv.h)")
