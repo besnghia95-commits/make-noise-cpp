@@ -2,16 +2,20 @@
 #include <cmath>
 static juce::String dbText(float v){return v>1e-6?juce::String(20*std::log10(v),1)+" dBFS":"-inf dBFS";}
 MainComponent::MainComponent(){
- title.setText("MAKE NOISE — Giai đoạn 1: Thiết bị + Meter + Pink + Loopback",juce::dontSendNotification);
+ title.setText("MAKE NOISE — Giai đoạn 2: Spectrum/RTA + Spectrograph + SPL (giữ GĐ1)",juce::dontSendNotification);
  title.setFont(juce::FontOptions(20.0f,juce::Font::bold)); addAndMakeVisible(title);
  for(auto* c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
-              (juce::Component*)&status,(juce::Component*)&result}) addAndMakeVisible(c);
+              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton}) addAndMakeVisible(c);
  backendBox.addItemList({"WinMM","WASAPI Shared","WASAPI Exclusive","ASIO"},1); backendBox.setSelectedId(4);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
+ octBox.addItemList({"1/3 Oct","1/6 Oct","1/12 Oct"},1); octBox.setSelectedId(2);
+ cursorLabel.setText("Con tro: re chuot tren RTA",juce::dontSendNotification);
+ splLabel.setText("SPL tuong doi (A): -- dB (chua calibrator)",juce::dontSendNotification);
+ peakResetButton.onClick=[this]{engine.resetSpectrumPeak();};
  status.setText("Chưa mở thiết bị. Pink không tự phát.",juce::dontSendNotification);
  result.setText("Loopback: Out L -> In1 Mea, Out R -> In2 Ref. Ngắt loa trước Pink -24 dBFS.",juce::dontSendNotification);
  result.setJustificationType(juce::Justification::centredLeft);
@@ -30,9 +34,9 @@ MainComponent::MainComponent(){
   juce::Thread::launch([this]{ auto summary=engine.analyzeLoopback().summary;
    juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
  goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText("Đang chạy golden...",juce::dontSendNotification);
-  juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary;
+  juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary+"\n"+engine.spectrumGolden();
    juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
- setSize(980,620);
+ setSize(1180,860);
  refreshDevices(); updateButtons(); startTimerHz(20);
 }
 MainComponent::~MainComponent(){stopTimer(); engine.close();}
@@ -62,7 +66,21 @@ void MainComponent::updateButtons(){
  startButton.setEnabled(!running); stopButton.setEnabled(running);
  pinkButton.setEnabled(running); pink24Button.setEnabled(running); analyzeButton.setEnabled(running&&!analyzing.load()); goldenButton.setEnabled(!analyzing.load());
 }
-void MainComponent::timerCallback(){updateButtons(); repaint();}
+void MainComponent::timerCallback(){updateButtons();
+ int bands=octBox.getSelectedId()==1?3:(octBox.getSelectedId()==3?12:6);
+ lastFrame=engine.spectrum(bands);
+ if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
+  if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
+ splLabel.setText("SPL tuong doi (A): "+juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+" dBFS (chua calibrator, Cal Offset 0)",juce::dontSendNotification);
+ repaint();}
+void MainComponent::mouseMove(const juce::MouseEvent& e){
+ if(!rtaArea.contains(e.getPosition())||lastFrame.centerHz.empty()) return;
+ double frac=(double)(e.x-rtaArea.getX())/juce::jmax(1,rtaArea.getWidth());
+ double hz=20.0*std::pow(1000.0,frac); // 20Hz..20kHz log
+ int best=0; for(size_t i=1;i<lastFrame.centerHz.size();++i)
+  if(std::abs(std::log(lastFrame.centerHz[i]/hz))<std::abs(std::log(lastFrame.centerHz[best]/hz))) best=(int)i;
+ cursorLabel.setText("Con tro: "+juce::String(lastFrame.centerHz[best],0)+" Hz  "+juce::String(lastFrame.bandDb[best],1)+" dBFS  Peak "+juce::String(lastFrame.peakDb[best],1)+" dBFS",juce::dontSendNotification);
+}
 void MainComponent::resized(){
  auto area=getLocalBounds().reduced(16); title.setBounds(area.removeFromTop(34));
  auto row=area.removeFromTop(36); backendBox.setBounds(row.removeFromLeft(190)); row.removeFromLeft(8);
@@ -74,17 +92,52 @@ void MainComponent::resized(){
  for(auto*b:{&openButton,&startButton,&stopButton,&pinkButton}){b->setBounds(row.removeFromLeft(190));row.removeFromLeft(8);}
  area.removeFromTop(8); row=area.removeFromTop(40);
  pink24Button.setBounds(row.removeFromLeft(340)); row.removeFromLeft(8); analyzeButton.setBounds(row.removeFromLeft(200)); row.removeFromLeft(8); goldenButton.setBounds(row.removeFromLeft(170));
- area.removeFromTop(12); status.setBounds(area.removeFromTop(30)); result.setBounds(area.removeFromBottom(64));
+ area.removeFromTop(8); row=area.removeFromTop(36);
+ octBox.setBounds(row.removeFromLeft(140)); row.removeFromLeft(8);
+ peakResetButton.setBounds(row.removeFromLeft(130)); row.removeFromLeft(8);
+ cursorLabel.setBounds(row.removeFromLeft(420)); splLabel.setBounds(row);
+ area.removeFromTop(8); status.setBounds(area.removeFromTop(26));
+ rtaArea=area.removeFromTop(240); area.removeFromTop(8);
+ spectroArea=area.removeFromTop(150); area.removeFromTop(8);
+ result.setBounds(area.removeFromBottom(64));
 }
 void MainComponent::paint(juce::Graphics& g){
  g.fillAll(juce::Colour(0xff101820)); g.setColour(juce::Colours::white);
- auto& m=engine.meters(); int y=330;
+ // RTA cot xanh + Peak vang, thang -12..-96 dBFS, truc log 20Hz-20kHz
+ g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(rtaArea); g.fillRect(spectroArea);
+ g.setColour(juce::Colours::grey); g.drawRect(rtaArea); g.drawRect(spectroArea);
+ auto dbToY=[&](double db,juce::Rectangle<int> a){double f=juce::jlimit(0.0,1.0,(-12.0-db)/84.0);return a.getY()+(int)(f*a.getHeight());};
+ for(double db:{-12.0,-36.0,-60.0,-96.0}){g.setColour(juce::Colour(0xff263645));g.drawHorizontalLine(dbToY(db,rtaArea),rtaArea.getX(),rtaArea.getRight());
+  g.setColour(juce::Colours::grey);g.drawText(juce::String((int)db),rtaArea.getX()+2,dbToY(db,rtaArea)-8,36,14,juce::Justification::centredLeft);}
+ if(!lastFrame.bandDb.empty()){
+  int n=(int)lastFrame.bandDb.size(); float bw=(float)rtaArea.getWidth()/n;
+  for(int i=0;i<n;++i){int x=rtaArea.getX()+(int)(i*bw);
+   int top=dbToY(lastFrame.bandDb[i],rtaArea);
+   g.setColour(juce::Colours::limegreen); g.fillRect(x,top,juce::jmax(1,(int)bw-1),rtaArea.getBottom()-top);
+   g.setColour(juce::Colours::yellow); g.fillRect(x,dbToY(lastFrame.peakDb[i],rtaArea),juce::jmax(1,(int)bw-1),2);}
+  g.setColour(juce::Colours::white);
+  for(double hz:{100.0,1000.0,10000.0}){double f=std::log(hz/20.0)/std::log(1000.0);
+   int x=rtaArea.getX()+(int)(f*rtaArea.getWidth());
+   g.drawText(hz>=1000?juce::String((int)(hz/1000))+"k":juce::String((int)hz),x-14,rtaArea.getBottom()-16,28,14,juce::Justification::centred);}
+ }
+ // Spectrograph: hang moi o duoi, mau theo bien do
+ if(!spectroHistory.empty()){
+  int rows=(int)spectroHistory.size(); float rh=(float)spectroArea.getHeight()/120.0f;
+  for(int r=0;r<rows;++r){auto& rowv=spectroHistory[r]; if(rowv.empty()) continue;
+   float bw=(float)spectroArea.getWidth()/(int)rowv.size();
+   int y=spectroArea.getBottom()-(int)((rows-r)*rh);
+   for(size_t i=0;i<rowv.size();++i){double f=juce::jlimit(0.0,1.0,(rowv[i]+96.0)/84.0);
+    g.setColour(juce::Colour::fromHSV((float)(0.66-0.66*f),0.9f,(float)(0.15+0.85*f),1.0f));
+    g.fillRect(spectroArea.getX()+(int)(i*bw),y,juce::jmax(1,(int)bw),juce::jmax(1,(int)rh+1));}}
+ }
+ g.setColour(juce::Colours::white);
+ auto& m=engine.meters(); int y=spectroArea.getBottom()+12;
  auto drawMeter=[&](const juce::String& label,float rms,float peak){
   g.drawText(label+" RMS "+dbText(rms)+"  Peak "+dbText(peak),16,y,520,22,juce::Justification::centredLeft);
   float frac=juce::jlimit(0.0f,1.0f,(20*std::log10(juce::jmax(rms,1e-6f))+60)/60);
-  g.setColour(juce::Colour(0xff263645)); g.fillRect(16,y+24,700,14);
-  g.setColour(frac>0.92f?juce::Colours::red:juce::Colours::limegreen); g.fillRect(16,y+24,(int)(700*frac),14);
-  g.setColour(juce::Colours::white); y+=52;};
+  g.setColour(juce::Colour(0xff263645)); g.fillRect(16,y+24,700,12);
+  g.setColour(frac>0.92f?juce::Colours::red:juce::Colours::limegreen); g.fillRect(16,y+24,(int)(700*frac),12);
+  g.setColour(juce::Colours::white); y+=44;};
  drawMeter("In1 Mea",m.inRmsL.load(),m.inPeakL.load());
  drawMeter("In2 Ref",m.inRmsR.load(),m.inPeakR.load());
  g.drawText("Out Peak L "+dbText(m.outPeakL.load())+"  R "+dbText(m.outPeakR.load())
