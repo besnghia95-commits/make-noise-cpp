@@ -41,9 +41,7 @@ public:
  void audioDeviceStopped() override{}
  void audioDeviceError(const juce::String&) override{lost=true;}
 private:
- void ensureType(){ if(type) return;
-  for(auto* t:juce::AudioIODeviceType::createAudioIODeviceTypes())
-   if(t->getTypeName().containsIgnoreCase("ASIO")) type.reset(t); else delete t; }
+ void ensureType(){ if(type) return; type.reset(juce::AudioIODeviceType::createAudioIODeviceType_ASIO()); }
  std::unique_ptr<juce::AudioIODeviceType> type; std::unique_ptr<juce::AudioIODevice> device;
  StreamConfig config; AudioCallback callback; std::vector<float> silence; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false}; juce::String statusText{"ASIO chưa mở"};
 };
