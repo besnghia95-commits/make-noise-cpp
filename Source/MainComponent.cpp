@@ -32,7 +32,7 @@ MainComponent::MainComponent(){
  goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText("Đang chạy golden...",juce::dontSendNotification);
   juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary;
    juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
- setSize(980,620); setResizeLimits(760,520,1920,1040); // JUCE DIP, scale theo DPI Windows 100/125/150%
+ setSize(980,620);
  refreshDevices(); updateButtons(); startTimerHz(20);
 }
 MainComponent::~MainComponent(){stopTimer(); engine.close();}
