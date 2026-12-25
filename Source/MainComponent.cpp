@@ -2,13 +2,13 @@
 #include <cmath>
 static juce::String dbText(float v){return v>1e-6?juce::String(20*std::log10(v),1)+" dBFS":"-inf dBFS";}
 MainComponent::MainComponent(){
- title.setText("MAKE NOISE — Giai đoạn 5: SPL + Function Generator + Oscilloscope + Cực tính",juce::dontSendNotification);
+ title.setText("MAKE NOISE — Giai đoạn 6: Auto PEQ (giữ GĐ1-5)",juce::dontSendNotification);
  title.setFont(juce::FontOptions(20.0f,juce::Font::bold)); addAndMakeVisible(title);
  for(auto* c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
-              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel}) addAndMakeVisible(c);
+              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel,(juce::Component*)&autoPeqButton}) addAndMakeVisible(c);
  backendBox.addItemList({"WinMM","WASAPI Shared","WASAPI Exclusive","ASIO"},1); backendBox.setSelectedId(4);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
@@ -22,6 +22,21 @@ MainComponent::MainComponent(){
  genBox.addItemList({"Pink","Sine 1kHz","Vuông 1kHz (cảnh báo)","Sweep 10s"},1); genBox.setSelectedId(1);
  genBox.onChange=[this]{engine.setGenerator(genBox.getSelectedId()-1,1000,-48);};
  genLabel.setText("Generator -48 dBFS, không tự phát",juce::dontSendNotification);
+ autoPeqButton.onClick=[this]{
+  auto& fr=hasCapture?captureTF:lastTF;
+  if(!fr.valid){result.setText("Auto PEQ: chưa có TF/Capture",juce::dontSendNotification);return;}
+  struct P{double hz,gain,q;}; std::vector<P> pts; double boost=0;
+  for(size_t i=1;i+1<fr.centerHz.size()&&pts.size()<8;++i){
+   if(fr.coherence[i]<0.5)continue; double dev=fr.magDb[i];
+   bool peak=std::abs(dev)>=2.0&&std::abs(dev)>=std::abs(fr.magDb[i-1])&&std::abs(dev)>=std::abs(fr.magDb[i+1]);
+   if(!peak)continue; double gain=juce::jlimit(-12.0,6.0,-dev);
+   if(gain>0){if(boost+gain>3.5)gain=3.5-boost; if(gain<=0.2)continue; boost+=gain;}
+   pts.push_back({fr.centerHz[i],gain,2.0}); i+=2;}
+  juce::String txt="Auto PEQ ("+juce::String((int)pts.size())+" điểm, chỉ nhập tay DSP): ";
+  for(auto&pt:pts)txt+=juce::String(pt.hz,0)+"Hz "+juce::String(pt.gain,1)+"dB Q"+juce::String(pt.q,1)+" | ";
+  if(pts.empty())txt+="không điểm nào lệch >=2dB với Coherence>=50%";
+  result.setText(txt,juce::dontSendNotification);
+  juce::SystemClipboard::copyTextToClipboard(txt);};
  polarityButton.onClick=[this]{double c=engine.polarityCorrelation();
   genLabel.setText("Cực tính: tương quan Mea/Ref "+juce::String(c,2)+(c>0.3?" — cùng cực":(c<-0.3?" — NGƯỢC CỰC":" — chưa rõ, phát Pink kiểm tra")),juce::dontSendNotification);};
  captureAllButton.onClick=[this]{for(int i=0;i<engineCount;++i)captureTFs[i]=lastTFs[i];hasCapture=true;};
@@ -114,7 +129,7 @@ void MainComponent::resized(){
  rtaArea=area.removeFromTop(130); area.removeFromTop(8);
  spectroArea=area.removeFromTop(70); area.removeFromTop(8);
  row=area.removeFromTop(36); genBox.setBounds(row.removeFromLeft(220));row.removeFromLeft(8);
- polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);genLabel.setBounds(row);
+ polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);autoPeqButton.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);genLabel.setBounds(row);
  area.removeFromTop(6); scopeArea=area.removeFromTop(70); area.removeFromTop(6);
  row=area.removeFromTop(36); findDelayButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);
  captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);engineBox.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);captureAllButton.setBounds(row.removeFromLeft(160));row.removeFromLeft(8);tfLabel.setBounds(row);
