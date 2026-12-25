@@ -2,13 +2,13 @@
 #include <cmath>
 static juce::String dbText(float v){return v>1e-6?juce::String(20*std::log10(v),1)+" dBFS":"-inf dBFS";}
 MainComponent::MainComponent(){
- title.setText("MAKE NOISE — Giai đoạn 6: Auto PEQ (giữ GĐ1-5)",juce::dontSendNotification);
+ title.setText("MAKE NOISE — Giai đoạn 7: SubMap (giữ GĐ1-6)",juce::dontSendNotification);
  title.setFont(juce::FontOptions(20.0f,juce::Font::bold)); addAndMakeVisible(title);
  for(auto* c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
-              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel,(juce::Component*)&autoPeqButton}) addAndMakeVisible(c);
+              (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel,(juce::Component*)&autoPeqButton,(juce::Component*)&subMapButton,(juce::Component*)&subBox}) addAndMakeVisible(c);
  backendBox.addItemList({"WinMM","WASAPI Shared","WASAPI Exclusive","ASIO"},1); backendBox.setSelectedId(4);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
@@ -22,6 +22,15 @@ MainComponent::MainComponent(){
  genBox.addItemList({"Pink","Sine 1kHz","Vuông 1kHz (cảnh báo)","Sweep 10s"},1); genBox.setSelectedId(1);
  genBox.onChange=[this]{engine.setGenerator(genBox.getSelectedId()-1,1000,-48);};
  genLabel.setText("Generator -48 dBFS, không tự phát",juce::dontSendNotification);
+ subBox.addItemList({"2 sub","4 sub","6 sub","8 sub"},1); subBox.setSelectedId(2);
+ subMapButton.onClick=[this]{int n=subBox.getSelectedId()*2; double spacing=1.0,dist=10.0;
+  juce::String txt="SubMap "+juce::String(n)+" sub, cách 1m, khán giả 10m, arc delay: ";
+  double center=dist;
+  for(int i=0;i<n;++i){double x=(i-(n-1)/2.0)*spacing; double d=std::sqrt(dist*dist+x*x);
+   double delayMs=(d-center)/343.0*1000.0;
+   txt+="Sub"+juce::String(i+1)+" "+juce::String(delayMs,2)+"ms | ";}
+  txt+=" (ước lượng hình học, nhập tay DSP)";
+  result.setText(txt,juce::dontSendNotification); juce::SystemClipboard::copyTextToClipboard(txt);};
  autoPeqButton.onClick=[this]{
   auto& fr=hasCapture?captureTF:lastTF;
   if(!fr.valid){result.setText("Auto PEQ: chưa có TF/Capture",juce::dontSendNotification);return;}
@@ -129,7 +138,7 @@ void MainComponent::resized(){
  rtaArea=area.removeFromTop(130); area.removeFromTop(8);
  spectroArea=area.removeFromTop(70); area.removeFromTop(8);
  row=area.removeFromTop(36); genBox.setBounds(row.removeFromLeft(220));row.removeFromLeft(8);
- polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);autoPeqButton.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);genLabel.setBounds(row);
+ polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);autoPeqButton.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);subBox.setBounds(row.removeFromLeft(90));row.removeFromLeft(8);subMapButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);genLabel.setBounds(row);
  area.removeFromTop(6); scopeArea=area.removeFromTop(70); area.removeFromTop(6);
  row=area.removeFromTop(36); findDelayButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);
  captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);engineBox.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);captureAllButton.setBounds(row.removeFromLeft(160));row.removeFromLeft(8);tfLabel.setBounds(row);
