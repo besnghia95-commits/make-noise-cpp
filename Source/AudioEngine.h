@@ -1,0 +1,27 @@
+#pragma once
+#include "AudioTypes.h"
+#include "Backends.h"
+#include "PinkNoise.h"
+#include "LoopbackAnalyzer.h"
+namespace mn {
+class AudioEngine{
+public:
+ AudioEngine();
+ std::vector<DeviceInfo> listAllDevices();
+ juce::Result open(const StreamConfig&);
+ juce::Result start(); void stop(); void close();
+ void setPinkEnabled(bool,double levelDbfs=-48.0);
+ bool pinkEnabled() const {return pinkOn.load();}
+ double pinkLevelDbfs() const {return pinkDb.load();}
+ MeterState& meters(){return meter;}
+ LoopbackResult analyzeLoopback(){return analyzer.analyze();}
+ LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
+ juce::String status() const;
+private:
+ void process(const float*,const float*,float*,float*,int,double);
+ std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
+ PinkNoise pink{42}; // mono, same sample L/R correlated
+ std::atomic<bool> pinkOn{false}; std::atomic<double> pinkDb{-48.0};
+ LoopbackAnalyzer analyzer; juce::String lastStatus{"Chưa mở thiết bị"};
+};
+}
