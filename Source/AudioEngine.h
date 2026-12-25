@@ -3,6 +3,7 @@
 #include "Backends.h"
 #include "PinkNoise.h"
 #include "LoopbackAnalyzer.h"
+#include "SpectrumEngine.h"
 namespace mn {
 class AudioEngine{
 public:
@@ -16,12 +17,15 @@ public:
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
+ SpectrumFrame spectrum(int bandsPerOctave){return spectrumEngine.compute(bandsPerOctave);}
+ void resetSpectrumPeak(){spectrumEngine.resetPeak();}
+ juce::String spectrumGolden(){return juce::String(spectrumEngine.goldenSelfTest());}
  juce::String status() const;
 private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  PinkNoise pink{42}; // mono, same sample L/R correlated
  std::atomic<bool> pinkOn{false}; std::atomic<double> pinkDb{-48.0};
- LoopbackAnalyzer analyzer; juce::String lastStatus{"Chưa mở thiết bị"};
+ LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngine; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }
