@@ -20,7 +20,7 @@ static void fft(std::vector<std::complex<double>>& a){
  int n=(int)a.size();
  for(int i=1,j=0;i<n;++i){int bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j)std::swap(a[i],a[j]);}
  for(int len=2;len<=n;len<<=1){
-  double ang=-2*M_PI/len; std::complex<double> wl(std::cos(ang),std::sin(ang));
+  double ang=-2*3.14159265358979323846/len; std::complex<double> wl(std::cos(ang),std::sin(ang));
   for(int i=0;i<n;i+=len){std::complex<double> w(1,0);
    for(int j=0;j<len/2;++j){auto u=a[i+j],v=a[i+j+len/2]*w;a[i+j]=u+v;a[i+j+len/2]=u-v;w*=wl;}}}
 }
@@ -34,7 +34,7 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave){
  for(int i=0;i<fftSize;++i){
   float s=(w>=(uint64_t)fftSize)?ring[(w-fftSize+i)&(ringSize-1)]:0.0f;
   sumSq+=(double)s*s; peak=std::max(peak,(double)std::abs(s));
-  double hann=0.5-0.5*std::cos(2*M_PI*i/(fftSize-1));
+  double hann=0.5-0.5*std::cos(2*3.14159265358979323846*i/(fftSize-1));
   buf[i]={s*hann,0};
  }
  fr.rmsDbfs=sumSq>0?10*std::log10(sumSq/fftSize):-120;
@@ -43,7 +43,7 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave){
  // Cong suat bin, chuan hoa Hann: tong cong suat = RMS^2 khi cong tat ca bin (x2 mot phia)
  int half=fftSize/2;
  std::vector<double> binPow(half);
- double norm=0; for(int i=0;i<fftSize;++i){double h=0.5-0.5*std::cos(2*M_PI*i/(fftSize-1));norm+=h*h;}
+ double norm=0; for(int i=0;i<fftSize;++i){double h=0.5-0.5*std::cos(2*3.14159265358979323846*i/(fftSize-1));norm+=h*h;}
  for(int k=0;k<half;++k) binPow[k]=2.0*std::norm(buf[k])/(fftSize*norm);
  // Dai Oct tu 20Hz den 20kHz (hoac Nyquist)
  double fMax=std::min(20000.0,sr/2.0*0.95);
@@ -72,7 +72,7 @@ std::string SpectrumEngine::goldenSelfTest(){
  prepare(48000);
  std::vector<float> s(48000);
  double amp=std::pow(10.0,-20.0/20.0); // peak -20 dBFS
- for(int i=0;i<48000;++i) s[i]=(float)(amp*std::sin(2*M_PI*1000.0*i/48000));
+ for(int i=0;i<48000;++i) s[i]=(float)(amp*std::sin(2*3.14159265358979323846*1000.0*i/48000));
  push(s.data(),48000);
  auto fr=compute(6);
  int best=0; for(size_t i=1;i<fr.bandDb.size();++i) if(fr.bandDb[i]>fr.bandDb[best]) best=(int)i;
