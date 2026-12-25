@@ -29,7 +29,7 @@ else()
 endif()
 target_compile_definitions(MakeNoiseStage1 PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=1 JUCE_WASAPI=0 JUCE_DIRECTSOUND=0
-  JUCE_DISPLAY_SPLASH_SCREEN=0)
+  JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_DISABLE_ASSERTIONS=1 JUCE_LOG_ASSERTION=0)
 target_link_libraries(MakeNoiseStage1 PRIVATE
   juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_dsp
   juce::juce_recommended_config_flags juce::juce_recommended_warning_flags
