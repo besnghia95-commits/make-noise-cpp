@@ -18,6 +18,7 @@ struct SettingsDocument {
     bool exists = false;     // có settings.json trên đĩa
     bool usedBackup = false; // đã nạp từ settings.bak.json
     bool corrupt = false;    // cả settings lẫn .bak đều không dùng được
+    bool migrated = false;   // settings cũ thiếu trường: đã điền mặc định, giữ dữ liệu cũ
     juce::String error;      // lý do hỏng (tiếng Việt) nếu có
 };
 
@@ -31,6 +32,10 @@ public:
     juce::File backupFile() const { return file_.getSiblingFile("settings.bak.json"); }
 
     static bool validate(const juce::var& root, juce::String* error = nullptr);
+    // Chuyển đổi settings cũ (thiếu schemaVersion/trường UI-preset-tab mới):
+    // điền mặc định cho trường thiếu, giữ nguyên mọi giá trị đã có; trường lạ
+    // hoặc giá trị sai khoảng vẫn bị từ chối. Trả false nếu không chuyển được.
+    static bool migrateLegacy(const juce::var& root, juce::var& out, juce::String* error = nullptr);
     SettingsDocument load() const;
     // preserveCorrupt: sao lưu file hỏng thành .corrupt.json trước khi ghi.
     bool save(const juce::var& root, bool preserveCorrupt) const;
