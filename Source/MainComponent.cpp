@@ -79,7 +79,8 @@ MainComponent::MainComponent(){
  captureAllButton.onClick=[this]{juce::String meta="Capture All "+juce::Time::getCurrentTime().toString(true,true)+": ";
   for(int i=0;i<engineCount;++i){captureTFs[i]=lastTFs[i];
    captureMeta[i]="TF"+juce::String(i+1)+" "+juce::Time::getCurrentTime().toString(true,true); meta+=captureMeta[i]+" Delay "+juce::String(tfDelayMs+engine.tfSettings[i].delayMs,2)+"ms Avg"+juce::String(engine.tfSettings[i].avgDepth)+" | ";}
-  hasCapture=true; for(int i=0;i<engineCount;++i)captureHistory.push_back(captureTFs[i]); meta+=" (lịch sử Capture "+juce::String((int)captureHistory.size())+" trace, giữ trace cũ)"; result.setText(meta,juce::dontSendNotification); saveSettings();};
+  hasCapture=true; for(int i=0;i<engineCount;++i)captureHistory.push_back(captureTFs[i]);
+   while(captureHistory.size()>32)captureHistory.erase(captureHistory.begin()); meta+=" (lịch sử Capture "+juce::String((int)captureHistory.size())+" trace, giữ trace cũ)"; result.setText(meta,juce::dontSendNotification); saveSettings();};
  findDelayButton.onClick=[this]{ if(analyzing.exchange(true)) return;
   juce::Thread::launch([this]{ auto r=engine.analyzeLoopback();
    juce::MessageManager::callAsync([this,r]{analyzing=false;tfDelayMs=r.delayMs;
@@ -267,7 +268,12 @@ void MainComponent::saveSettings(){
   obj->setProperty("tfMeaCh"+juce::String(i),engine.tfSettings[i].meaCh);
   obj->setProperty("tfRefCh"+juce::String(i),engine.tfSettings[i].refCh);
   obj->setProperty("specBands"+juce::String(i),engine.tfSettings[i].specBands);
-  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]); obj->setProperty("captureHistorySize",(int)captureHistory.size());}
+  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]); obj->setProperty("captureHistorySize",(int)captureHistory.size());
+  for(size_t h=0;h<captureHistory.size()&&h<8;++h){juce::String hm,hh;
+   for(double v:captureHistory[h].magDb)hm+=juce::String(v,2)+",";
+   for(double v:captureHistory[h].centerHz)hh+=juce::String(v,1)+",";
+   obj->setProperty("histMag"+juce::String((int)h),hm);
+   obj->setProperty("histHz"+juce::String((int)h),hh);}}
  int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
  obj->setProperty("inputDeviceId",ii>=0&&ii<(int)devices.size()?devices[(size_t)ii].id:juce::String());
  obj->setProperty("outputDeviceId",oo>=0&&oo<(int)devices.size()?devices[(size_t)oo].id:juce::String());
