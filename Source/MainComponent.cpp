@@ -138,7 +138,8 @@ MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
  pink24Button.onClick=[this]{
   auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
    .withTitle(juce::String::fromUTF8("Cảnh báo mức phát")).withMessage(juce::String::fromUTF8("Pink -24 dBFS chỉ dùng loopback khi đã ngắt loa. Tiếp tục?"))
-   .withButton(juce::String::fromUTF8("Đã ngắt loa, phát")).withButton(juce::String::fromUTF8("Hủy"));
+   .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Đã ngắt loa, phát"),1).withRole(juce::MessageBoxButtonRole::destroy))
+   .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Hủy"),0).withRole(juce::MessageBoxButtonRole::cancel).withPreferredAction());
   juce::AlertWindow::showAsync(opts,[this](int choice){if(choice==1){engine.setPinkEnabled(true,-24.0);updateButtons();}});};
  analyzeButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang phân tích..."),juce::dontSendNotification);
   juce::Thread::launch([this]{ auto summary=engine.analyzeLoopback().summary;
