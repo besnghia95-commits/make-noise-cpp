@@ -58,7 +58,7 @@ static bool parseStrict(const juce::String& text, std::vector<double>& out) {
 bool CaptureStore::validateFrameStrings(const juce::String& mag, const juce::String& hz,
                                         const juce::String& phase, const juce::String& coh,
                                         bool allowEmpty, juce::String* error) {
-    auto fail = [&](const char* why) { if (error) *error = why; return false; };
+    auto fail = [&](const juce::String& why) { if (error) *error = why; return false; };
     std::vector<double> m, h, p, c;
     if (!parseStrict(mag, m) || !parseStrict(hz, h) || !parseStrict(phase, p) || !parseStrict(coh, c))
         return fail(juce::String::fromUTF8("chuỗi Capture không phải CSV số hợp lệ"));
