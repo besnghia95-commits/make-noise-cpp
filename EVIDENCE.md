@@ -19,3 +19,6 @@ Clamp TF theo engineCount; Oct đồng bộ TF+Spectrum; Spectrum Weighting Z/A/
 
 ## Gộp sửa lần 3 theo run59
 Oct TF/Spectrum tách riêng; specChan/specAvg UI, specName/specColor dùng thật, Avg EMA mọi engine tính, Weighting C công thức chuẩn; CaptureAll hasCapture chỉ khi valid; save history 1 lần, .bak chỉ copy khi settings hợp lệ, slider lưu khi thả; layout giảm cao vừa 828px, meter 1 dòng; scope double-buffer. Đa stream/JUCE/DPI/hiệu năng/máy thật còn điều kiện.
+
+## Gộp sửa lần 4 theo run61
+tfAvg không phá Oct TF; specName độc lập, màu load đồng bộ, EMA reset đổi cấu hình; metadata Capture đủ kênh/Oct/Delay/Avg/màu/thiết bị; hàng TF rút gọn vừa 1148, result 28px; scope sequence-lock. Đa stream/JUCE/DPI/hiệu năng/máy thật còn điều kiện.
