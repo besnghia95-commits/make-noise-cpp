@@ -28,3 +28,6 @@ specName UI sửa riêng; EMA reset Oct/Weighting; meta Capture thêm Coh trung 
 
 ## Gộp sửa lần 6 theo run65
 specName đồng bộ chọn engine + hiện cursor; meta tên thiết bị đang mở; schema .bak oct/backend/engines; scope bỏ sequence lẻ. Đa stream/JUCE/DPI/hiệu năng/máy thật điều kiện.
+
+## Gộp sửa lần 7 — chốt phạm vi Nguyen 2026-12-26
+Nguyen chốt thu hẹp một thiết bị đo chung như .ps1 (Mic/Ref cùng clock); tfDeviceBox khóa 'Thiết bị chung', đa stream ngoài phạm vi. Tên Spectrum hiện trên đồ thị RTA. JUCE/DPI/hiệu năng/máy thật điều kiện test cuối.
