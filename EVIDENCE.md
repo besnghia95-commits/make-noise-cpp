@@ -5,3 +5,11 @@ SHA-256 exe local: xem sha256sum kèm trình duyệt.
 Chưa test Windows/UMC204HD/loa thật; SPL tương đối Cal Offset 0.
 JUCE 8.0.12 tạm (9.0.4 jassert CI run3), JUCE_DISABLE_ASSERTIONS=1 còn tồn, giấy phép chưa đóng.
 Quay lui: giữ exe Stage1-7 cùng thư mục.
+
+## Giai đoạn 4 gộp sửa lớn (2026-12-26, Nguyen chốt gộp 1 lần)
+1. TF: bỏ tfDelayMs chung; delay/Avg/Oct/kênh/bật-tắt/tên/màu/thiết bị riêng từng TF; Find Delay áp TF đang chọn; mở thiết bị chặn TF chọn thiết bị khác clock.
+2. Spectrum: specBands riêng từng engine, cột xếp chồng 4 engine, Peak/cursor theo engine chọn, Xoa Peak chỉ engine chọn.
+3. Capture: chọn/xóa/ẩn-hiện từng trace, metadata đi cùng trace, vẽ trace đang hiện, chụp đơn vào lịch sử.
+4. Session: lưu/nạp tối đa 32 trace thẳng hàng metadata+ẩn/hiện; settings hỏng dùng .bak và báo rõ, hỏng cả hai dùng mặc định không ghi đè.
+5. Hiệu năng: engine chọn tính mỗi tick, engine còn lại luân phiên 1/tick giảm tải UI thread. JUCE 8.0.12 tạm + assertions tắt vẫn là nợ, chưa ảnh DPI/số đo máy thật.
+6. Máy thật: phê duyệt có điều kiện riêng từng đường tới test bản 100%.
