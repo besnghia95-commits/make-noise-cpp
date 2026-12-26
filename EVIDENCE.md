@@ -25,3 +25,6 @@ tfAvg không phá Oct TF; specName độc lập, màu load đồng bộ, EMA res
 
 ## Gộp sửa lần 5 theo run63
 specName UI sửa riêng; EMA reset Oct/Weighting; meta Capture thêm Coh trung bình + tên màu; .bak kiểm schema engines; slider phím lưu; scopeRef sequence-lock + scopePair cùng buffer. Đa stream/JUCE/DPI/hiệu năng/máy thật còn điều kiện.
+
+## Gộp sửa lần 6 theo run65
+specName đồng bộ chọn engine + hiện cursor; meta tên thiết bị đang mở; schema .bak oct/backend/engines; scope bỏ sequence lẻ. Đa stream/JUCE/DPI/hiệu năng/máy thật điều kiện.
