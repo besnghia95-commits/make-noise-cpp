@@ -31,7 +31,7 @@ MainComponent::MainComponent(){
   tfDelayBox.setSelectedId(st.delayMs<=-2?1:(st.delayMs<=-1?2:(st.delayMs<=0?3:(st.delayMs<=1?4:(st.delayMs<=2?5:6)))),juce::dontSendNotification);
   tfChanBox.setSelectedId(st.meaCh==0&&st.refCh==1?1:(st.meaCh==1&&st.refCh==0?2:(st.meaCh==0?3:4)),juce::dontSendNotification);
   octBox.setSelectedId(st.specBands<=3?1:(st.specBands<=6?2:3),juce::dontSendNotification);
-  tfLabel.setText("TF"+juce::String(i+1)+" Mea"+juce::String(st.meaCh+1)+"/Ref"+juce::String(st.refCh+1)+" Delay "+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?" bật":" tắt"),juce::dontSendNotification);};
+  tfLabel.setText(juce::StringArray{"TF1 xanh","TF2 cam","TF3 hồng","TF4 trắng"}[i]+" Mea"+juce::String(st.meaCh+1)+"/Ref"+juce::String(st.refCh+1)+" Delay "+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?" bật":" tắt"),juce::dontSendNotification);};
  tfChanBox.addItemList({"Mea1/Ref2","Mea2/Ref1","Mea1/Ref1","Mea2/Ref2"},1); tfChanBox.setSelectedId(1);
  tfChanBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; int c=tfChanBox.getSelectedId();
   engine.tfSettings[i].meaCh=(c==2||c==4)?1:0; engine.tfSettings[i].refCh=(c==1||c==4)?1:0; saveSettings();};
@@ -273,7 +273,11 @@ void MainComponent::saveSettings(){
    for(double v:captureHistory[h].magDb)hm+=juce::String(v,2)+",";
    for(double v:captureHistory[h].centerHz)hh+=juce::String(v,1)+",";
    obj->setProperty("histMag"+juce::String((int)hi),hm);
-   obj->setProperty("histHz"+juce::String((int)hi),hh);}}
+   obj->setProperty("histHz"+juce::String((int)hi),hh);
+   juce::String hp,hc; for(double v:captureHistory[h].phaseDeg)hp+=juce::String(v,1)+",";
+   for(double v:captureHistory[h].coherence)hc+=juce::String(v,3)+",";
+   obj->setProperty("histPhase"+juce::String((int)hi),hp);
+   obj->setProperty("histCoh"+juce::String((int)hi),hc);}}
  int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
  obj->setProperty("inputDeviceId",ii>=0&&ii<(int)devices.size()?devices[(size_t)ii].id:juce::String());
  obj->setProperty("outputDeviceId",oo>=0&&oo<(int)devices.size()?devices[(size_t)oo].id:juce::String());
@@ -321,6 +325,8 @@ void MainComponent::loadSettings(){
   auto hh=v.getProperty("histHz"+juce::String(h),"").toString(); if(hm.isEmpty())continue;
   mn::TFFrame fr; for(auto&t:juce::StringArray::fromTokens(hm,",",""))if(t.isNotEmpty())fr.magDb.push_back(t.getDoubleValue());
   for(auto&t:juce::StringArray::fromTokens(hh,",",""))if(t.isNotEmpty())fr.centerHz.push_back(t.getDoubleValue());
+  for(auto&t:juce::StringArray::fromTokens(v.getProperty("histPhase"+juce::String(h),"").toString(),",",""))if(t.isNotEmpty())fr.phaseDeg.push_back(t.getDoubleValue());
+  for(auto&t:juce::StringArray::fromTokens(v.getProperty("histCoh"+juce::String(h),"").toString(),",",""))if(t.isNotEmpty())fr.coherence.push_back(t.getDoubleValue());
   fr.valid=fr.magDb.size()==fr.centerHz.size()&&!fr.magDb.empty(); if(fr.valid)captureHistory.push_back(fr);}
  backendBox.setSelectedId((int)v.getProperty("backend",4)); rateBox.setSelectedId((int)v.getProperty("rate",2));
  bufferBox.setSelectedId((int)v.getProperty("buffer",3));
