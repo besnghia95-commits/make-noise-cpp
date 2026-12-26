@@ -84,7 +84,7 @@ MainComponent::MainComponent(){
   juce::SystemClipboard::copyTextToClipboard(txt);};
  polarityButton.onClick=[this]{double c=engine.polarityCorrelation();
   genLabel.setText("Cực tính: tương quan Mea/Ref "+juce::String(c,2)+(c>0.3?" — cùng cực":(c<-0.3?" — NGƯỢC CỰC":" — chưa rõ, phát Pink kiểm tra")),juce::dontSendNotification);};
- captureAllButton.onClick=[this]{juce::String meta="Capture All "+juce::Time::getCurrentTime().toString(true,true)+": ";
+ captureAllButton.onClick=[this]{juce::String meta="Capture tất cả "+juce::Time::getCurrentTime().toString(true,true)+": ";
   for(int i=0;i<engineCount;++i){captureTFs[i]=lastTFs[i];
    captureMeta[i]=tfNames[i]+" "+juce::Time::getCurrentTime().toString(true,true)+" Mea"+juce::String(engine.tfSettings[i].meaCh+1)+"/Ref"+juce::String(engine.tfSettings[i].refCh+1)+" Oct1/"+juce::String(engine.tfSettings[i].bandsPerOctave)+" Delay "+juce::String(engine.tfSettings[i].delayMs,2)+"ms Avg"+juce::String(engine.tfSettings[i].avgDepth)+" Coh"+juce::String(captureTFs[i].coherence.empty()?0.0:std::accumulate(captureTFs[i].coherence.begin(),captureTFs[i].coherence.end(),0.0)/captureTFs[i].coherence.size(),2)+" Mau"+juce::StringArray{"Xanh","Cam","Hồng","Trắng"}[juce::jlimit(0,3,tfColors[i])]+" TB"+(engine.meters().running.load()?inputBox.getText()+" (đang mở)":juce::String("chưa mở")); meta+=captureMeta[i]+" | ";}
   hasCapture=false; for(int i=0;i<engineCount;++i)if(captureTFs[i].valid){hasCapture=true;captureHistory.push_back(captureTFs[i]); captureHistMeta.push_back(captureMeta[i]); captureHistVisible.push_back(true);}
@@ -213,7 +213,7 @@ void MainComponent::resized(){
 }
 void MainComponent::paint(juce::Graphics& g){
  g.fillAll(juce::Colour(0xff101820)); g.setColour(juce::Colours::white);
- // RTA cot xanh + Peak vang, thang -12..-96 dBFS, truc log 20Hz-20kHz
+ // RTA cot xanh + Peak vàng, thang -12..-96 dBFS, truc log 20Hz-20kHz
  g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(rtaArea); g.fillRect(spectroArea); {int si=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); g.setColour(juce::Colours::orange); g.drawText(engine.tfSettings[si].specName+" FFT"+juce::String(engine.tfSettings[si].specFft),rtaArea.getX()+40,rtaArea.getY()+2,300,18,juce::Justification::centredLeft);}
  g.setColour(juce::Colours::grey); g.drawRect(rtaArea); g.drawRect(spectroArea);
  auto dbToY=[&](double db,juce::Rectangle<int> a){double f=juce::jlimit(0.0,1.0,(-12.0-db)/84.0);return a.getY()+(int)(f*a.getHeight());};
@@ -255,7 +255,7 @@ void MainComponent::paint(juce::Graphics& g){
   g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.2f));};
  auto sp=engine.scopePair(); drawScope(sp.first,juce::Colours::limegreen); drawScope(sp.second,juce::Colours::cyan);
  g.setColour(juce::Colours::white); g.drawText("Oscilloscope Mea/Ref",scopeArea.getX()+6,scopeArea.getY()+4,260,16,juce::Justification::centredLeft);
- // TF Magnitude (xanh, -24..+12dB) + Phase (cyan) + Coherence (do) + Capture (vang)
+ // TF Magnitude (xanh, -24..+12dB) + Phase (cyan) + Coherence (do) + Capture (vàng)
  g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(tfArea);
  g.setColour(juce::Colours::grey); g.drawRect(tfArea);
  auto drawTF=[&](const mn::TFFrame& fr,juce::Colour magCol,bool phase){
@@ -284,6 +284,8 @@ static bool allSchema(juce::var v){ if(!v.isObject())return false;
  int e=(int)v.getProperty("engines",0); if(e<1||e>4)return false;
  for(int i=0;i<4;++i){ if(!v.getProperty("tfDelay"+juce::String(i),juce::var()).isDouble()&&!v.getProperty("tfDelay"+juce::String(i),juce::var()).isInt())return false;
   if(!v.getProperty("tfName"+juce::String(i),juce::var()).isString())return false; }
+ for(auto k:{"captureHistorySize","tfSel","genLevel"}){auto p=v.getProperty(k,juce::var()); if(!p.isVoid()&&!p.isInt()&&!p.isDouble())return false;}
+ for(int i=0;i<4;++i)for(auto pre:{"specFft","specAvg","specColor","specChan","specWeight","tfOct","tfAvg"}){auto p=v.getProperty(juce::String(pre)+juce::String(i),juce::var()); if(!p.isVoid()&&!p.isInt())return false;}
  return true; }
 void MainComponent::saveSettings(){ if(loadingSettings)return;
  auto* obj=new juce::DynamicObject();
@@ -329,9 +331,9 @@ void MainComponent::loadSettings(){ loadingSettings=true;
   for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
  auto f=settingsFile(); if(!f.existsAsFile()){loadingSettings=false;return;}
  auto v=juce::JSON::parse(f.loadFileAsString()); bool usedBak=false;
- if(!v.isObject()){auto bak=f.getSiblingFile("settings.bak.json");
-  if(bak.existsAsFile()){v=juce::JSON::parse(bak.loadFileAsString()); usedBak=v.isObject();}}
- if(!v.isObject()){settingsCorrupt=true;loadingSettings=false;result.setText("Cai dat hong ca settings.json va settings.bak.json: dung mac dinh; lan luu sau se sao luu file hong thanh .corrupt.json truoc khi ghi.",juce::dontSendNotification);return;}
+ if(!allSchema(v)){auto bak=f.getSiblingFile("settings.bak.json");
+  if(bak.existsAsFile()){v=juce::JSON::parse(bak.loadFileAsString()); usedBak=allSchema(v);}}
+ if(!allSchema(v)){settingsCorrupt=true;loadingSettings=false;result.setText("Cai dat hong ca settings.json va settings.bak.json: dung mac dinh; lan luu sau se sao luu file hong thanh .corrupt.json truoc khi ghi.",juce::dontSendNotification);return;}
  loadNotice=usedBak?"settings.json hong: da nap ban du phong settings.bak.json. ":"";
  result.setText(loadNotice+"Phien: "+juce::String((int)v.getProperty("sessionTraces",0))+" trace, luu "+v.getProperty("sessionSavedAt","").toString(),juce::dontSendNotification);
  for(int i=0;i<4;++i){engine.tfSettings[i].delayMs=(double)v.getProperty("tfDelay"+juce::String(i),0.0);
