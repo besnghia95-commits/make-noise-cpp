@@ -103,6 +103,36 @@ jobs:
           } finally {
             if ($proc -and -not $proc.HasExited) { $proc.Kill() }
           }
+
+      - name: Screenshot skin sang that (neu chup duoc)
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { Write-Warning "Khong co exe de chup skin sang"; exit 0 }
+          $proc = $null
+          try {
+            $proc = Start-Process $exe.FullName -ArgumentList '--lightskin' -WorkingDirectory artifact -PassThru
+            Start-Sleep -Seconds 8
+            if ($proc.HasExited) { throw "exe thoat truoc khi chup skin sang" }
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName System.Windows.Forms
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $gfx.Dispose()
+            $bmp.Save((Join-Path (Get-Location) "artifact/screenshot-light.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            "OK: anh skin sang that tu exe --lightskin, $($bounds.Width)x$($bounds.Height)" |
+              Out-File artifact/screenshot-light-status.txt -Encoding utf8
+          } catch {
+            "KHONG CHUP DUOC skin sang tren runner nay: $($_.Exception.Message)" |
+              Out-File artifact/screenshot-light-status.txt -Encoding utf8
+            Write-Warning "Khong chup duoc skin sang: $($_.Exception.Message)"
+          } finally {
+            if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+          }
       - name: Collect .exe + logs
         if: always()
         shell: pwsh
