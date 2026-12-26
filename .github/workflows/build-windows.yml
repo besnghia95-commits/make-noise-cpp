@@ -52,6 +52,14 @@ jobs:
           cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath artifact/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Selftest schema
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe | Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          $p = Start-Process $exe.FullName -ArgumentList '--selftest' -WorkingDirectory artifact -PassThru
+          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "selftest timeout" }
+          Get-Content artifact/selftest.log
+          if ((Get-Content artifact/selftest.log -Raw) -notmatch 'PASS') { throw "selftest fail" }
       - name: Collect .exe + logs
         if: always()
         shell: pwsh
