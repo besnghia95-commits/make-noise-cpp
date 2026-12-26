@@ -22,7 +22,7 @@ public:
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
- struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true;};
+ struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=6;};
  TFSettings tfSettings[4];
  TFFrame tf(double delayMs,int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,delayMs+st.delayMs,st.avgDepth);}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}

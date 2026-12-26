@@ -72,6 +72,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
   polCorr=(xx>1e-12&&yy>1e-12)?xy/std::sqrt(xx*yy):0;
   scopeL.assign(inL,inL+std::min(frames,1024)); scopeR.assign(inR,inR+std::min(frames,1024));}
  analyzer.push(inL,inR,frames); // Mea=In1, Ref=In2
- for(auto&e:spectrumEngines)e.push(inL,frames); for(auto&e:tfEngines)e.push(inL,inR,frames); // RTA tu In1 Mea
+ for(int i=0;i<4;++i){spectrumEngines[i].push(tfSettings[i].meaCh?inR:inL,frames);
+  tfEngines[i].push(tfSettings[i].meaCh?inR:inL,tfSettings[i].refCh?inR:inL,frames);} // RTA tu In1 Mea
 }
 }
