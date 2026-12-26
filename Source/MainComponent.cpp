@@ -328,7 +328,7 @@ void MainComponent::loadSettings(){
   for(auto&t:juce::StringArray::fromTokens(hh,",",""))if(t.isNotEmpty())fr.centerHz.push_back(t.getDoubleValue());
   for(auto&t:juce::StringArray::fromTokens(v.getProperty("histPhase"+juce::String(h),"").toString(),",",""))if(t.isNotEmpty())fr.phaseDeg.push_back(t.getDoubleValue());
   for(auto&t:juce::StringArray::fromTokens(v.getProperty("histCoh"+juce::String(h),"").toString(),",",""))if(t.isNotEmpty())fr.coherence.push_back(t.getDoubleValue());
-  fr.valid=fr.magDb.size()==fr.centerHz.size()&&!fr.magDb.empty(); if(fr.valid)captureHistory.push_back(fr);}
+  fr.valid=fr.magDb.size()==fr.centerHz.size()&&!fr.magDb.empty(); if(fr.valid){captureHistory.push_back(fr); captureMeta[h%4]=v.getProperty("histMeta"+juce::String(h),captureMeta[h%4]).toString();}}
  backendBox.setSelectedId((int)v.getProperty("backend",4)); rateBox.setSelectedId((int)v.getProperty("rate",2));
  bufferBox.setSelectedId((int)v.getProperty("buffer",3));
  tfLabel.setText("TF: Delay "+juce::String(tfDelayMs,2)+" ms (đã nạp cài đặt)",juce::dontSendNotification);
