@@ -133,38 +133,58 @@ jobs:
           } finally {
             if ($proc -and -not $proc.HasExited) { $proc.Kill() }
           }
-      - name: Screenshot DPI mo phong 100/125/150 (exe --dpiNNN)
+      - name: Screenshot DPI mo phong 100/125/150 toi+sang 6 anh (exe --dpiNNN)
         shell: pwsh
         run: |
           # DPI mo phong qua Desktop global scale trong exe, KHONG phai DPI
           # Windows that/per-monitor; chi so sanh bo cuc/font o 3 muc phong.
+          # 6 anh: screenshot-dpi{100,125,150}-{dark,light}.png + status tung anh.
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
           if (-not $exe) { Write-Warning "Khong co exe de chup DPI mo phong"; exit 0 }
           Add-Type -AssemblyName System.Drawing
           Add-Type -AssemblyName System.Windows.Forms
           foreach ($dpi in 100,125,150) {
-            $proc = $null
-            try {
-              $proc = Start-Process $exe.FullName -ArgumentList "--lightskin --dpi$dpi" -WorkingDirectory artifact -PassThru
-              Start-Sleep -Seconds 8
-              if ($proc.HasExited) { throw "exe thoat truoc khi chup dpi$dpi" }
-              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-              $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
-              $gfx = [System.Drawing.Graphics]::FromImage($bmp)
-              $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-              $gfx.Dispose()
-              $bmp.Save((Join-Path (Get-Location) "artifact/screenshot-dpi$dpi.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-              $bmp.Dispose()
-              "OK: anh DPI mo phong $dpi% (global scale, khong phai DPI Windows that), $($bounds.Width)x$($bounds.Height)" |
-                Out-File "artifact/screenshot-dpi$dpi-status.txt" -Encoding utf8
-            } catch {
-              "KHONG CHUP DUOC DPI mo phong $dpi tren runner nay: $($_.Exception.Message)" |
-                Out-File "artifact/screenshot-dpi$dpi-status.txt" -Encoding utf8
-              Write-Warning "Khong chup duoc DPI mo phong ${dpi}: $($_.Exception.Message)"
-            } finally {
-              if ($proc -and -not $proc.HasExited) { $proc.Kill() }
-              Start-Sleep -Seconds 2
+            foreach ($skin in "dark","light") {
+              $proc = $null
+              $name = "screenshot-dpi$dpi-$skin"
+              try {
+                $args = "--dpi$dpi"
+                if ($skin -eq "light") { $args = "--lightskin --dpi$dpi" }
+                $proc = Start-Process $exe.FullName -ArgumentList $args -WorkingDirectory artifact -PassThru
+                Start-Sleep -Seconds 8
+                if ($proc.HasExited) { throw "exe thoat truoc khi chup $name" }
+                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $gfx.Dispose()
+                $colors = @{}
+                for ($x = 0; $x -lt $bounds.Width; $x += 64) {
+                  for ($yy = 0; $yy -lt $bounds.Height; $yy += 64) {
+                    $colors[$bmp.GetPixel($x, $yy).ToArgb()] = $true
+                  }
+                }
+                $bmp.Save((Join-Path (Get-Location) "artifact/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $size = (Get-Item "artifact/$name.png").Length
+                if ($colors.Count -le 2) {
+                  "CANH BAO: $name gan nhu mot mau ($($colors.Count) mau mau, $size byte), chua xac nhan thay giao dien" |
+                    Out-File "artifact/$name-status.txt" -Encoding utf8
+                  Write-Warning "$name gan nhu mot mau"
+                } else {
+                  "OK: $name anh that tu exe dang chay, DPI mo phong $dpi% skin $skin (global scale, khong phai DPI Windows that), $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau mau" |
+                    Out-File "artifact/$name-status.txt" -Encoding utf8
+                }
+                Get-Content "artifact/$name-status.txt"
+              } catch {
+                "KHONG CHUP DUOC $name tren runner nay: $($_.Exception.Message). Khong dung anh minh hoa thay anh that." |
+                  Out-File "artifact/$name-status.txt" -Encoding utf8
+                Write-Warning "Khong chup duoc ${name}: $($_.Exception.Message)"
+              } finally {
+                if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+                Start-Sleep -Seconds 2
+              }
             }
           }
       - name: Collect .exe + logs
