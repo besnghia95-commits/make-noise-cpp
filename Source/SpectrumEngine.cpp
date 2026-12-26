@@ -83,8 +83,8 @@ std::string SpectrumEngine::goldenSelfTest(){
  int best=0; for(size_t i=1;i<fr.bandDb.size();++i) if(fr.bandDb[i]>fr.bandDb[best]) best=(int)i;
  char out[256];
  std::snprintf(out,sizeof(out),
-  "Golden Spectrum: sine 1000Hz peak -20dBFS -> dai dinh %.0fHz %.1fdBFS, RMS %.1fdBFS, SPL tuong doi(A) %.1fdB",
+  "Tự kiểm Spectrum: sine 1000Hz peak -20dBFS -> dai dinh %.0fHz %.1fdBFS, RMS %.1fdBFS, SPL tuong doi(A) %.1fdB",
   fr.centerHz[best],fr.bandDb[best],fr.rmsDbfs,fr.splDbRelative);
- return out;
+ return juce::String::fromUTF8(out);
 }
 }

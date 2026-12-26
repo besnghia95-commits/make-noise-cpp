@@ -10,7 +10,7 @@
 #include <atomic>
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
- explicit MainComponent(int forcedSkinOverride=-1); ~MainComponent() override;
+ explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
  void mouseExit(const juce::MouseEvent&) override;
@@ -64,6 +64,8 @@ private:
  std::unique_ptr<juce::FileChooser> wavChooser;
  // Giai doan 9 controls/state
  juce::TextButton micCorrButton,micCorrClearButton,importCsvButton;
+ juce::TextButton scopeButton; bool showScope=false; juce::String initialView;
+ juce::Label groupLabels[8];
  juce::TextButton gdButton,unwrapButton,trackButton,mtwButton;
  juce::ComboBox cohBlankBox;
  juce::TextEditor mtwStartEditor,mtwLenEditor;

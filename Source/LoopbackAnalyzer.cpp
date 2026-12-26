@@ -59,7 +59,7 @@ LoopbackResult LoopbackAnalyzer::analyze(){
  if(bands){r.magnitudeDb=magSum/bands;r.phaseDeg=std::atan2(phaseY,phaseX)*180/juce::MathConstants<double>::pi;
   r.coherence=100*cohSum/bands;r.valid=true;
   bool pass=std::abs(r.magnitudeDb)<=1&&std::abs(r.phaseDeg)<=5&&r.coherence>=95&&r.dropped==0;
-  r.summary=juce::String(pass?juce::String::fromUTF8("ĐẠT ngưỡng GĐ1: "):juce::String::fromUTF8("CHƯA ĐẠT ngưỡng GĐ1: "))
+  r.summary=juce::String(pass?juce::String::fromUTF8("ĐẠT ngưỡng loopback: "):juce::String::fromUTF8("CHƯA ĐẠT ngưỡng loopback: "))
    +"Delay "+juce::String(r.delayMs,2)+" ms, Magnitude "+juce::String(r.magnitudeDb,2)
    +juce::String::fromUTF8(" dB, Phase sau bù ")+juce::String(r.phaseDeg,1)+juce::String::fromUTF8("°, Coherence ")+juce::String(r.coherence,1)
    +"%, Mea "+juce::String(r.meaDbfs,1)+" dBFS, Ref "+juce::String(r.refDbfs,1)+" dBFS, dropped "+juce::String((juce::int64)r.dropped)+juce::String::fromUTF8(" mẫu (100Hz-10kHz, Avg16, làm mượt 1/6 Oct)");
@@ -70,5 +70,5 @@ LoopbackResult LoopbackAnalyzer::goldenSelfTest(){ // golden: ref=pink-like nois
  LoopbackAnalyzer a; a.prepare(48000); std::vector<float> ref(48000*3),mea(48000*3,0); uint32_t s=12345;
  for(size_t i=0;i<ref.size();++i){s=s*1664525u+1013904223u;ref[i]=(((s>>9)&0x7fffff)/4194304.0f-1.0f)*0.1f; if(i>=240)mea[i]=ref[i-240];}
  a.push(mea.data(),ref.data(),(int)ref.size()); auto r=a.analyze();
- r.summary=juce::String::fromUTF8("Golden delay kỳ vọng 5.00ms, đo ")+juce::String(r.delayMs,2)+"ms; "+r.summary; return r;}
+ r.summary=juce::String::fromUTF8("Tự kiểm độ trễ kỳ vọng 5.00ms, đo ")+juce::String(r.delayMs,2)+"ms; "+r.summary; return r;}
 }

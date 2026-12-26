@@ -47,6 +47,7 @@ struct GraphPaintState {
     // ro giua do thi khi chua mo/chua chay (khong de khung den trong),
     // crosshair theo con tro chuot tren RTA/Spectrograph.
     bool engineRunning = false;
+    juce::String tfHint;         // trang thai TF tieng Viet khi chua co du lieu
     juce::String spectrumHint;   // rong = dang co du lieu that
     bool cursorInSpectrum = false;
     double cursorHz = 1000, cursorDb = -120;
@@ -68,6 +69,29 @@ inline double spectrumHzToFrac(double hz, double fMin, double fMax) {
 }
 inline double spectrumFracToHz(double frac, double fMin, double fMax) {
     return fMin * std::pow(fMax / fMin, juce::jlimit(0.0, 1.0, frac));
+}
+// TF View chuan Suite (anh Nguyen 2026-12-26): 3 khung rieng
+// Lin (tren, thap) / Phase (giua) / Magnitude (duoi), moi khung co
+// dai nhan truc trai 52px + dai nhan duoi 28px; Magnitude them dai
+// Coherence phai 34px. Oscilloscope la lua chon rieng, khong chiem
+// khung Lin mac dinh.
+struct TfFrameAreas { juce::Rectangle<int> lin, phase, mag; };
+inline TfFrameAreas tfFrameAreas(juce::Rectangle<int> area) {
+    TfFrameAreas t;
+    if (area.isEmpty()) return t;
+    int h = area.getHeight();
+    t.lin = area.removeFromTop(h * 24 / 100); area.removeFromTop(6);
+    t.phase = area.removeFromTop(h * 36 / 100); area.removeFromTop(6);
+    t.mag = area;
+    return t;
+}
+inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame) {
+    if (frame.isEmpty()) return frame;
+    return frame.withTrimmedLeft(52).withTrimmedBottom(28)
+                .withTrimmedTop(2).withTrimmedRight(magFrame ? 34 : 2);
+}
+inline double tfHzToFrac(double hz) {
+    return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / 20.0) / std::log(1000.0));
 }
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
 // Selftest hieu nang ve that: paintGraphs vao juce::Image offscreen

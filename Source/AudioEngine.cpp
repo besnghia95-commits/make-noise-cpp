@@ -29,7 +29,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  close();
  if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác backend/clock"));
  if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail(juce::String::fromUTF8("Chặn: ASIO thu/phát phải cùng driver/clock"));
- if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback GĐ1 yêu cầu cùng soundcard)"));
+ if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback yêu cầu cùng soundcard)"));
  config=cfg; analyzer.prepare(cfg.sampleRate); analyzer.clear(); for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
  switch(cfg.input.backend){
   case BackendKind::WinMM: backend=makeWinMmBackend(); break;

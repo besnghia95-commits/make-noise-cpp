@@ -19,6 +19,11 @@ static double dpiScaleFromCmd(const juce::String& cmd) {
 // da luu (anh DPI dark tung ra skin sang vi settings con lai tu lan chay
 // --lightskin truoc). Tra -1 = khong ep, 0 = toi, 1 = sang; neu ca hai
 // cung co mat thi flag xuat hien sau cung thang.
+static juce::String viewFromCmd(const juce::String& cmd) {
+    for (auto v : {"spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa"})
+        if (cmd.contains(juce::String("--view=") + v)) return v;
+    return {};
+}
 static int skinOverrideFromCmd(const juce::String& cmd) {
     const int dark = cmd.lastIndexOf("--darkskin");
     const int light = cmd.lastIndexOf("--lightskin");
@@ -37,24 +42,24 @@ public:
         }
         const double scale = dpiScaleFromCmd(cmd);
         juce::Desktop::getInstance().setGlobalScaleFactor((float)scale);
-        mainWindow.reset(new MainWindow(getApplicationName(), scale, skinOverrideFromCmd(cmd)));
+        mainWindow.reset(new MainWindow(getApplicationName(), scale, skinOverrideFromCmd(cmd), viewFromCmd(cmd)));
     }
     void shutdown() override { mainWindow = nullptr; }
     void systemRequestedQuit() override { quit(); }
 private:
     class MainWindow final : public juce::DocumentWindow {
     public:
-        MainWindow(juce::String name, double scale, int skinOverride)
+        MainWindow(juce::String name, double scale, int skinOverride, juce::String view)
             : DocumentWindow(name, juce::Colour(0xff101820), DocumentWindow::allButtons) {
             setUsingNativeTitleBar(true);
-            setContentOwned(new MainComponent(skinOverride), true);
+            setContentOwned(new MainComponent(skinOverride, view), true);
             setResizable(true, true);
             // Kich thuoc logic chia theo scale de anh chup CI 1024x768 khong cat
             // o 125/150% mo phong; tren man lon nguoi dung keo rong binh thuong.
             setResizeLimits(juce::jmax(480, (int)(760 / scale)),
                             juce::jmax(360, (int)(540 / scale)), 10000, 10000);
-            centreWithSize(juce::jmin(getWidth(), (int)(1000 / scale)),
-                           juce::jmin(getHeight(), (int)(720 / scale)));
+            centreWithSize(juce::jmin(getWidth(), (int)(1280 / scale)),
+                           juce::jmin(getHeight(), (int)(800 / scale)));
             setVisible(true);
         }
         void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }

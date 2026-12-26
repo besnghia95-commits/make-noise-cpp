@@ -49,7 +49,7 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   m.addItem(42,U("Xóa lệch dB trace chọn\tY"));m.addItem(43,U("Clear All dB\tCtrl+Y"));m.addSeparator();
   m.addItem(66,U("Peak Hold\tP"),true,st.peakHoldOn);
   m.addItem(44,"Auto PEQ");m.addItem(45,U("Giao Thoa / Chống hú"));m.addItem(46,"SubMap");
-  m.addItem(47,U("Kiểm tra cực tính"));m.addItem(48,U("Golden tự kiểm"));}
+  m.addItem(47,U("Kiểm tra cực tính"));m.addItem(48,U("Tự kiểm tra đo"));}
  else if(which==5){ // Window
   m.addItem(14,"Default Tab");m.addItem(9,"Spectrum View\tS",true,!st.tfView);m.addItem(10,"TF View\tT",true,st.tfView);}
  else{ // Help

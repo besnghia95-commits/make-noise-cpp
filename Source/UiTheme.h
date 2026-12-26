@@ -2,7 +2,7 @@
 #include <JuceHeader.h>
 // Theme giao dien tach khoi MainComponent (run93): font/mau/nut chuan Suite.
 // Font goc Suite chua xac minh tren may that: dung Segoe UI Windows,
-// menu/tab/command/nut/o chon 13, nhan 12, readout 16 dam.
+// menu/tab/command/nut/o chon 15, nhan 14, readout cam 19 dam chu den (Nguyen: thanh cam vua, chu to ro).
 namespace mn::ui {
 inline constexpr juce::uint32 panelDark = 0xff1c2022;
 inline constexpr juce::uint32 panelTab = 0xff202326;
@@ -23,12 +23,16 @@ inline constexpr juce::uint32 lightText = 0xff11151a;
 } // namespace mn::ui
 
 struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
+    SuiteLookAndFeel();
     juce::Font getTextButtonFont(juce::TextButton&, int) override;
     juce::Font getComboBoxFont(juce::ComboBox&) override;
     juce::Font getLabelFont(juce::Label&) override;
     juce::Font getPopupMenuFont() override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool over, bool down) override;
+    void drawPopupMenuBackground(juce::Graphics&, int, int) override;
+    void drawComboBox(juce::Graphics&, int, int, bool, int, int, int, int,
+                      juce::ComboBox&) override;
 };
 namespace mn::ui {
 // Ap skin de quy len cay component (nut/nhan/combo/editor/slider).
