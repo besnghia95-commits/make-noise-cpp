@@ -68,9 +68,9 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    int si=juce::jlimit(0,juce::jmax(0,s.engineCount-1),s.selectedEngine);
    g.setColour(juce::Colours::orange);
    g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
-   g.drawText("RTA  "+s.tfSettings[si].specName+"  FFT"+juce::String(s.tfSettings[si].specFft),
-              plot.getX()+138,plot.getY()+4,
-              juce::jmax(0,plot.getWidth()-138-112),18,juce::Justification::centredLeft);
+   g.drawText("FFT"+juce::String(s.tfSettings[si].specFft),
+              plot.getX()+116,plot.getY()+4,
+              juce::jmax(0,plot.getWidth()-116-112),18,juce::Justification::centredLeft);
    // Cot RTA theo vi tri log that cua tam dai (khong chia deu chi so).
    bool anyColumn=false;
    if(s.lastFrame&&!s.lastFrame->bandDb.empty()){
@@ -104,7 +104,11 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setFont(juce::FontOptions("Segoe UI",16.0f,juce::Font::bold));
     juce::String hint=s.spectrumHint.isNotEmpty()?s.spectrumHint
       :juce::String::fromUTF8("Chưa có tín hiệu RTA");
-    g.drawText(hint,plot.reduced(16,0).withTrimmedTop(36),juce::Justification::centred,true);}
+    auto hb=plot.reduced(12,0).withTrimmedTop(38);hb=hb.withHeight(juce::jmin(44,hb.getHeight()));
+    g.setColour(juce::Colours::black.withAlpha(0.72f));g.fillRoundedRectangle(hb.toFloat(),6.0f);
+    g.setColour(juce::Colour(0xffffa300));
+    g.setFont(juce::FontOptions("Segoe UI",plot.getHeight()<120?13.5f:16.0f,juce::Font::bold));
+    g.drawText(hint,hb.reduced(8,2),juce::Justification::centred,true);}
    g.setColour(juce::Colours::white);g.drawRect(plot,2);
   };
   // --- Spectrograph ---
@@ -122,7 +126,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    drawHzAxis(spectroFrame,splot,20);
    g.setColour(juce::Colours::orange);
    g.setFont(juce::FontOptions("Segoe UI",13.5f,juce::Font::bold));
-   g.drawText("Spectrograph",splot.getX()+138,splot.getY()+3,
+   g.drawText("",splot.getX()+116,splot.getY()+3,
               juce::jmax(0,splot.getWidth()-146),16,
               juce::Justification::centredLeft);
    bool anyRow=false;
@@ -227,15 +231,19 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   g.setColour(juce::Colours::black);g.fillRect(frame);
   g.setColour(juce::Colours::white);
   g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
-  g.drawText(title,plot.getX()+136,plot.getY()+4,juce::jmax(60,plot.getWidth()-140),20,juce::Justification::centredLeft);
+  g.drawText(title,plot.getX()+116,plot.getY()+4,juce::jmax(40,plot.getWidth()-122),20,juce::Justification::centredLeft);
   g.setColour(juce::Colours::white);g.drawRect(plot,2);};
  auto tfEmptyHint=[&](juce::Rectangle<int> plot){
   if(s.lastTF&&s.lastTF->valid&&!s.lastTF->centerHz.empty())return;
   g.setColour(juce::Colour(0xffffa300));
   g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
+  auto hb=plot.reduced(12,0).withTrimmedTop(38);hb=hb.withHeight(juce::jmin(40,hb.getHeight()));
+  g.setColour(juce::Colours::black.withAlpha(0.72f));g.fillRoundedRectangle(hb.toFloat(),6.0f);
+  g.setColour(juce::Colour(0xffffa300));
+  g.setFont(juce::FontOptions("Segoe UI",plot.getHeight()<110?13.0f:15.0f,juce::Font::bold));
   g.drawText(s.tfHint.isNotEmpty()?s.tfHint
     :juce::String::fromUTF8("Chưa có TF hợp lệ — mở thiết bị, Chạy, phát Pink"),
-    plot.reduced(16,0).withTrimmedTop(36),juce::Justification::centred,true);};
+    hb.reduced(8,2),juce::Justification::centred,true);};
  // --- Oscilloscope chi khi anh chon rieng (nut Oscilloscope) ---
  if(!s.scopeArea.isEmpty()){
   auto plot=s.scopeArea.withTrimmedLeft(52).withTrimmedBottom(28)
@@ -277,9 +285,9 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   // --- Khung Lin: IR suy tu TF, Level (%) / Time (ms) ---
   auto drawLin=[&](juce::Rectangle<int> frame){
    auto linPlot=tfPlotArea(frame,false);
-   tfFrameShell(frame,linPlot,juce::String::fromUTF8("Lin — Level % / Time ms"));
+   tfFrameShell(frame,linPlot,juce::String::fromUTF8("Level % / Time ms"));
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   for(double pct:{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0}){
+   for(double pct:(linPlot.getHeight()<90?std::initializer_list<double>{-100.0,0.0,100.0}:std::initializer_list<double>{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0})){
     int y=linPlot.getCentreY()-(int)(pct/100.0*linPlot.getHeight()/2);
     g.setColour(pct==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,linPlot.getX(),linPlot.getRight());
@@ -322,7 +330,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     hi=*std::max_element(unw.begin(),unw.end());
     if(hi-lo<90){hi+=45;lo-=45;}}
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   int steps=s.showUnwrap?6:12;
+   int steps=s.showUnwrap?6:(phPlot.getHeight()<110?4:(phPlot.getHeight()<170?6:12));
    for(int i=0;i<=steps;++i){
     double v=lo+(hi-lo)*i/steps;
     int y=phPlot.getBottom()-(int)((double)i/steps*phPlot.getHeight());
@@ -353,16 +361,16 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   // --- Khung Magnitude: Level dB trai, Coherence % phai ---
   auto drawMagFrame=[&](juce::Rectangle<int> frame){
    auto magPlot=tfPlotArea(frame,true);
-   tfFrameShell(frame,magPlot,juce::String::fromUTF8("Magnitude — Level dB / Coh %"));
+   tfFrameShell(frame,magPlot,juce::String::fromUTF8("Level dB / Coh %"));
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   for(double db=-18;db<=18;db+=3){
+   for(double db=-18;db<=18;db+=(magPlot.getHeight()<110?9:(magPlot.getHeight()<170?6:3))){
     int y=magPlot.getY()+(int)((18.0-db)/36.0*magPlot.getHeight());
     g.setColour(db==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,magPlot.getX(),magPlot.getRight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String((int)db),frame.getX()+4,y-8,42,16,
                juce::Justification::centredRight);}
-   for(double coh:{0.0,20.0,40.0,60.0,80.0,100.0}){
+   for(double coh:(magPlot.getHeight()<110?std::initializer_list<double>{0.0,50.0,100.0}:std::initializer_list<double>{0.0,20.0,40.0,60.0,80.0,100.0})){
     int y=magPlot.getBottom()-(int)(coh/100.0*magPlot.getHeight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String((int)coh),magPlot.getRight()+4,y-8,28,16,
@@ -680,9 +688,13 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                  && tfPlotArea(fr2.mag, true).getWidth() > 200
                  && (sz.x >= 760 || (L.commandTwoRows
                      && L.command.getHeight() == 64
-                     && L.data.getWidth() <= 104
-                     && L.dataContentW >= 190 && L.ctrlContentW >= 196));
+                     && L.data.getWidth() <= 128
+                     && L.dataContentW == L.data.getWidth()
+                     && L.ctrlContentW == L.ctrl.getWidth()));
         }
+        log += juce::String(dpiOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run136 panel vừa khung không cuộn ngang, nhãn/hint không dropdown che") + "\n";
+        if (!dpiOk) return false;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("layout DPI100/125/150 kẹp WorkingArea trừ taskbar, TF 3 khung không tràn") + "\n";
         if (!dpiOk) return false;

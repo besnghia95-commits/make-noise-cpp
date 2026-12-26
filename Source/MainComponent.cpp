@@ -1060,6 +1060,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  result.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::bold));
  status.setJustificationType(juce::Justification::topLeft);
  status.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::bold));
+ status.setMinimumHorizontalScale(0.65f);result.setMinimumHorizontalScale(0.65f);
  refreshButton.onClick=[this]{refreshDevices();};
  backendBox.onChange=[this]{refreshDevices(); saveSettings();}; octBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); int b=octBox.getSelectedId()==1?3:(octBox.getSelectedId()==2?6:12); engine.tfSettings[i].specBands=b; specSmooth[i].clear(); saveSettings();};
  tfOctBox.addItemList({"TF 1/3","TF 1/6","TF 1/12"},1); tfOctBox.setSelectedId(2,juce::dontSendNotification);
@@ -1105,13 +1106,16 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  findDelayButton.setTooltip(juce::String::fromUTF8("Tìm độ trễ TF đang chọn (L)"));
  addAndMakeVisible(dataViewport);addAndMakeVisible(ctrlViewport);
  dataViewport.setViewedComponent(&dataContent,false);ctrlViewport.setViewedComponent(&ctrlContent,false);
- dataViewport.setScrollBarsShown(true,true);ctrlViewport.setScrollBarsShown(true,true); // hep: cuon ngang, khong cat chu (run134)
+ dataViewport.setScrollBarsShown(true,false);ctrlViewport.setScrollBarsShown(true,false);
+ for(auto*vp:{&dataViewport,&ctrlViewport}){vp->setScrollBarThickness(14);
+  vp->getVerticalScrollBar().setColour(juce::ScrollBar::thumbColourId,juce::Colour(0xffff8a00));
+  vp->getVerticalScrollBar().setColour(juce::ScrollBar::trackColourId,juce::Colour(0xff3a4147));} // run136: thanh cuon doc ro, khong cuon ngang
  dataTitle.setText("Data",juce::dontSendNotification);ctrlTitle.setText("Ctrl",juce::dontSendNotification);
  for(auto*c:{(juce::Component*)&dataTitle,(juce::Component*)&captureIdxBox,(juce::Component*)&captureHideButton,(juce::Component*)&captureLastButton,(juce::Component*)&captureClearButton,(juce::Component*)&status})dataContent.addAndMakeVisible(c);
  for(auto*c:{(juce::Component*)&ctrlTitle,(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,(juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&captureAllButton,(juce::Component*)&engineBox,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox,(juce::Component*)&genBox,(juce::Component*)&genLabel,(juce::Component*)&polarityButton,(juce::Component*)&autoPeqButton,(juce::Component*)&subBox,(juce::Component*)&subMapButton,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfLabel,(juce::Component*)&splLabel})ctrlContent.addAndMakeVisible(c);
  for(auto*parent:{&dataContent,&ctrlContent})for(int i=0;i<parent->getNumChildComponents();++i){auto*c=parent->getChildComponent(i);
   if(auto*b=dynamic_cast<juce::TextButton*>(c)){b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
-  if(auto*l=dynamic_cast<juce::Label*>(c)){l->setColour(juce::Label::textColourId,juce::Colours::white);l->setJustificationType(juce::Justification::centredLeft);}
+  if(auto*l=dynamic_cast<juce::Label*>(c)){l->setColour(juce::Label::textColourId,juce::Colours::white);l->setJustificationType(juce::Justification::centredLeft);l->setMinimumHorizontalScale(0.6f);}
   if(auto*b=dynamic_cast<juce::ComboBox*>(c)){b->setColour(juce::ComboBox::backgroundColourId,juce::Colour(0xff282d31));b->setColour(juce::ComboBox::textColourId,juce::Colours::white);}}
  title.setColour(juce::Label::textColourId,juce::Colours::white);result.setColour(juce::Label::textColourId,juce::Colours::white);
  cursorLabel.setColour(juce::Label::backgroundColourId,juce::Colour(0xffffa300));cursorLabel.setColour(juce::Label::textColourId,juce::Colours::black);cursorLabel.setJustificationType(juce::Justification::centred);cursorLabel.setFont(juce::FontOptions("Segoe UI",22.0f,juce::Font::bold));
@@ -1137,7 +1141,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  tabBox.onChange=[this]{int n=tabBox.getSelectedId()-1;if(n<0||n>=(int)tabs.size()||n==activeTab)return;
   tabs[activeTab]={tabs[activeTab].name,tfView,showData,showCtrl,mode};activeTab=n;
   tfView=tabs[n].tfView;showData=tabs[n].showData;showCtrl=tabs[n].showCtrl;setMode(tabs[n].mode);resized();repaint();saveSettings();};
- searchEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tìm trace theo tên..."),juce::Colours::grey);
+ searchEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tìm trace..."),juce::Colours::grey);
+ searchEditor.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::plain));
  searchEditor.onTextChange=[this]{rebuildTraceList();};
  dataMenuButton.onClick=[this]{juce::PopupMenu m;auto UU=[](const char*s){return juce::String::fromUTF8(s);};
   m.addItem(1,UU("Sắp xếp A-Z"));m.addItem(2,UU("Sắp xếp mới nhất trước"));m.addSeparator();
@@ -1730,7 +1735,7 @@ void MainComponent::resized(){
  dataViewport.setBounds(dataArea);ctrlViewport.setBounds(ctrlArea);
  dataViewport.setVisible(showData);ctrlViewport.setVisible(showCtrl);
  auto stack=[](juce::Component&content,int width,std::initializer_list<std::pair<juce::Component*,int>> items){
-  int y=4;for(auto [c,h]:items){c->setBounds(4,y,juce::jmax(40,width-18),h);y+=h+5;}content.setSize(width,y+4);};
+  int y=4;for(auto [c,h]:items){c->setBounds(4,y,juce::jmax(40,width-22),h);y+=h+5;}content.setSize(width,y+28);}; // run136: dem day, cuon toi day thay het nut
  stack(dataContent,dataW,{{&dataTitle,30},{&groupLabels[0],26},{&sessionLabel,28},{&traceTreeLabel,150},{&dataMenuButton,38},{&searchEditor,38},{&searchLabel,24},{&captureIdxBox,40},{&captureHideButton,42},{&captureLastButton,42},{&captureClearButton,46},{&status,170}});
  stack(ctrlContent,ctrlW,{{&ctrlTitle,30},{&groupLabels[1],26},{&modeButtons[0],38},{&ctrlReadout,68},{&specAvgBox,38},{&startButton,ctrlW<216?86:40},{&tfChanBox,38},{&engineBox,38},{&genBox,38},{&genFreqEditor,38},{&genLevelEditor,38},{&genPlayButton,40},{&peakHoldButton,38},
  {&groupLabels[2],26},{&backendBox,38},{&inputBox,48},{&outputBox,48},{&rateBox,38},{&bufferBox,38},{&refreshButton,42},{&openButton,40},
@@ -1777,7 +1782,7 @@ void MainComponent::resized(){
   juce::Rectangle<int> slots[2]={rtaArea,spectroArea};
   for(int i=0;i<2;++i)if(!slots[i].isEmpty()){
    auto plot=spectrumFrameType[i]==0?mn::ui::spectrumPlotArea(slots[i]):mn::ui::spectroPlotArea(slots[i]);
-   specFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(124,juce::jmax(86,plot.getWidth()/3)),28);}
+   specFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(104,juce::jmax(82,plot.getWidth()/3)),28);}
   int rtaSlot=spectrumFrameType[0]==0?0:1;
   auto plot=mn::ui::spectrumPlotArea(slots[rtaSlot]);
   specChanBox.setBounds(plot.getRight()-106,plot.getY()+4,100,26);
@@ -1789,7 +1794,7 @@ void MainComponent::resized(){
   auto fr=mn::ui::tfFrameAreas(tfArea);
   juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
   int magSlot=2;for(int i=0;i<3;++i){auto plot=mn::ui::tfPlotArea(slots[i],tfFrameType[i]==2);
-   tfFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(124,juce::jmax(86,plot.getWidth()/3)),28);
+   tfFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(104,juce::jmax(82,plot.getWidth()/3)),28);
    if(tfFrameType[i]==2)magSlot=i;}
   auto plot=mn::ui::tfPlotArea(slots[magSlot],true);
   tfOctBox.setBounds(plot.getRight()-106,plot.getBottom()-32,100,28);}

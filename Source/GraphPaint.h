@@ -116,9 +116,9 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
     L.command = showCommand
         ? area.removeFromBottom(L.commandTwoRows ? 64 : 42)
         : juce::Rectangle<int>();
-    int dataW = !showData ? 0 : (L.compactW ? 104
+    int dataW = !showData ? 0 : (L.compactW ? 128
                                  : (W < 900 ? 132 : juce::jlimit(176, 248, W / 8)));
-    int ctrlW = !showCtrl ? 0 : (L.compactW ? 188
+    int ctrlW = !showCtrl ? 0 : (L.compactW ? 176
                                  : (W < 900 ? 204 : juce::jlimit(216, 248, W / 8)));
     // Do thi toi thieu 340px: thu Data truoc, roi Ctrl (noi dung cuon).
     while (showData && W - dataW - ctrlW < 340 && dataW > 72) dataW -= 8;
@@ -126,8 +126,8 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
     L.data = area.removeFromLeft(dataW);
     L.ctrl = area.removeFromRight(ctrlW);
     L.centre = area;
-    L.dataContentW = juce::jmax(dataW, 190);
-    L.ctrlContentW = juce::jmax(ctrlW, 196);
+    L.dataContentW = dataW; // run136: vua khung, khong cuon ngang cat chu
+    L.ctrlContentW = ctrlW;
     return L;
 }
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
