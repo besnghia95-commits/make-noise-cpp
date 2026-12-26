@@ -19,7 +19,7 @@ inline juce::Point<int> fitDialogSize(int wantW,int wantH){
  auto* d=juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
  juce::Rectangle<int> wa=d!=nullptr?d->userArea:juce::Rectangle<int>(0,0,1280,800);
  int maxW=juce::jmax(320,wa.getWidth()-16);
- int maxH=juce::jmax(280,wa.getHeight()-72);
+ int maxH=juce::jmax(280,wa.getHeight()-124); // run140: tru title bar + taskbar, khong tran day DPI150
  return {juce::jmin(wantW,maxW),juce::jmin(wantH,maxH)};
 }
 // Chia hang theo ti le: moi nut/oo luon thay du, khong tran khi hop hep.
@@ -237,7 +237,7 @@ struct AutoPeqDialog final:juce::Component{
     {&applyButton,15},{&exportTextButton,9},{&exportCsvButton,9},{&closeButton,8}});
   }
   // run136b: ngan sach chieu cao that, info toi thieu 34, khong tran day
-  int rest=juce::jmax(0,a.getHeight()-18-34);
+  int rest=juce::jmax(0,a.getHeight()-18-44); // run140 info >=44
   int pr=juce::jlimit(17,28,rest*3/5/8);
   int graphH=juce::jlimit(36,190,rest-8*pr);
   if(graphH+8*pr>rest)pr=juce::jmax(15,(rest-graphH)/8);
@@ -246,6 +246,7 @@ struct AutoPeqDialog final:juce::Component{
   for(int i=0;i<8;++i){
    auto r=a.removeFromTop(pr);
    layoutRow(r,{{&pointEnable[i],2},{&hzEd[i],3},{&gainEd[i],3},{&qEd[i],3}});}
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
   info.setBounds(a);
  }
 };
@@ -342,10 +343,10 @@ struct SubMapCanvas final:juce::Component{
    g.drawText(juce::String((int)i+1),(int)pt.x-8,(int)pt.y-8,16,16,juce::Justification::centred);}
   // run136b: chu thich Heatmap dai duoi 36px, xuong dong, khong cat
   g.setColour(juce::Colours::black.withAlpha(0.78f));
-  g.fillRect(getLocalBounds().removeFromBottom(36));
+  g.fillRect(getLocalBounds().removeFromBottom(44));
   g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-  g.drawText(juce::String::fromUTF8("Heatmap dB so trung vị khán giả (-12 xanh .. +6 đỏ). Kéo sub để xếp tự do."),
-   getLocalBounds().removeFromBottom(36).reduced(6,2),juce::Justification::centredLeft,true);
+  g.drawText(juce::String::fromUTF8("Heatmap: -12 dB xanh .. +6 dB đỏ so trung vị. Kéo sub để xếp tự do."),
+   getLocalBounds().removeFromBottom(44).reduced(6,2),juce::Justification::centredLeft,true);
  }
  void mouseDown(const juce::MouseEvent& e)override{
   dragIdx=-1;if(!cfg||mode!=0)return;
@@ -382,7 +383,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
  juce::TextEditor xEd[8],yEd[8],zEd[8],delayEd[8],gainEd[8];
  juce::ToggleButton polTgl[8],stackTgl[8];
  juce::TextEditor stackDelayEd[2],stackGainEd[2];
- juce::Label subHead[7],stackHead[3];
+ juce::Label subHead[7],stackHead[3],topHead[8];
  juce::ToggleButton stackPolTgl[2];
  explicit SubMapDialog(int initialCount){
   auto U=[](const char*s){return juce::String::fromUTF8(s);};
@@ -428,15 +429,21 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    stackDelayEd[i].setTextToShowWhenEmpty(U("Stack delay (ms)"),juce::Colours::grey);
    stackGainEd[i].setTextToShowWhenEmpty(U("Stack gain (dB)"),juce::Colours::grey);
    stackPolTgl[i].setButtonText(U("Đảo stack"));addAndMakeVisible(stackPolTgl[i]);}
-  {const char* sh[7]={"Ngang x (m)","Sâu y (m)","Cao z (m)","Delay (ms)","Gain (dB)","Đảo cực","Stack R"};
-   for(int i=0;i<7;++i){numLabel(subHead[i],U(sh[i]));addAndMakeVisible(subHead[i]);}
+  {const char* sh[7]={"X (m)","Y (m)","Z (m)","Delay","Gain","Đảo","Stack"}; // run140 rut gon khong cat
+   for(int i=0;i<7;++i){numLabel(subHead[i],U(sh[i]));subHead[i].setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));subHead[i].setMinimumHorizontalScale(0.55f);addAndMakeVisible(subHead[i]);}
    numLabel(stackHead[0],U("Stack delay (ms)"));numLabel(stackHead[1],U("Stack gain (dB)"));
    numLabel(stackHead[2],U("Đảo stack"));
-   for(auto&l:stackHead)addAndMakeVisible(l);}
+   for(auto&l:stackHead)addAndMakeVisible(l);
+   // run140: nhan thuong truc o tren, khong chi placeholder khi co so
+   const char* th[8]={"Số sub","Bố cục","Khoảng cách (m)","Tần số (Hz)",
+     "Nhiệt độ (°C)","Khán giả rộng (m)","Khán giả sâu (m)","Khán giả cách (m)"};
+   for(int i=0;i<8;++i){numLabel(topHead[i],U(th[i]));
+    topHead[i].setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
+    topHead[i].setMinimumHorizontalScale(0.55f);addAndMakeVisible(topHead[i]);}}
   layoutBtn.onClick=[this]{readGlobals();
    mn::applySubLayout(cfg,layoutBox.getSelectedId()-1,countBox.getSelectedId(),
                       spacingEd.getText().getDoubleValue());
-   refreshRows();refreshInfo();canvas.repaint();};
+   refreshRows();refreshInfo();resized();canvas.repaint();};
   arcBtn.onClick=[this]{applyEditors();mn::applyArcDelay(cfg);
    refreshRows();refreshInfo();canvas.repaint();};
   optBtn.onClick=[this]{applyEditors();
@@ -532,8 +539,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
      +juce::String::fromUTF8("dB | sau ")+juce::String(metricsA.rearDb,1)
      +"->"+juce::String(metrics.rearDb,1)+"dB\n";
   s+=juce::String::fromUTF8(
-   "Hàng sub: x y z delay-ms gain-dB, Đảo=cực tính ngược, R=stack phải (không tick=L). "
-   "Mô hình điểm nguồn đẳng hướng; chỉ đề xuất nhập tay DSP, nhập xong kiểm chứng TF trên hệ sub thật.");
+   "Đảo=cực ngược, Stack R=phải (không tick=L). Mô hình điểm nguồn; nhập tay DSP rồi kiểm chứng TF.");
   info.setText(s,juce::dontSendNotification);}
  void exportText(bool csv){
   applyEditors();refreshInfo();
@@ -566,11 +572,16 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    juce::dontSendNotification);}
  void resized()override{
   auto a=getLocalBounds().reduced(8);
-  int rowH=a.getHeight()<520?32:40; // run136b: khong tran day
+  int rowH=a.getHeight()<420?26:(a.getHeight()<520?30:38); // run140
+  int labH=a.getHeight()<420?14:16;
   if(a.getWidth()<760){
+   layoutRow(a.removeFromTop(labH),{{&topHead[0],1},{&topHead[1],2},{&topHead[2],2},{&topHead[3],1},{&topHead[4],1}});
    layoutRow(a.removeFromTop(rowH),{{&countBox,1},{&layoutBox,2},{&spacingEd,2},{&freqEd,1},{&tempEd,1}});
+   layoutRow(a.removeFromTop(labH),{{&topHead[5],2},{&topHead[6],2},{&topHead[7],2}});
    layoutRow(a.removeFromTop(rowH),{{&audWEd,2},{&audDEd,2},{&audDistEd,2},{&layoutBtn,2}});
   }else{
+   layoutRow(a.removeFromTop(labH),{{&topHead[0],9},{&topHead[1],15},{&topHead[2],12},
+    {&topHead[3],10},{&topHead[4],10},{&topHead[5],12},{&topHead[6],12},{&topHead[7],12}});
    layoutRow(a.removeFromTop(rowH),{{&countBox,9},{&layoutBox,15},{&spacingEd,12},
     {&freqEd,10},{&tempEd,10},{&audWEd,12},{&audDEd,12},{&audDistEd,12},{&layoutBtn,14}});
   }
@@ -587,11 +598,17 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   int canvasW=juce::jlimit(200,560,body.getWidth()*46/100);
   canvas.setBounds(body.removeFromLeft(canvasW));
   auto right=body;
-  int stackH=right.getHeight()<260?20:28;
-  int sr=juce::jlimit(16,28,(right.getHeight()-36-2*stackH-34)/8);
+  // run140: chi hien hang sub dang dung (4 mac dinh), info du cho day
+  int nRows=juce::jlimit(2,8,(int)cfg.subs.size());
+  int stackH=right.getHeight()<300?16:28;
+  int sr=juce::jlimit(12,28,(right.getHeight()-36-2*stackH-48)/nRows);
   layoutRow(right.removeFromTop(18),{{&subHead[0],1},{&subHead[1],1},{&subHead[2],1},
    {&subHead[3],1},{&subHead[4],1},{&subHead[5],1},{&subHead[6],1}});
   for(int i=0;i<8;++i){
+   bool vis=i<nRows;
+   for(auto*e:{&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]})e->setVisible(vis);
+   polTgl[i].setVisible(vis);stackTgl[i].setVisible(vis);
+   if(!vis)continue;
    auto r=right.removeFromTop(sr);
    layoutRow(r,{{&xEd[i],1},{&yEd[i],1},{&zEd[i],1},{&delayEd[i],1},
                 {&gainEd[i],1},{&polTgl[i],1},{&stackTgl[i],1}});}
@@ -599,6 +616,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   for(int i=0;i<2;++i){
    auto r=right.removeFromTop(stackH);
    layoutRow(r,{{&stackDelayEd[i],2},{&stackGainEd[i],2},{&stackPolTgl[i],2}});}
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
   info.setBounds(right);
  }
 };
@@ -832,7 +850,7 @@ struct GiaoThoaDialog final:juce::Component{
  void resized()override{
   auto a=getLocalBounds().reduced(8);
   int rows=a.getWidth()<760?8:4;
-  int rh=juce::jlimit(24,40,(a.getHeight()-86)/rows); // run136b
+  int rh=juce::jlimit(22,40,(a.getHeight()-104)/rows); // run140
   if(a.getWidth()<760){
    layoutRow(a.removeFromTop(rh),{{&posBox,2},{&tempLab,2},{&tempEd,1},{&slopeBox,2},{&closeBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&analyzeBtn,3},{&xoverBtn,2}});
@@ -851,8 +869,9 @@ struct GiaoThoaDialog final:juce::Component{
    layoutRow(a.removeFromTop(rh),{{&saveBtn,11},{&loadBtn,11},{&reportBtn,13},
     {&notchBtn,17},{&delayLab,13},{&delaySlider,31}});
   }
-  int graphH=juce::jlimit(44,250,a.getHeight()-34);
+  int graphH=juce::jlimit(36,250,a.getHeight()-52); // run140 info >=52
   graph.setBounds(a.removeFromTop(graphH));
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
   info.setBounds(a);}
 
 };
@@ -1825,7 +1844,7 @@ void MainComponent::resized(){
  readoutArea=centre.removeFromTop(L.compactH?30:36);cursorLabel.setBounds(readoutArea);
  cursorLabel.setFont(juce::FontOptions("Segoe UI",L.compactW?17.0f:22.0f,juce::Font::bold));
  result.setBounds(centre.removeFromBottom(L.compactH?40:42));
- centre.removeFromBottom(showMeters?(centreArea.getWidth()<560?58:44):6);
+ centre.removeFromBottom(showMeters?(centreArea.getWidth()<712?76:44):6); // run140
  if(!tfView){int h=centre.getHeight();if(showSpectroFrame){rtaArea=centre.removeFromTop(h*68/100);centre.removeFromTop(6);spectroArea=centre;}else{rtaArea=centre;spectroArea={};}scopeArea={};tfArea={};}
  else{int h=centre.getHeight();
   if(!showTfFrame){tfArea={};scopeArea=centre;}

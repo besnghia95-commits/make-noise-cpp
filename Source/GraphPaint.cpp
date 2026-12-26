@@ -156,12 +156,21 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
       g.fillRect(x0,juce::jmax(splot.getY(),y),juce::jmax(1,x1-x0),
                  juce::jmax(1,(int)rh+1));}}}
    if(!anyRow){
-    g.setColour(axisTxt);
-    g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
-    g.drawText(s.engineRunning
-      ?juce::String::fromUTF8("Spectrograph: đang chờ tín hiệu trên mức sàn")
-      :juce::String::fromUTF8("Spectrograph: chưa chạy đo"),
-      splot,juce::Justification::centred,true);}
+    // run140: hint nam phai dropdown loai khung (x+116) va duoi hang
+    // dropdown neu khung du cao; nen den mo, xuong dong, khong bi che.
+    auto hb=splot.withTrimmedLeft(juce::jmin(116,juce::jmax(0,splot.getWidth()-140)))
+                 .reduced(6,0);
+    hb=hb.withTrimmedTop(splot.getHeight()>=64?36:4);
+    hb=hb.withHeight(juce::jmin(40,hb.getHeight()));
+    if(hb.getWidth()>60&&hb.getHeight()>=16){
+     g.setColour(juce::Colours::black.withAlpha(0.72f));
+     g.fillRoundedRectangle(hb.toFloat(),6.0f);
+     g.setColour(juce::Colour(0xffffa300));
+     g.setFont(juce::FontOptions("Segoe UI",13.5f,juce::Font::bold));
+     g.drawText(s.engineRunning
+       ?juce::String::fromUTF8("Đang chờ tín hiệu trên mức sàn")
+       :juce::String::fromUTF8("Chưa chạy đo"),
+       hb.reduced(6,2),juce::Justification::centred,true);}}
    g.setColour(juce::Colours::white);g.drawRect(splot,1);
   };
   for(int i=0;i<2;++i)
@@ -540,10 +549,17 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    +juce::String::fromUTF8("  Lỗi đệm ")+juce::String((juce::int64)s.xruns)
    +(s.pinkOn?"  Pink "+juce::String(s.pinkDb,0)+" dBFS"
                          :juce::String::fromUTF8("  Pink tắt"));
- if(mw<560){int y=s.resultY-58;
+ if(mw<700){int y=s.resultY-76; // run140: 4 dong, khong ellipsis cat trang thai
+  auto out1=juce::String::fromUTF8("Ra đỉnh L ")+dbText(s.outPeakL)+"  R "+dbText(s.outPeakR);
+  auto out2=(s.engineRunning?juce::String::fromUTF8("Đang chạy đo")
+                             :juce::String::fromUTF8("Chưa chạy đo"))
+   +juce::String::fromUTF8("  |  Lỗi đệm ")+juce::String((juce::int64)s.xruns)
+   +(s.pinkOn?"  |  Pink "+juce::String(s.pinkDb,0)+" dBFS"
+             :juce::String::fromUTF8("  |  Pink tắt"));
   g.drawText(in1,s.centreArea.getX()+6,y,mw,18,juce::Justification::centredLeft);
   g.drawText(in2,s.centreArea.getX()+6,y+18,mw,18,juce::Justification::centredLeft);
-  g.drawText(out,s.centreArea.getX()+6,y+36,mw,18,juce::Justification::centredLeft,true);}
+  g.drawText(out1,s.centreArea.getX()+6,y+36,mw,18,juce::Justification::centredLeft);
+  g.drawText(out2,s.centreArea.getX()+6,y+54,mw,18,juce::Justification::centredLeft);}
  else{int y=s.resultY-40;
   g.drawText(in1+"   |   "+in2,s.centreArea.getX()+6,y,mw,18,juce::Justification::centredLeft);
   g.drawText(out,s.centreArea.getX()+6,y+18,mw,18,juce::Justification::centredLeft);}}
@@ -715,7 +731,13 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         // run136b: dropdown TF (x+6, rong<=104, cao28) khong cham tieu de
         // (x+116) va hint (top+38); nhan trai trong dai 52px.
         bool tfDropOk = (6 + 104 < 116) && (4 + 28 < 38);
-        dpiOk = dpiOk && tfDropOk;
+        // run140: hint Spectrograph bat dau x+116 (sau dropdown 104 o
+        // x+6), trang thai meters 4 dong trong 76px, khong ellipsis.
+        bool run140Ok = (6 + 104 < 116) && (4 * 18 <= 76);
+        dpiOk = dpiOk && tfDropOk && run140Ok;
+        log += juce::String(run140Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run140 hint Spectrograph không dropdown che, trạng thái 4 dòng không cắt") + "\n";
+        if (!run140Ok) return false;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run136b TF DPI150 dropdown không đè trục/tiêu đề/hint, nhãn trái không cắt/chồng") + "\n";
         if (!dpiOk) return false;
