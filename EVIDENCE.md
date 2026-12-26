@@ -34,3 +34,6 @@ Nguyen chốt thu hẹp một thiết bị đo chung như .ps1 (Mic/Ref cùng cl
 
 ## Gộp sửa lần 8 theo run69
 Tên Spectrum vẽ sau fillRect hiện trên đồ thị kèm FFT; tfDeviceBox chỉ 'Thiết bị chung'; FFT 8192/16384 chọn thật từng engine, lưu/nạp. JUCE/DPI/hiệu năng/máy thật điều kiện.
+
+## Gộp sửa lần 9 theo run71
+fftBox đồng bộ chọn engine; bỏ set tfDeviceBox theo thiết bị cũ; meta ghi thiết bị đang mở theo trạng thái running. JUCE/DPI/hiệu năng/máy thật điều kiện.
