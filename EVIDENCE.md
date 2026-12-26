@@ -16,3 +16,6 @@ Quay lui: giữ exe Stage1-7 cùng thư mục.
 
 ## Gộp sửa lần 2 theo phán quyết run57
 Clamp TF theo engineCount; Oct đồng bộ TF+Spectrum; Spectrum Weighting Z/A/C + kênh + Avg riêng; Capture guard idx, chỉ valid, ẩn không vẽ trùng; load khôi phục thiết bị/UI không save giữa load, .bak báo không bị ghi đè, hỏng cả hai sao lưu .corrupt trước ghi; hàng TF tách 2 hàng vừa 1180px; scope không cấp phát trong callback. Thiết bị riêng thật đa stream khác clock chưa làm (chặn mở khác clock), JUCE tạm/assertions/DPI/hiệu năng/máy thật còn điều kiện.
+
+## Gộp sửa lần 3 theo run59
+Oct TF/Spectrum tách riêng; specChan/specAvg UI, specName/specColor dùng thật, Avg EMA mọi engine tính, Weighting C công thức chuẩn; CaptureAll hasCapture chỉ khi valid; save history 1 lần, .bak chỉ copy khi settings hợp lệ, slider lưu khi thả; layout giảm cao vừa 828px, meter 1 dòng; scope double-buffer. Đa stream/JUCE/DPI/hiệu năng/máy thật còn điều kiện.
