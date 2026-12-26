@@ -269,11 +269,11 @@ void MainComponent::saveSettings(){
   obj->setProperty("tfRefCh"+juce::String(i),engine.tfSettings[i].refCh);
   obj->setProperty("specBands"+juce::String(i),engine.tfSettings[i].specBands);
   obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]); obj->setProperty("captureHistorySize",(int)captureHistory.size());
-  for(size_t h=0;h<captureHistory.size()&&h<8;++h){juce::String hm,hh;
+  for(size_t h=captureHistory.size()>8?captureHistory.size()-8:0,hi=0;h<captureHistory.size();++h,++hi){juce::String hm,hh;
    for(double v:captureHistory[h].magDb)hm+=juce::String(v,2)+",";
    for(double v:captureHistory[h].centerHz)hh+=juce::String(v,1)+",";
-   obj->setProperty("histMag"+juce::String((int)h),hm);
-   obj->setProperty("histHz"+juce::String((int)h),hh);}}
+   obj->setProperty("histMag"+juce::String((int)hi),hm);
+   obj->setProperty("histHz"+juce::String((int)hi),hh);}}
  int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
  obj->setProperty("inputDeviceId",ii>=0&&ii<(int)devices.size()?devices[(size_t)ii].id:juce::String());
  obj->setProperty("outputDeviceId",oo>=0&&oo<(int)devices.size()?devices[(size_t)oo].id:juce::String());
@@ -316,6 +316,12 @@ void MainComponent::loadSettings(){
    hasCapture=hasCapture||captureTFs[i].valid;}}
  octBox.setSelectedId((int)v.getProperty("oct",2)); engineCount=juce::jlimit(1,4,(int)v.getProperty("engines",1));
  engineBox.setSelectedId(engineCount); tfDelayMs=(double)v.getProperty("delayMs",0.0);
+ captureHistory.clear();
+ for(int h=0;h<8;++h){auto hm=v.getProperty("histMag"+juce::String(h),"").toString();
+  auto hh=v.getProperty("histHz"+juce::String(h),"").toString(); if(hm.isEmpty())continue;
+  mn::TFFrame fr; for(auto&t:juce::StringArray::fromTokens(hm,",",""))if(t.isNotEmpty())fr.magDb.push_back(t.getDoubleValue());
+  for(auto&t:juce::StringArray::fromTokens(hh,",",""))if(t.isNotEmpty())fr.centerHz.push_back(t.getDoubleValue());
+  fr.valid=fr.magDb.size()==fr.centerHz.size()&&!fr.magDb.empty(); if(fr.valid)captureHistory.push_back(fr);}
  backendBox.setSelectedId((int)v.getProperty("backend",4)); rateBox.setSelectedId((int)v.getProperty("rate",2));
  bufferBox.setSelectedId((int)v.getProperty("buffer",3));
  tfLabel.setText("TF: Delay "+juce::String(tfDelayMs,2)+" ms (đã nạp cài đặt)",juce::dontSendNotification);
