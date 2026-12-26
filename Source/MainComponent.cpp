@@ -4,7 +4,7 @@
 #include <numeric>
 #include <cmath>
 #include <functional>
-MainComponent::MainComponent(){
+MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
  setLookAndFeel(&suiteLaf); setWantsKeyboardFocus(true);
  // Nhan nut tieng Viet dat bang fromUTF8 (khai bao trong .h gay mojibake run93).
  {auto U=[](const char*s){return juce::String::fromUTF8(s);};
@@ -226,8 +226,7 @@ MainComponent::MainComponent(){
  listen(this); addKeyListener(this);
  setSize(1000,720); grabKeyboardFocus(); // mac dinh vua 1024x768, khong cat (run93)
  refreshDevices(); loadSettings();
- if(juce::JUCEApplication::getInstance()->getCommandLineParameters().contains("lightskin")){
-  lightSkin=true; applySkin(); } // CI chup them skin sang: --lightskin
+ applyForcedSkin(); // --darkskin/--lightskin thang uiLightSkin da nap (run105)
  updateButtons(); startTimerHz(20);
 }
 MainComponent::~MainComponent(){setLookAndFeel(nullptr);saveSettings(); stopTimer(); engine.close();}
@@ -235,6 +234,9 @@ void MainComponent::setMode(int m){mode=m;for(int i=0;i<3;++i)modeButtons[i].set
  if(m==0){} else if(m==1){result.setText(juce::String::fromUTF8("Impulse: IR suy từ TF hiện tại, giới hạn: chưa phải IR đo trực tiếp từ sweep/MLS, độ phân giải theo dải TF, chưa có TF thì trống, không bịa số"),juce::dontSendNotification);}
  else result.setText(juce::String::fromUTF8("SPL Mode: A/C/Z tương đối theo dBFS, giới hạn: chưa calibrator, Cal Offset 0, chưa phải SPL tuyệt đối dB SPL"),juce::dontSendNotification);
  resized();repaint();}
+void MainComponent::applyForcedSkin(){
+ if(forcedSkinOverride<0)return;
+ lightSkin=forcedSkinOverride==1; applySkin();}
 void MainComponent::applySkin(){
  // Skin sang (run98): panel/tab/tieu de sang, chu toi; logic de quy o UiTheme.
  mn::ui::applySkinToTree(*this,lightSkin,&cursorLabel);
@@ -263,11 +265,11 @@ void MainComponent::showGraphSettings(){
   delete aw;}),true);}
 void MainComponent::applyPreset(int n,bool save){
  if(n<0||n>8)return;auto&p=presets[n];
- if(save){p={true,tfView,showData,showCtrl,showTab,showCommand,showMeters,lightSkin,mode,dbTop,dbBottom,fMin,fMax};
+ if(save){p={true,tfView,showData,showCtrl,showTab,showCommand,showMeters,skinToPersist(),mode,dbTop,dbBottom,fMin,fMax};
   result.setText(juce::String::fromUTF8("Đã lưu View Preset ")+juce::String(n+1),juce::dontSendNotification);saveSettings();return;}
  if(!p.valid){result.setText(juce::String::fromUTF8("View Preset ")+juce::String(n+1)+juce::String::fromUTF8(" chưa lưu (Shift+")+juce::String(n+1)+juce::String::fromUTF8(" để lưu)"),juce::dontSendNotification);return;}
  tfView=p.tfView;showData=p.showData;showCtrl=p.showCtrl;showTab=p.showTab;showCommand=p.showCommand;showMeters=p.showMeters;
- lightSkin=p.light;dbTop=p.dbTop;dbBottom=p.dbBottom;fMin=p.fMin;fMax=p.fMax;setMode(p.mode);applySkin();resized();repaint();
+ persistedLightSkin=p.light;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:p.light;dbTop=p.dbTop;dbBottom=p.dbBottom;fMin=p.fMin;fMax=p.fMax;setMode(p.mode);applySkin();resized();repaint();
  result.setText(juce::String::fromUTF8("View Preset ")+juce::String(n+1),juce::dontSendNotification);}
 void MainComponent::rebuildTraceList(){
  auto q=searchEditor.getText().trim().toLowerCase();filteredTraces.clear();
@@ -343,7 +345,7 @@ void MainComponent::handleMenuId(int id){
    case 115:tfEnableButton.triggerClick();break;
    case 116:if(engineCount<4)engineBox.setSelectedId(engineCount+1);break;
    case 125:pinkButton.triggerClick();break;
-   case 60:lightSkin=true;applySkin();saveSettings();break;case 61:lightSkin=false;applySkin();saveSettings();break;
+   case 60:persistedLightSkin=true;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:true;applySkin();saveSettings();break;case 61:persistedLightSkin=false;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:false;applySkin();saveSettings();break;
    case 62:showGraphSettings();break;
    case 63:setMode(0);break;case 64:setMode(1);break;case 65:setMode(2);break;
    case 66:peakHoldButton.triggerClick();break;
@@ -363,7 +365,7 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
  if(mods.isAltDown()&&code=='A'){showCtrl=true;resized();backendBox.grabKeyboardFocus();return true;}
  if(mods.isAltDown()&&code=='G'){showCtrl=true;resized();tfSelBox.grabKeyboardFocus();return true;}
  if(mods.isAltDown()&&code=='N'){showCtrl=true;resized();genBox.grabKeyboardFocus();return true;}
- if(mods.isCtrlDown()&&mods.isShiftDown()&&code=='X'){lightSkin=!lightSkin;applySkin();saveSettings();return true;}
+ if(mods.isCtrlDown()&&mods.isShiftDown()&&code=='X'){persistedLightSkin=!skinToPersist();lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:persistedLightSkin;applySkin();saveSettings();return true;}
  if(mods.isCtrlDown()&&code=='X'){lockedCursor=false;repaint();return true;}
  if(mods.isCtrlDown()&&code=='P'){if(!lastFrame.centerHz.empty()){size_t bi=0;for(size_t i=1;i<lastFrame.bandDb.size();++i)if(lastFrame.bandDb[i]>lastFrame.bandDb[bi])bi=i;lockedHz=lastFrame.centerHz[bi];lockedCursor=true;repaint();}return true;}
  if(mods.isAltDown()&&code=='H'){setMode(2);return true;}
@@ -565,7 +567,7 @@ void MainComponent::saveSettings(){ if(loadingSettings)return;
  obj->setProperty("uiShowTab",showTab);
  obj->setProperty("uiShowCommand",showCommand);
  obj->setProperty("uiShowMeters",showMeters);
- obj->setProperty("uiLightSkin",lightSkin);
+ obj->setProperty("uiLightSkin",skinToPersist()); // arg ep skin khong ghi de settings (run105)
  obj->setProperty("uiDbTop",dbTop);
  obj->setProperty("uiDbBottom",dbBottom);
  obj->setProperty("uiFMin",fMin);
@@ -600,8 +602,8 @@ void MainComponent::loadSettings(){ loadingSettings=true;
  auto selectById=[this](juce::ComboBox&box,const juce::String&id){
   for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
  auto doc=settingsStore.load();
- if(!doc.exists){loadingSettings=false;return;}
- if(doc.corrupt){settingsCorrupt=true;loadingSettings=false;
+ if(!doc.exists){persistedLightSkin=false;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:false;loadingSettings=false;applyForcedSkin();return;}
+ if(doc.corrupt){settingsCorrupt=true;persistedLightSkin=false;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:false;loadingSettings=false;applyForcedSkin();
   result.setText(juce::String::fromUTF8("Cài đặt hỏng cả settings.json và settings.bak.json (")+doc.error+juce::String::fromUTF8("): dùng mặc định; lần lưu sau sẽ sao lưu file hỏng thành .corrupt.json trước khi ghi."),juce::dontSendNotification);return;}
  auto v=doc.root;
  loadNotice=doc.usedBackup?juce::String::fromUTF8("settings.json hỏng: đã nạp bản dự phòng settings.bak.json. "):"";
@@ -633,7 +635,8 @@ void MainComponent::loadSettings(){ loadingSettings=true;
  showTab=(bool)v.getProperty("uiShowTab",true);
  showCommand=(bool)v.getProperty("uiShowCommand",true);
  showMeters=(bool)v.getProperty("uiShowMeters",true);
- lightSkin=(bool)v.getProperty("uiLightSkin",false);
+ persistedLightSkin=(bool)v.getProperty("uiLightSkin",false);
+ lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:persistedLightSkin; // arg thang settings (run105)
  dbTop=(double)v.getProperty("uiDbTop",-12.0);
  dbBottom=(double)v.getProperty("uiDbBottom",-96.0);
  fMin=(double)v.getProperty("uiFMin",20.0);

@@ -8,7 +8,7 @@
 #include <atomic>
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
- MainComponent(); ~MainComponent() override;
+ explicit MainComponent(int forcedSkinOverride=-1); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
@@ -42,6 +42,12 @@ private:
  struct ViewPreset{bool valid=false,tfView=false,showData=true,showCtrl=true,showTab=true,showCommand=true,showMeters=true,light=false;int mode=0;double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;};
  ViewPreset presets[9];
  bool lightSkin=false,peakHoldOn=true,showTfFrame=true,lockedCursor=false; double lockedHz=1000;
+ // --darkskin/--lightskin (run105): -1 khong ep, 0 ep toi, 1 ep sang.
+ // lightSkin la skin dang hien; persistedLightSkin la lua chon trong
+ // settings, giu nguyen khi bi ep de arg chup anh khong ghi de so thich.
+ int forcedSkinOverride=-1; bool persistedLightSkin=false;
+ bool skinToPersist() const { return forcedSkinOverride>=0?persistedLightSkin:lightSkin; }
+ void applyForcedSkin();
  double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;
  std::vector<double> irCache; double splLeqEnergy=0; long splLeqCount=0; double splPeakA=-120;
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};

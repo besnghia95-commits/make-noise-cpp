@@ -10,6 +10,16 @@ static double dpiScaleFromCmd(const juce::String& cmd) {
     if (cmd.contains("dpi125") || cmd.contains("scale125")) return 1.25;
     return 1.0; // --dpi100 / mac dinh
 }
+// Skin ep bang dong lenh (run105): --darkskin / --lightskin thang settings
+// da luu (anh DPI dark tung ra skin sang vi settings con lai tu lan chay
+// --lightskin truoc). Tra -1 = khong ep, 0 = toi, 1 = sang; neu ca hai
+// cung co mat thi flag xuat hien sau cung thang.
+static int skinOverrideFromCmd(const juce::String& cmd) {
+    const int dark = cmd.lastIndexOf("--darkskin");
+    const int light = cmd.lastIndexOf("--lightskin");
+    if (dark < 0 && light < 0) return -1;
+    return light > dark ? 1 : 0;
+}
 class MakeNoiseApplication final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "Make Noise Stage 2"; }
@@ -22,17 +32,17 @@ public:
         }
         const double scale = dpiScaleFromCmd(cmd);
         juce::Desktop::getInstance().setGlobalScaleFactor((float)scale);
-        mainWindow.reset(new MainWindow(getApplicationName(), scale));
+        mainWindow.reset(new MainWindow(getApplicationName(), scale, skinOverrideFromCmd(cmd)));
     }
     void shutdown() override { mainWindow = nullptr; }
     void systemRequestedQuit() override { quit(); }
 private:
     class MainWindow final : public juce::DocumentWindow {
     public:
-        MainWindow(juce::String name, double scale)
+        MainWindow(juce::String name, double scale, int skinOverride)
             : DocumentWindow(name, juce::Colour(0xff101820), DocumentWindow::allButtons) {
             setUsingNativeTitleBar(true);
-            setContentOwned(new MainComponent(), true);
+            setContentOwned(new MainComponent(skinOverride), true);
             setResizable(true, true);
             // Kich thuoc logic chia theo scale de anh chup CI 1024x768 khong cat
             // o 125/150% mo phong; tren man lon nguoi dung keo rong binh thuong.
