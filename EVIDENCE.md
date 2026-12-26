@@ -43,3 +43,6 @@ Schema .bak đầy đủ engines/oct/backend/rate/buffer/tfDelay/tfName, test lo
 
 ## Gộp sửa lần 11 theo run75
 loadSettings dùng allSchema cho settings/.bak, schema mở rộng Spectrum/Capture/session. Test hỏng thật trên Windows chưa có, ghi điều kiện. JUCE/DPI/hiệu năng/máy thật điều kiện.
+
+## Gộp sửa lần 12 theo run77
+Schema bắt buộc trường Spectrum/TF từng engine, kiểm khoảng giá trị. Test hỏng Windows/DPI/hiệu năng/JUCE/máy thật điều kiện.
