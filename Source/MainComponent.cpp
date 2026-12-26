@@ -29,7 +29,9 @@ MainComponent::MainComponent(){
  tfSelBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; auto&st=engine.tfSettings[i];
   tfAvgBox.setSelectedId(st.avgDepth<=4?1:(st.avgDepth<=8?2:(st.avgDepth<=16?3:4)),juce::dontSendNotification);
   tfDelayBox.setSelectedId(st.delayMs<=-2?1:(st.delayMs<=-1?2:(st.delayMs<=0?3:(st.delayMs<=1?4:(st.delayMs<=2?5:6)))),juce::dontSendNotification);
-  tfLabel.setText("TF"+juce::String(i+1)+" In1 Mea/In2 Ref Delay "+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?" bật":" tắt"),juce::dontSendNotification);};
+  tfChanBox.setSelectedId(st.meaCh==0&&st.refCh==1?1:(st.meaCh==1&&st.refCh==0?2:(st.meaCh==0?3:4)),juce::dontSendNotification);
+  octBox.setSelectedId(st.specBands<=3?1:(st.specBands<=6?2:3),juce::dontSendNotification);
+  tfLabel.setText("TF"+juce::String(i+1)+" Mea"+juce::String(st.meaCh+1)+"/Ref"+juce::String(st.refCh+1)+" Delay "+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?" bật":" tắt"),juce::dontSendNotification);};
  tfChanBox.addItemList({"Mea1/Ref2","Mea2/Ref1","Mea1/Ref1","Mea2/Ref2"},1); tfChanBox.setSelectedId(1);
  tfChanBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; int c=tfChanBox.getSelectedId();
   engine.tfSettings[i].meaCh=(c==2||c==4)?1:0; engine.tfSettings[i].refCh=(c==1||c==4)?1:0; saveSettings();};
@@ -77,7 +79,7 @@ MainComponent::MainComponent(){
  captureAllButton.onClick=[this]{juce::String meta="Capture All "+juce::Time::getCurrentTime().toString(true,true)+": ";
   for(int i=0;i<engineCount;++i){captureTFs[i]=lastTFs[i];
    captureMeta[i]="TF"+juce::String(i+1)+" "+juce::Time::getCurrentTime().toString(true,true); meta+=captureMeta[i]+" Delay "+juce::String(tfDelayMs+engine.tfSettings[i].delayMs,2)+"ms Avg"+juce::String(engine.tfSettings[i].avgDepth)+" | ";}
-  hasCapture=true; ++captureHistoryCount; meta+=" (lịch sử Capture #"+juce::String(captureHistoryCount)+", không ghi đè lịch sử)"; result.setText(meta,juce::dontSendNotification); saveSettings();};
+  hasCapture=true; for(int i=0;i<engineCount;++i)captureHistory.push_back(captureTFs[i]); meta+=" (lịch sử Capture "+juce::String((int)captureHistory.size())+" trace, giữ trace cũ)"; result.setText(meta,juce::dontSendNotification); saveSettings();};
  findDelayButton.onClick=[this]{ if(analyzing.exchange(true)) return;
   juce::Thread::launch([this]{ auto r=engine.analyzeLoopback();
    juce::MessageManager::callAsync([this,r]{analyzing=false;tfDelayMs=r.delayMs;
@@ -265,7 +267,7 @@ void MainComponent::saveSettings(){
   obj->setProperty("tfMeaCh"+juce::String(i),engine.tfSettings[i].meaCh);
   obj->setProperty("tfRefCh"+juce::String(i),engine.tfSettings[i].refCh);
   obj->setProperty("specBands"+juce::String(i),engine.tfSettings[i].specBands);
-  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]);}
+  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]); obj->setProperty("captureHistorySize",(int)captureHistory.size());}
  int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
  obj->setProperty("inputDeviceId",ii>=0&&ii<(int)devices.size()?devices[(size_t)ii].id:juce::String());
  obj->setProperty("outputDeviceId",oo>=0&&oo<(int)devices.size()?devices[(size_t)oo].id:juce::String());
