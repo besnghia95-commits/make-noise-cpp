@@ -45,7 +45,7 @@ private:
  SuiteLookAndFeel suiteLaf;
  // Chuc nang bo sung chuan Suite (Nguyen chot lam luon)
  int mode=0; // 0 Real Time, 1 Impulse, 2 SPL
- juce::TextButton modeButtons[3]{{"Real Time"},{"Impulse"},{"SPL"}};
+ juce::TextButton modeButtons[3];
  juce::TextButton gearButton{"\u2699"},dataMenuButton{"\u2630"},addTabButton{"+"},closeTfButton{"X"},peakHoldButton{"Peak Hold (P)"};
  juce::TextEditor searchEditor; juce::Label searchLabel; std::vector<int> filteredTraces;
  juce::ComboBox tabBox; struct TabState{juce::String name;bool tfView=false,showData=true,showCtrl=true;int mode=0;};

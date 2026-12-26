@@ -162,7 +162,7 @@ MainComponent::MainComponent(){
  dataMenuButton.setTooltip(juce::String::fromUTF8("Menu Data Bar: sắp xếp/ẩn/hiện trace"));
  addTabButton.setTooltip(juce::String::fromUTF8("Thêm tab mới")); closeTfButton.setTooltip(juce::String::fromUTF8("Đóng/hiện khung TF"));
  peakHoldButton.setTooltip(juce::String::fromUTF8("Giữ đỉnh RTA (P)")); peakHoldButton.setClickingTogglesState(true); peakHoldButton.setToggleState(true,juce::dontSendNotification);
- for(int i=0;i<3;++i){addAndMakeVisible(modeButtons[i]);modeButtons[i].setClickingTogglesState(true);
+ const char* modeNames[3]={"Real Time","Impulse","SPL"}; for(int i=0;i<3;++i){modeButtons[i].setButtonText(modeNames[i]);addAndMakeVisible(modeButtons[i]);modeButtons[i].setClickingTogglesState(true);
   modeButtons[i].onClick=[this,i]{setMode(i);};}
  modeButtons[0].setToggleState(true,juce::dontSendNotification);
  modeButtons[1].setTooltip(juce::String::fromUTF8("Impulse Mode (I): IR suy từ TF hiện tại"));
