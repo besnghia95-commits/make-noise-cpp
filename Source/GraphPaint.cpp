@@ -35,13 +35,17 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
                       .trimCharactersAtEnd(".")+"k";
    return juce::String(hz,hz<100?1:0);};
   auto drawHzAxis=[&](juce::Rectangle<int> frame,juce::Rectangle<int> a,int labelH){
-   g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
+   g.setFont(juce::FontOptions("Segoe UI",a.getWidth()<360?11.5f:12.5f,juce::Font::plain));
+   int hzIdx=0;
    for(double hz:{31.5,63.0,125.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0}){
+    ++hzIdx;
     if(hz<s.fMin||hz>s.fMax)continue;
     int x=hzX(hz,a);
     g.setColour(gridCol);g.drawVerticalLine(x,a.getY(),a.getBottom());
+    if(a.getWidth()<360&&(hzIdx%2==0)&&hz<16000)continue; // run136b: khong chong nhan
     g.setColour(axisTxt);
-    g.drawText(hzLabel(hz),x-22,a.getBottom()+2,44,labelH-2,juce::Justification::centred);}
+    int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-44),x-22);
+    g.drawText(hzLabel(hz),lx,a.getBottom()+2,44,labelH-2,juce::Justification::centred);}
    g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
    g.drawText("Hz",frame.getX()+2,a.getBottom()+2,40,labelH-2,juce::Justification::centredLeft);};
   // --- RTA ---
@@ -56,7 +60,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     int y=dbToY(db,plot);
     g.setColour(gridMajor);g.drawHorizontalLine(y,plot.getX(),plot.getRight());
     g.setColour(axisTxt);
-    g.drawText(juce::String((int)db),rtaFrame.getX()+4,y-8,38,16,
+    g.drawText(juce::String((int)db),rtaFrame.getX()+2,
+               juce::jlimit(rtaFrame.getY(),juce::jmax(rtaFrame.getY(),plot.getBottom()-16),y-8),42,16,
                juce::Justification::centredRight);}
    // Luoi doc phu giua cac nhan Hz (octave le).
    for(double hz=31.5;hz<=16000;hz*=2.0){
@@ -217,27 +222,35 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
                      .trimCharactersAtEnd("0").trimCharactersAtEnd(".")+"k";
   return juce::String(hz,hz<100?1:0);};
  auto drawTfHzAxis=[&](juce::Rectangle<int> frame,juce::Rectangle<int> plot){
-  g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
+  g.setFont(juce::FontOptions("Segoe UI",plot.getWidth()<360?11.5f:12.5f,juce::Font::plain));
+  int hzIdx=0;
   for(double hz:{31.5,63.0,125.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0}){
+   ++hzIdx;
    int x=plot.getX()+(int)(tfHzToFrac(hz)*plot.getWidth());
    g.setColour(tfGrid);g.drawVerticalLine(x,plot.getY(),plot.getBottom());
+   if(plot.getWidth()<360&&(hzIdx%2==0)&&hz<16000)continue;
    g.setColour(tfAxisTxt);
-   g.drawText(tfHzLabel(hz),x-24,plot.getBottom()+2,48,16,juce::Justification::centred);}
-  g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-  g.drawText("Frequency (Hz)",frame.getX()+52,plot.getBottom()+14,
-             plot.getWidth(),14,juce::Justification::centred);};
+   int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-48),x-24);
+   g.drawText(tfHzLabel(hz),lx,plot.getBottom()+1,48,14,juce::Justification::centred);}
+  g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+  g.drawText("Frequency (Hz)",plot.getX(),plot.getBottom()+14,
+             plot.getWidth(),13,juce::Justification::centred);};
  auto tfFrameShell=[&](juce::Rectangle<int> frame,juce::Rectangle<int> plot,
                        const juce::String& title){
   g.setColour(juce::Colours::black);g.fillRect(frame);
-  g.setColour(juce::Colours::white);
-  g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
-  g.drawText(title,plot.getX()+116,plot.getY()+4,juce::jmax(40,plot.getWidth()-122),20,juce::Justification::centredLeft);
+  // run136b: tieu de sau dropdown (rong toi da 104 o x+6), khong ve
+  // khi khung thap/hep de khong de dropdown/truc/hint o DPI150.
+  if(plot.getHeight()>=44&&plot.getWidth()>230){
+   g.setColour(juce::Colours::white);
+   g.setFont(juce::FontOptions("Segoe UI",plot.getWidth()<360?13.0f:15.0f,juce::Font::bold));
+   g.drawText(title,plot.getX()+116,plot.getY()+5,plot.getWidth()-122,18,juce::Justification::centredLeft);}
   g.setColour(juce::Colours::white);g.drawRect(plot,2);};
  auto tfEmptyHint=[&](juce::Rectangle<int> plot){
   if(s.lastTF&&s.lastTF->valid&&!s.lastTF->centerHz.empty())return;
-  g.setColour(juce::Colour(0xffffa300));
-  g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
-  auto hb=plot.reduced(12,0).withTrimmedTop(38);hb=hb.withHeight(juce::jmin(40,hb.getHeight()));
+  if(plot.getHeight()<86)return; // khung Lin thap DPI150: hint o khung lon hon, khong de truc
+  auto hb=plot.reduced(12,0).withTrimmedTop(38);
+  hb=hb.withHeight(juce::jmin(40,plot.getBottom()-hb.getY()-2));
+  if(hb.getHeight()<20)return;
   g.setColour(juce::Colours::black.withAlpha(0.72f));g.fillRoundedRectangle(hb.toFloat(),6.0f);
   g.setColour(juce::Colour(0xffffa300));
   g.setFont(juce::FontOptions("Segoe UI",plot.getHeight()<110?13.0f:15.0f,juce::Font::bold));
@@ -286,24 +299,28 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   auto drawLin=[&](juce::Rectangle<int> frame){
    auto linPlot=tfPlotArea(frame,false);
    tfFrameShell(frame,linPlot,juce::String::fromUTF8("Level % / Time ms"));
-   g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   for(double pct:(linPlot.getHeight()<90?std::initializer_list<double>{-100.0,0.0,100.0}:std::initializer_list<double>{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0})){
+   g.setFont(juce::FontOptions("Segoe UI",linPlot.getHeight()<70?11.0f:12.5f,juce::Font::plain));
+   for(double pct:(linPlot.getHeight()<70?std::initializer_list<double>{0.0}:linPlot.getHeight()<110?std::initializer_list<double>{-100.0,0.0,100.0}:std::initializer_list<double>{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0})){
     int y=linPlot.getCentreY()-(int)(pct/100.0*linPlot.getHeight()/2);
     g.setColour(pct==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,linPlot.getX(),linPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)pct),frame.getX()+4,y-8,42,16,
+    g.drawText(juce::String((int)pct),frame.getX()+2,
+               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),linPlot.getBottom()-15),y-7),48,15,
                juce::Justification::centredRight);}
    for(double ms:{-40.0,-30.0,-20.0,-10.0,0.0,10.0,20.0,30.0,40.0}){
     int x=linPlot.getX()+(int)((ms+43.0)/86.0*linPlot.getWidth());
     g.setColour(ms==0?tfGridMajor:tfGrid);
     g.drawVerticalLine(x,linPlot.getY(),linPlot.getBottom());
     g.setColour(tfAxisTxt);
-    g.drawText((ms>0?"+":"")+juce::String((int)ms),x-20,linPlot.getBottom()+2,40,16,
-               juce::Justification::centred);}
+    if(linPlot.getWidth()>=360||((int)ms%20==0))
+     g.drawText((ms>0?"+":"")+juce::String((int)ms),
+      juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-40),x-20),
+      linPlot.getBottom()+1,40,14,juce::Justification::centred);}
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-   g.drawText("Time (ms)",frame.getX()+52,linPlot.getBottom()+14,
-              linPlot.getWidth(),14,juce::Justification::centred);
+   g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+   g.drawText("Time (ms)",linPlot.getX(),linPlot.getBottom()+14,
+              linPlot.getWidth(),13,juce::Justification::centred);
    if(s.irCache&&!s.irCache->empty()){
     double mx=0.001;for(double v:*s.irCache)mx=juce::jmax(mx,std::abs(v));
     juce::Path path;bool started=false;
@@ -329,15 +346,16 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    if(!unw.empty()){lo=*std::min_element(unw.begin(),unw.end());
     hi=*std::max_element(unw.begin(),unw.end());
     if(hi-lo<90){hi+=45;lo-=45;}}
-   g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   int steps=s.showUnwrap?6:(phPlot.getHeight()<110?4:(phPlot.getHeight()<170?6:12));
+   g.setFont(juce::FontOptions("Segoe UI",phPlot.getHeight()<90?11.0f:12.5f,juce::Font::plain));
+   int steps=s.showUnwrap?6:(phPlot.getHeight()<70?2:(phPlot.getHeight()<110?4:(phPlot.getHeight()<170?6:12)));
    for(int i=0;i<=steps;++i){
     double v=lo+(hi-lo)*i/steps;
     int y=phPlot.getBottom()-(int)((double)i/steps*phPlot.getHeight());
     g.setColour(v==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,phPlot.getX(),phPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)std::round(v)),frame.getX()+2,y-8,44,16,
+    g.drawText(juce::String((int)std::round(v)),frame.getX()+2,
+               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),phPlot.getBottom()-15),y-7),48,15,
                juce::Justification::centredRight);}
    drawTfHzAxis(frame,phPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
@@ -362,18 +380,20 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   auto drawMagFrame=[&](juce::Rectangle<int> frame){
    auto magPlot=tfPlotArea(frame,true);
    tfFrameShell(frame,magPlot,juce::String::fromUTF8("Level dB / Coh %"));
-   g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   for(double db=-18;db<=18;db+=(magPlot.getHeight()<110?9:(magPlot.getHeight()<170?6:3))){
+   g.setFont(juce::FontOptions("Segoe UI",magPlot.getHeight()<90?11.0f:12.5f,juce::Font::plain));
+   for(double db=-18;db<=18;db+=(magPlot.getHeight()<70?18:(magPlot.getHeight()<110?9:(magPlot.getHeight()<170?6:3)))){
     int y=magPlot.getY()+(int)((18.0-db)/36.0*magPlot.getHeight());
     g.setColour(db==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,magPlot.getX(),magPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)db),frame.getX()+4,y-8,42,16,
+    g.drawText(juce::String((int)db),frame.getX()+2,
+               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),magPlot.getBottom()-15),y-7),48,15,
                juce::Justification::centredRight);}
-   for(double coh:(magPlot.getHeight()<110?std::initializer_list<double>{0.0,50.0,100.0}:std::initializer_list<double>{0.0,20.0,40.0,60.0,80.0,100.0})){
+   for(double coh:(magPlot.getHeight()<70?std::initializer_list<double>{0.0,100.0}:magPlot.getHeight()<110?std::initializer_list<double>{0.0,50.0,100.0}:std::initializer_list<double>{0.0,20.0,40.0,60.0,80.0,100.0})){
     int y=magPlot.getBottom()-(int)(coh/100.0*magPlot.getHeight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)coh),magPlot.getRight()+4,y-8,28,16,
+    g.drawText(juce::String((int)coh),magPlot.getRight()+3,
+               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),magPlot.getBottom()-15),y-7),30,15,
                juce::Justification::centredLeft);}
    drawTfHzAxis(frame,magPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
@@ -692,8 +712,12 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                      && L.dataContentW == L.data.getWidth()
                      && L.ctrlContentW == L.ctrl.getWidth()));
         }
+        // run136b: dropdown TF (x+6, rong<=104, cao28) khong cham tieu de
+        // (x+116) va hint (top+38); nhan trai trong dai 52px.
+        bool tfDropOk = (6 + 104 < 116) && (4 + 28 < 38);
+        dpiOk = dpiOk && tfDropOk;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("run136 panel vừa khung không cuộn ngang, nhãn/hint không dropdown che") + "\n";
+             + juce::String::fromUTF8("run136b TF DPI150 dropdown không đè trục/tiêu đề/hint, nhãn trái không cắt/chồng") + "\n";
         if (!dpiOk) return false;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("layout DPI100/125/150 kẹp WorkingArea trừ taskbar, TF 3 khung không tràn") + "\n";

@@ -23,6 +23,10 @@ inline juce::Point<int> fitDialogSize(int wantW,int wantH){
  return {juce::jmin(wantW,maxW),juce::jmin(wantH,maxH)};
 }
 // Chia hang theo ti le: moi nut/oo luon thay du, khong tran khi hop hep.
+inline void numLabel(juce::Label& l,const juce::String& t){
+ l.setText(t,juce::dontSendNotification);
+ l.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
+ l.setJustificationType(juce::Justification::centred);}
 inline void layoutRow(juce::Rectangle<int> row,
     std::initializer_list<std::pair<juce::Component*,int>> items){
  int total=0;for(auto&it:items)total+=it.second;
@@ -64,6 +68,7 @@ struct AutoPeqDialog final:juce::Component{
  mn::PeqResult result; int targetType=0;
  // Giai doan 9: House tuy bien + Target CSV
  juce::TextEditor houseDbEd,houseCornerEd;
+ juce::Label houseDbLab,houseCornerLab,pointHead[4];
  juce::TextButton loadTargetButton;
  mn::Curve targetCurve; juce::String targetCurveName;
  std::unique_ptr<juce::FileChooser> targetChooser;
@@ -85,9 +90,11 @@ struct AutoPeqDialog final:juce::Component{
    juce::String::fromUTF8("Target House tùy biến"),
    juce::String::fromUTF8("Target CSV (nạp file)")},1);
   houseDbEd.setText("6",juce::dontSendNotification);
-  houseDbEd.setTextToShowWhenEmpty("House dB",juce::Colours::grey);
+  numLabel(houseDbLab,U("House tăng (dB)"));numLabel(houseCornerLab,U("House dưới (Hz)"));
+  addAndMakeVisible(houseDbLab);addAndMakeVisible(houseCornerLab);
+  houseDbEd.setTextToShowWhenEmpty(U("Tăng dB"),juce::Colours::grey);
   houseCornerEd.setText("60",juce::dontSendNotification);
-  houseCornerEd.setTextToShowWhenEmpty("House Hz",juce::Colours::grey);
+  houseCornerEd.setTextToShowWhenEmpty(U("Dưới Hz"),juce::Colours::grey);
   loadTargetButton.setButtonText(U("Nạp Target CSV"));
   addAndMakeVisible(houseDbEd);addAndMakeVisible(houseCornerEd);
   addAndMakeVisible(loadTargetButton);
@@ -120,9 +127,12 @@ struct AutoPeqDialog final:juce::Component{
    pointEnable[i].setButtonText("PEQ"+juce::String(i+1));
    addAndMakeVisible(pointEnable[i]);
    for(auto*e:{&hzEd[i],&gainEd[i],&qEd[i]})addAndMakeVisible(e);
-   hzEd[i].setTextToShowWhenEmpty("Hz",juce::Colours::grey);
-   gainEd[i].setTextToShowWhenEmpty("dB",juce::Colours::grey);
-   qEd[i].setTextToShowWhenEmpty("Q",juce::Colours::grey);}
+   hzEd[i].setTextToShowWhenEmpty(U("Tần số Hz"),juce::Colours::grey);
+   gainEd[i].setTextToShowWhenEmpty(U("Gain dB"),juce::Colours::grey);
+   qEd[i].setTextToShowWhenEmpty(U("Độ rộng Q"),juce::Colours::grey);}
+  numLabel(pointHead[0],U("Điểm PEQ"));numLabel(pointHead[1],U("Tần số (Hz)"));
+  numLabel(pointHead[2],U("Gain (dB)"));numLabel(pointHead[3],U("Độ rộng Q"));
+  for(auto&l:pointHead)addAndMakeVisible(l);
   runButton.onClick=[this]{run();};
   applyButton.onClick=[this]{applyEdits();};
   exportTextButton.onClick=[this]{exportFile(false);};
@@ -217,17 +227,22 @@ struct AutoPeqDialog final:juce::Component{
    int col=twoCol?i%2:0,row=twoCol?i/2:i;
    int cw=twoCol?top.getWidth()/2:top.getWidth();
    traceToggles[i].setBounds(top.getX()+col*cw,top.getY()+row*24,cw-4,22);}
+  int rowH=a.getHeight()<520?34:40;
   if(a.getWidth()<760){
-   layoutRow(a.removeFromTop(38),{{&targetBox,3},{&houseDbEd,1},{&houseCornerEd,1},{&loadTargetButton,2}});
-   layoutRow(a.removeFromTop(38),{{&runButton,2},{&applyButton,2},{&exportTextButton,1},{&exportCsvButton,1},{&closeButton,1}});
+   layoutRow(a.removeFromTop(rowH),{{&targetBox,3},{&houseDbLab,2},{&houseDbEd,1},{&houseCornerLab,2},{&houseCornerEd,1},{&loadTargetButton,2}});
+   layoutRow(a.removeFromTop(rowH),{{&runButton,2},{&applyButton,2},{&exportTextButton,1},{&exportCsvButton,1},{&closeButton,1}});
   }else{
-   layoutRow(a.removeFromTop(40),{{&targetBox,19},{&houseDbEd,7},{&houseCornerEd,7},
-    {&loadTargetButton,12},{&runButton,14},{&applyButton,16},
-    {&exportTextButton,10},{&exportCsvButton,10},{&closeButton,9}});
+   layoutRow(a.removeFromTop(rowH),{{&targetBox,17},{&houseDbLab,9},{&houseDbEd,6},
+    {&houseCornerLab,9},{&houseCornerEd,6},{&loadTargetButton,11},{&runButton,13},
+    {&applyButton,15},{&exportTextButton,9},{&exportCsvButton,9},{&closeButton,8}});
   }
-  int pr=a.getHeight()<520?23:28;
-  int graphH=juce::jlimit(46,190,a.getHeight()-8*pr-30);
+  // run136b: ngan sach chieu cao that, info toi thieu 34, khong tran day
+  int rest=juce::jmax(0,a.getHeight()-18-34);
+  int pr=juce::jlimit(17,28,rest*3/5/8);
+  int graphH=juce::jlimit(36,190,rest-8*pr);
+  if(graphH+8*pr>rest)pr=juce::jmax(15,(rest-graphH)/8);
   graph.setBounds(a.removeFromTop(graphH));
+  layoutRow(a.removeFromTop(18),{{&pointHead[0],2},{&pointHead[1],3},{&pointHead[2],3},{&pointHead[3],3}});
   for(int i=0;i<8;++i){
    auto r=a.removeFromTop(pr);
    layoutRow(r,{{&pointEnable[i],2},{&hzEd[i],3},{&gainEd[i],3},{&qEd[i],3}});}
@@ -256,8 +271,11 @@ struct SubMapCanvas final:juce::Component{
    auto c=a.getCentre();float R=std::min(a.getWidth(),a.getHeight())*0.46f;
    g.setColour(juce::Colours::darkgrey);
    for(float f:{1.0f,0.66f,0.33f})g.drawEllipse(c.x-R*f,c.y-R*f,2*R*f,2*R*f,1.0f);
+   g.setColour(juce::Colours::black.withAlpha(0.72f));
+   g.fillRect(getLocalBounds().removeFromTop(32));
+   g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
    g.drawText(juce::String::fromUTF8("Polar 15m, 0° = trước (trên), vòng 0/-10/-20dB"),
-    getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+    getLocalBounds().removeFromTop(32).reduced(6,2),juce::Justification::centredLeft,true);
    auto pol=mn::subPolarDb(*cfg);juce::Path p;
    for(size_t i=0;i<=pol.size();++i){
     double ang=(double)(i%pol.size())*5.0*juce::MathConstants<double>::pi/180.0;
@@ -291,9 +309,11 @@ struct SubMapCanvas final:juce::Component{
     auto pt=proj(s.x,s.y,s.z);g.setColour(juce::Colours::yellow);
     g.fillEllipse(pt.x-6,pt.y-6,12,12);g.setColour(juce::Colours::black);
     g.drawText(juce::String((int)i+1),(int)pt.x-6,(int)pt.y-6,12,12,juce::Justification::centred);}
-   g.setColour(juce::Colours::white);
+   g.setColour(juce::Colours::black.withAlpha(0.72f));
+   g.fillRect(getLocalBounds().removeFromTop(32));
+   g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
    g.drawText(juce::String::fromUTF8("3D: kéo để xoay, lăn chuột zoom, vòng sóng lan từ sub, khung cam = khán giả"),
-    getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+    getLocalBounds().removeFromTop(32).reduced(6,2),juce::Justification::centredLeft,true);
    return;}
   // Heatmap 2D + keo sub tu do
   double x0,x1,y0,y1;int nx=60,ny=45;
@@ -307,16 +327,25 @@ struct SubMapCanvas final:juce::Component{
   auto a1=toPx(-cfg->audWidth/2,cfg->audDist,x0,x1,y0,y1);
   auto a2=toPx(cfg->audWidth/2,cfg->audDist+cfg->audDepth,x0,x1,y0,y1);
   g.drawRect(juce::Rectangle<float>(a1,a2),2.0f);
-  g.drawText(juce::String::fromUTF8("Khán giả"),(int)a1.x+4,(int)a2.y+2,90,16,
+  g.setColour(juce::Colours::black.withAlpha(0.6f));
+  g.fillRect((int)juce::jlimit(a.getX(),a.getRight()-94,a1.x+4),
+             (int)juce::jlimit(a.getY(),a.getBottom()-52,a2.y+2),90,16);
+  g.setColour(juce::Colours::white);
+  g.drawText(juce::String::fromUTF8("Khán giả"),
+   (int)juce::jlimit(a.getX(),a.getRight()-94,a1.x+4),
+   (int)juce::jlimit(a.getY(),a.getBottom()-52,a2.y+2),90,16,
    juce::Justification::centredLeft);
   for(size_t i=0;i<cfg->subs.size();++i){auto&s=cfg->subs[i];
    auto pt=toPx(s.x,s.y,x0,x1,y0,y1);
    g.setColour(juce::Colours::yellow);g.fillEllipse(pt.x-8,pt.y-8,16,16);
    g.setColour(juce::Colours::black);
    g.drawText(juce::String((int)i+1),(int)pt.x-8,(int)pt.y-8,16,16,juce::Justification::centred);}
-  g.setColour(juce::Colours::white);
+  // run136b: chu thich Heatmap dai duoi 36px, xuong dong, khong cat
+  g.setColour(juce::Colours::black.withAlpha(0.78f));
+  g.fillRect(getLocalBounds().removeFromBottom(36));
+  g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
   g.drawText(juce::String::fromUTF8("Heatmap dB so trung vị khán giả (-12 xanh .. +6 đỏ). Kéo sub để xếp tự do."),
-   getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+   getLocalBounds().removeFromBottom(36).reduced(6,2),juce::Justification::centredLeft,true);
  }
  void mouseDown(const juce::MouseEvent& e)override{
   dragIdx=-1;if(!cfg||mode!=0)return;
@@ -353,6 +382,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
  juce::TextEditor xEd[8],yEd[8],zEd[8],delayEd[8],gainEd[8];
  juce::ToggleButton polTgl[8],stackTgl[8];
  juce::TextEditor stackDelayEd[2],stackGainEd[2];
+ juce::Label subHead[7],stackHead[3];
  juce::ToggleButton stackPolTgl[2];
  explicit SubMapDialog(int initialCount){
   auto U=[](const char*s){return juce::String::fromUTF8(s);};
@@ -369,7 +399,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
               (juce::Component*)&objectiveBox})addAndMakeVisible(c);
   auto ed=[&](juce::TextEditor& e,juce::String ph){
    e.setTextToShowWhenEmpty(ph,juce::Colours::grey);addAndMakeVisible(e);};
-  ed(spacingEd,"Spacing m");ed(freqEd,juce::String::fromUTF8("Tần số Hz"));ed(tempEd,juce::String::fromUTF8("Nhiệt độ °C"));
+  ed(spacingEd,U("Khoảng cách sub (m)"));ed(freqEd,juce::String::fromUTF8("Tần số Hz"));ed(tempEd,juce::String::fromUTF8("Nhiệt độ °C"));
   ed(audWEd,juce::String::fromUTF8("Khán giả rộng m"));ed(audDEd,juce::String::fromUTF8("Khán giả sâu m"));ed(audDistEd,juce::String::fromUTF8("Khán giả cách m"));
   layoutBtn.setButtonText(U("Áp bố cục"));arcBtn.setButtonText("Arc delay");
   optBtn.setButtonText(U("Tối ưu tự động"));heatBtn.setButtonText("Heatmap");
@@ -386,18 +416,23 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   addAndMakeVisible(info);
   for(int i=0;i<8;++i){
    for(auto*e:{&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]})addAndMakeVisible(e);
-   xEd[i].setTextToShowWhenEmpty("x",juce::Colours::grey);
-   yEd[i].setTextToShowWhenEmpty("y",juce::Colours::grey);
-   zEd[i].setTextToShowWhenEmpty("z",juce::Colours::grey);
-   delayEd[i].setTextToShowWhenEmpty("ms",juce::Colours::grey);
-   gainEd[i].setTextToShowWhenEmpty("dB",juce::Colours::grey);
+   xEd[i].setTextToShowWhenEmpty(U("Ngang x (m)"),juce::Colours::grey);
+   yEd[i].setTextToShowWhenEmpty(U("Sâu y (m)"),juce::Colours::grey);
+   zEd[i].setTextToShowWhenEmpty(U("Cao z (m)"),juce::Colours::grey);
+   delayEd[i].setTextToShowWhenEmpty(U("Delay (ms)"),juce::Colours::grey);
+   gainEd[i].setTextToShowWhenEmpty(U("Gain (dB)"),juce::Colours::grey);
    polTgl[i].setButtonText(U("Đảo"));stackTgl[i].setButtonText("R");
    addAndMakeVisible(polTgl[i]);addAndMakeVisible(stackTgl[i]);}
   for(int i=0;i<2;++i){
    addAndMakeVisible(stackDelayEd[i]);addAndMakeVisible(stackGainEd[i]);
-   stackDelayEd[i].setTextToShowWhenEmpty(U("Stack ms"),juce::Colours::grey);
-   stackGainEd[i].setTextToShowWhenEmpty("Stack dB",juce::Colours::grey);
+   stackDelayEd[i].setTextToShowWhenEmpty(U("Stack delay (ms)"),juce::Colours::grey);
+   stackGainEd[i].setTextToShowWhenEmpty(U("Stack gain (dB)"),juce::Colours::grey);
    stackPolTgl[i].setButtonText(U("Đảo stack"));addAndMakeVisible(stackPolTgl[i]);}
+  {const char* sh[7]={"Ngang x (m)","Sâu y (m)","Cao z (m)","Delay (ms)","Gain (dB)","Đảo cực","Stack R"};
+   for(int i=0;i<7;++i){numLabel(subHead[i],U(sh[i]));addAndMakeVisible(subHead[i]);}
+   numLabel(stackHead[0],U("Stack delay (ms)"));numLabel(stackHead[1],U("Stack gain (dB)"));
+   numLabel(stackHead[2],U("Đảo stack"));
+   for(auto&l:stackHead)addAndMakeVisible(l);}
   layoutBtn.onClick=[this]{readGlobals();
    mn::applySubLayout(cfg,layoutBox.getSelectedId()-1,countBox.getSelectedId(),
                       spacingEd.getText().getDoubleValue());
@@ -531,33 +566,38 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    juce::dontSendNotification);}
  void resized()override{
   auto a=getLocalBounds().reduced(8);
+  int rowH=a.getHeight()<520?32:40; // run136b: khong tran day
   if(a.getWidth()<760){
-   layoutRow(a.removeFromTop(38),{{&countBox,1},{&layoutBox,2},{&spacingEd,1},{&freqEd,1},{&tempEd,1}});
-   layoutRow(a.removeFromTop(38),{{&audWEd,1},{&audDEd,1},{&audDistEd,1},{&layoutBtn,2}});
+   layoutRow(a.removeFromTop(rowH),{{&countBox,1},{&layoutBox,2},{&spacingEd,2},{&freqEd,1},{&tempEd,1}});
+   layoutRow(a.removeFromTop(rowH),{{&audWEd,2},{&audDEd,2},{&audDistEd,2},{&layoutBtn,2}});
   }else{
-   layoutRow(a.removeFromTop(40),{{&countBox,9},{&layoutBox,15},{&spacingEd,10},
-    {&freqEd,10},{&tempEd,10},{&audWEd,10},{&audDEd,10},{&audDistEd,10},{&layoutBtn,14}});
+   layoutRow(a.removeFromTop(rowH),{{&countBox,9},{&layoutBox,15},{&spacingEd,12},
+    {&freqEd,10},{&tempEd,10},{&audWEd,12},{&audDEd,12},{&audDistEd,12},{&layoutBtn,14}});
   }
   if(a.getWidth()<760){
-   layoutRow(a.removeFromTop(38),{{&arcBtn,2},{&objectiveBox,3},{&optBtn,2},{&heatBtn,2},{&polarBtn,1},{&view3dBtn,1}});
-   layoutRow(a.removeFromTop(38),{{&savePresetBtn,2},{&loadPresetBtn,2},{&compareBtn,2},{&csvBtn,2},{&reportBtn,2},{&pngBtn,2},{&closeBtn,2}});
+   layoutRow(a.removeFromTop(rowH),{{&arcBtn,2},{&objectiveBox,3},{&optBtn,2},{&heatBtn,2},{&polarBtn,1},{&view3dBtn,1}});
+   layoutRow(a.removeFromTop(rowH),{{&savePresetBtn,2},{&loadPresetBtn,2},{&compareBtn,2},{&csvBtn,2},{&reportBtn,2},{&pngBtn,2},{&closeBtn,2}});
   }else{
-   layoutRow(a.removeFromTop(40),{{&arcBtn,11},{&objectiveBox,17},{&optBtn,14},
+   layoutRow(a.removeFromTop(rowH),{{&arcBtn,11},{&objectiveBox,17},{&optBtn,14},
     {&heatBtn,10},{&polarBtn,8},{&view3dBtn,6},{&savePresetBtn,11},
     {&loadPresetBtn,11},{&compareBtn,12}});
-   layoutRow(a.removeFromTop(40),{{&csvBtn,11},{&reportBtn,13},{&pngBtn,11},{&closeBtn,10}});
+   layoutRow(a.removeFromTop(rowH),{{&csvBtn,11},{&reportBtn,13},{&pngBtn,11},{&closeBtn,10}});
   }
   auto body=a;
-  int canvasW=juce::jlimit(220,560,body.getWidth()*48/100);
+  int canvasW=juce::jlimit(200,560,body.getWidth()*46/100);
   canvas.setBounds(body.removeFromLeft(canvasW));
   auto right=body;
-  int sr=a.getHeight()<520?21:28;
+  int stackH=right.getHeight()<260?20:28;
+  int sr=juce::jlimit(16,28,(right.getHeight()-36-2*stackH-34)/8);
+  layoutRow(right.removeFromTop(18),{{&subHead[0],1},{&subHead[1],1},{&subHead[2],1},
+   {&subHead[3],1},{&subHead[4],1},{&subHead[5],1},{&subHead[6],1}});
   for(int i=0;i<8;++i){
    auto r=right.removeFromTop(sr);
    layoutRow(r,{{&xEd[i],1},{&yEd[i],1},{&zEd[i],1},{&delayEd[i],1},
                 {&gainEd[i],1},{&polTgl[i],1},{&stackTgl[i],1}});}
+  layoutRow(right.removeFromTop(18),{{&stackHead[0],2},{&stackHead[1],2},{&stackHead[2],2}});
   for(int i=0;i<2;++i){
-   auto r=right.removeFromTop(a.getHeight()<520?23:30);
+   auto r=right.removeFromTop(stackH);
    layoutRow(r,{{&stackDelayEd[i],2},{&stackGainEd[i],2},{&stackPolTgl[i],2}});}
   info.setBounds(right);
  }
@@ -615,6 +655,7 @@ struct GiaoThoaDialog final:juce::Component{
  juce::ToggleButton invertTgl;
  juce::Slider delaySlider;
  juce::TextEditor tempEd;
+ juce::Label tempLab,delayLab;
  juce::Label info;
  AlignGraph graph;
  GiaoThoaDialog(std::vector<mn::AlignTrace> t,
@@ -651,7 +692,10 @@ struct GiaoThoaDialog final:juce::Component{
   delaySlider.setValue(0.0,juce::dontSendNotification);
   delaySlider.setTextBoxStyle(juce::Slider::TextBoxRight,false,80,22);
   tempEd.setText("25",juce::dontSendNotification);
-  tempEd.setTextToShowWhenEmpty(U("Nhiệt độ °C"),juce::Colours::grey);
+  tempEd.setTextToShowWhenEmpty(U("Nhiệt độ (°C)"),juce::Colours::grey);
+  numLabel(tempLab,U("Nhiệt độ (°C)"));numLabel(delayLab,U("Delay Sub (ms)"));
+  addAndMakeVisible(tempLab);addAndMakeVisible(delayLab);
+  delaySlider.setTextValueSuffix(" ms");
   for(auto*c:{(juce::Component*)&posBox,(juce::Component*)&fullBox,
       (juce::Component*)&subBox,(juce::Component*)&totalBox,
       (juce::Component*)&slopeBox,(juce::Component*)&holdFullBtn,
@@ -786,26 +830,28 @@ struct GiaoThoaDialog final:juce::Component{
   cfg.slopeDbOct=xover.slopeDbOct;
   analyze();}
  void resized()override{
-  auto a=getLocalBounds().reduced(8);int rh=a.getHeight()<520?29:38;
+  auto a=getLocalBounds().reduced(8);
+  int rows=a.getWidth()<760?8:4;
+  int rh=juce::jlimit(24,40,(a.getHeight()-86)/rows); // run136b
   if(a.getWidth()<760){
-   layoutRow(a.removeFromTop(rh),{{&posBox,2},{&tempEd,1},{&slopeBox,2},{&closeBtn,1}});
+   layoutRow(a.removeFromTop(rh),{{&posBox,2},{&tempLab,2},{&tempEd,1},{&slopeBox,2},{&closeBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&analyzeBtn,3},{&xoverBtn,2}});
    layoutRow(a.removeFromTop(rh),{{&fullBox,1},{&subBox,1}});
    layoutRow(a.removeFromTop(rh),{{&totalBox,1},{&holdFullBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&holdSubBtn,1},{&holdTotalBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&applyOptBtn,2},{&invertTgl,1}});
    layoutRow(a.removeFromTop(rh),{{&saveBtn,1},{&loadBtn,1},{&reportBtn,1},{&notchBtn,2}});
-   delaySlider.setBounds(a.removeFromTop(rh-4).reduced(2));
+   layoutRow(a.removeFromTop(rh),{{&delayLab,2},{&delaySlider,5}});
   }else{
-   layoutRow(a.removeFromTop(40),{{&posBox,15},{&tempEd,11},{&slopeBox,17},
-    {&analyzeBtn,19},{&xoverBtn,13},{&closeBtn,12}});
-   layoutRow(a.removeFromTop(40),{{&fullBox,23},{&subBox,23},{&totalBox,25},{&holdFullBtn,25}});
-   layoutRow(a.removeFromTop(40),{{&holdSubBtn,23},{&holdTotalBtn,23},
+   layoutRow(a.removeFromTop(rh),{{&posBox,14},{&tempLab,11},{&tempEd,8},{&slopeBox,16},
+    {&analyzeBtn,18},{&xoverBtn,12},{&closeBtn,11}});
+   layoutRow(a.removeFromTop(rh),{{&fullBox,23},{&subBox,23},{&totalBox,25},{&holdFullBtn,25}});
+   layoutRow(a.removeFromTop(rh),{{&holdSubBtn,23},{&holdTotalBtn,23},
     {&applyOptBtn,21},{&invertTgl,25}});
-   layoutRow(a.removeFromTop(40),{{&saveBtn,13},{&loadBtn,13},{&reportBtn,15},
-    {&notchBtn,19},{&delaySlider,36}});
+   layoutRow(a.removeFromTop(rh),{{&saveBtn,11},{&loadBtn,11},{&reportBtn,13},
+    {&notchBtn,17},{&delayLab,13},{&delaySlider,31}});
   }
-  int graphH=juce::jlimit(52,250,a.getHeight()-40);
+  int graphH=juce::jlimit(44,250,a.getHeight()-34);
   graph.setBounds(a.removeFromTop(graphH));
   info.setBounds(a);}
 
@@ -815,6 +861,7 @@ struct SettingsDialog final:juce::Component{
  juce::TabbedComponent tabs{juce::TabbedButtonBar::TabsAtTop};
  juce::Component graphPage,measPage,splPage;
  juce::TextEditor dbTopEd,dbBottomEd,fMinEd,fMaxEd,avgEd,calEd;
+ juce::Label dbTopLab,dbBottomLab,fMinLab,fMaxLab,avgLab,calLab,octLab,weightLab;
  juce::ComboBox octBox2,weightBox2;
  juce::TextButton okBtn,cancelBtn;
  std::function<void()> onOk;
@@ -822,11 +869,18 @@ struct SettingsDialog final:juce::Component{
   auto U=[](const char*s){return juce::String::fromUTF8(s);};
   auto ed=[&](juce::Component&pg,juce::TextEditor&e,juce::String v,juce::String hint){
    e.setText(v,juce::dontSendNotification);e.setTextToShowWhenEmpty(hint,juce::Colours::grey);pg.addAndMakeVisible(e);};
-  ed(graphPage,dbTopEd,juce::String(dbTop,0),U("dB trên"));ed(graphPage,dbBottomEd,juce::String(dbBottom,0),U("dB dưới"));
-  ed(graphPage,fMinEd,juce::String(fMin,0),U("Tần số thấp Hz"));ed(graphPage,fMaxEd,juce::String(fMax,0),U("Tần số cao Hz"));
-  ed(measPage,avgEd,juce::String(avg),U("Averaging Depth"));
+  ed(graphPage,dbTopEd,juce::String(dbTop,0),U("Mức trên (dB)"));ed(graphPage,dbBottomEd,juce::String(dbBottom,0),U("Mức dưới (dB)"));
+  ed(graphPage,fMinEd,juce::String(fMin,0),U("Tần số thấp (Hz)"));ed(graphPage,fMaxEd,juce::String(fMax,0),U("Tần số cao (Hz)"));
+  ed(measPage,avgEd,juce::String(avg),U("Độ sâu trung bình"));
+  numLabel(dbTopLab,U("Mức trên (dB)"));numLabel(dbBottomLab,U("Mức dưới (dB)"));
+  numLabel(fMinLab,U("Tần số thấp (Hz)"));numLabel(fMaxLab,U("Tần số cao (Hz)"));
+  numLabel(avgLab,U("Độ sâu trung bình"));numLabel(calLab,U("Hiệu chỉnh Cal (dB)"));
+  numLabel(octLab,U("Độ mịn Oct"));numLabel(weightLab,U("Trọng số SPL"));
+  for(auto*l:{&dbTopLab,&dbBottomLab,&fMinLab,&fMaxLab})graphPage.addAndMakeVisible(l);
+  measPage.addAndMakeVisible(avgLab);measPage.addAndMakeVisible(octLab);
+  splPage.addAndMakeVisible(calLab);splPage.addAndMakeVisible(weightLab);
   octBox2.addItemList({"1/3 Oct","1/6 Oct","1/12 Oct"},1);octBox2.setSelectedId(2,juce::dontSendNotification);measPage.addAndMakeVisible(octBox2);
-  ed(splPage,calEd,juce::String(cal,1),U("Cal Offset dB"));
+  ed(splPage,calEd,juce::String(cal,1),U("Hiệu chỉnh Cal (dB)"));
   weightBox2.addItemList({"Z","A","C"},1);weightBox2.setSelectedId(2,juce::dontSendNotification);splPage.addAndMakeVisible(weightBox2);
   tabs.addTab(U("Đồ thị"),juce::Colours::darkgrey,&graphPage,false);
   tabs.addTab(U("Đo lường"),juce::Colours::darkgrey,&measPage,false);
@@ -839,10 +893,15 @@ struct SettingsDialog final:juce::Component{
  void resized()override{auto a=getLocalBounds().reduced(8);auto row=a.removeFromBottom(42);
   okBtn.setBounds(row.removeFromRight(110).reduced(3));cancelBtn.setBounds(row.removeFromRight(110).reduced(3));
   tabs.setBounds(a);
-  auto layout=[](juce::Component&pg,std::initializer_list<juce::Component*> cs){
-   auto r=pg.getLocalBounds().reduced(14);for(auto*c:cs)c->setBounds(r.removeFromTop(42).reduced(3));};
-  layout(graphPage,{&dbTopEd,&dbBottomEd,&fMinEd,&fMaxEd});
-  layout(measPage,{&avgEd,&octBox2});layout(splPage,{&calEd,&weightBox2});}
+  auto layout=[](juce::Component&pg,std::initializer_list<std::pair<juce::Component*,juce::Component*>> cs){
+   auto r=pg.getLocalBounds().reduced(12);
+   int rh=juce::jlimit(30,46,r.getHeight()/juce::jmax(1,(int)cs.size()));
+   for(auto&pr:cs){auto row=r.removeFromTop(rh);
+    pr.first->setBounds(row.removeFromLeft(row.getWidth()*46/100).reduced(3));
+    pr.second->setBounds(row.reduced(3));}};
+  layout(graphPage,{{&dbTopLab,&dbTopEd},{&dbBottomLab,&dbBottomEd},{&fMinLab,&fMinEd},{&fMaxLab,&fMaxEd}});
+  layout(measPage,{{&avgLab,&avgEd},{&octLab,&octBox2}});
+  layout(splPage,{{&calLab,&calEd},{&weightLab,&weightBox2}});}
 };
 } // namespace
 
@@ -920,10 +979,10 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   genLabel.setText(juce::String::fromUTF8("Bộ phát RMS ")+juce::String(lv,1)+juce::String::fromUTF8(" dBFS, peak dự kiến ")+juce::String(lv+mn::Generator::crestDb(genBox.getSelectedId()-1),1)+" dBFS",juce::dontSendNotification);};
  genBox.onChange=applyGen;
  genFreqEditor.setText("1000",juce::dontSendNotification);
- genFreqEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tần số Hz"),juce::Colours::grey);
+ genFreqEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tần số phát (Hz)"),juce::Colours::grey); genFreqEditor.setTooltip(juce::String::fromUTF8("Tần số bộ phát (Hz)"));
  genFreqEditor.onReturnKey=applyGen; genFreqEditor.onFocusLost=applyGen;
  genLevelEditor.setText("-48",juce::dontSendNotification);
- genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Mức RMS dBFS"),juce::Colours::grey);
+ genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Mức phát RMS (dBFS)"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS)"));
  genLevelEditor.onReturnKey=applyGen; genLevelEditor.onFocusLost=applyGen;
  genPlayButton.setButtonText(juce::String::fromUTF8("Phát bộ phát"));
  genPlayButton.onClick=[this,applyGen]{applyGen();
@@ -964,7 +1023,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  splSpeedBox.addItemList({"Fast 125ms","Slow 1s"},1); splSpeedBox.setSelectedId(1,juce::dontSendNotification);
  splSpeedBox.onChange=[this]{splMeter.fast=splSpeedBox.getSelectedId()==1;};
  calOffsetEditor.setText("0",juce::dontSendNotification);
- calOffsetEditor.setTextToShowWhenEmpty("Cal Offset dB",juce::Colours::grey);
+ calOffsetEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Hiệu chỉnh Cal (dB)"),juce::Colours::grey); calOffsetEditor.setTooltip(juce::String::fromUTF8("Hiệu chỉnh Cal Offset (dB) cộng vào SPL"));
  calOffsetEditor.onReturnKey=[this]{splMeter.calOffset=juce::jlimit(-50.0,150.0,calOffsetEditor.getText().getDoubleValue());
   result.setText(juce::String::fromUTF8("Cal Offset ")+juce::String(splMeter.calOffset,1)+juce::String::fromUTF8(" dB cộng thật vào SPL"),juce::dontSendNotification);};
  calOffsetEditor.onFocusLost=calOffsetEditor.onReturnKey;
@@ -982,7 +1041,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  scopeVoltBox.addItemList({juce::String::fromUTF8("Scope ±0.1"),juce::String::fromUTF8("Scope ±0.5"),juce::String::fromUTF8("Scope ±1.0")},1);
  scopeVoltBox.setSelectedId(3,juce::dontSendNotification);
  scopeTrigEditor.setText("0",juce::dontSendNotification);
- scopeTrigEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Trigger mức"),juce::Colours::grey);
+ scopeTrigEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Mức kích Scope"),juce::Colours::grey); scopeTrigEditor.setTooltip(juce::String::fromUTF8("Mức kích (trigger) Oscilloscope"));
  scopeFreezeButton.setButtonText(juce::String::fromUTF8("Đóng băng Scope"));
  scopeFreezeButton.setClickingTogglesState(true);
  scopeFreezeButton.onClick=[this]{scopeFrozen=scopeFreezeButton.getToggleState();
@@ -1195,9 +1254,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     ?U("Delay Tracking bật: bám khi Coherence đủ, nhảy đơn lẻ bị giữ")
     :U("Delay Tracking tắt"),juce::dontSendNotification);};
   mtwStartEditor.setText("-1",juce::dontSendNotification);
-  mtwStartEditor.setTextToShowWhenEmpty(U("MTW bắt đầu ms"),juce::Colours::grey);
+  mtwStartEditor.setTextToShowWhenEmpty(U("MTW bắt đầu (ms)"),juce::Colours::grey); mtwStartEditor.setTooltip(U("MTW bắt đầu (ms)"));
   mtwLenEditor.setText("5",juce::dontSendNotification);
-  mtwLenEditor.setTextToShowWhenEmpty(U("MTW dài ms"),juce::Colours::grey);
+  mtwLenEditor.setTextToShowWhenEmpty(U("MTW độ dài (ms)"),juce::Colours::grey); mtwLenEditor.setTooltip(U("MTW độ dài (ms)"));
   mtwButton.setButtonText(U("Tính MTW từ TF"));
   mtwButton.setTooltip(U("Cửa sổ thời gian trên IR suy từ TF, vẽ magenta trên khung TF"));
   mtwButton.onClick=[this,U]{
@@ -1794,7 +1853,7 @@ void MainComponent::resized(){
   auto fr=mn::ui::tfFrameAreas(tfArea);
   juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
   int magSlot=2;for(int i=0;i<3;++i){auto plot=mn::ui::tfPlotArea(slots[i],tfFrameType[i]==2);
-   tfFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(104,juce::jmax(82,plot.getWidth()/3)),28);
+   tfFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(104,juce::jmax(76,plot.getWidth()/3)),plot.getHeight()<70?24:28);
    if(tfFrameType[i]==2)magSlot=i;}
   auto plot=mn::ui::tfPlotArea(slots[magSlot],true);
   tfOctBox.setBounds(plot.getRight()-106,plot.getBottom()-32,100,28);}
