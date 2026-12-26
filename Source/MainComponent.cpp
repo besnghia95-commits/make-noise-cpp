@@ -457,7 +457,7 @@ void MainComponent::timerCallback(){updateButtons();
  lastTF=lastTFs[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)];
  if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
   if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
- splLabel.setText(juce::String::fromUTF8("SPL tương đối (A): ")++juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+juce::String::fromUTF8(" dBFS (chưa calibrator, Cal Offset 0)"),juce::dontSendNotification);
+ splLabel.setText(juce::String::fromUTF8("SPL tương đối (A): ")+juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+juce::String::fromUTF8(" dBFS (chưa calibrator, Cal Offset 0)"),juce::dontSendNotification);
  if(readoutSpl)cursorLabel.setText(splLabel.getText(),juce::dontSendNotification);
  if(lastFrame.valid&&lastFrame.splDbRelative>-119){splLeqEnergy+=std::pow(10.0,lastFrame.splDbRelative/10.0);++splLeqCount;
   splPeakA=juce::jmax(splPeakA,lastFrame.splDbRelative);}
