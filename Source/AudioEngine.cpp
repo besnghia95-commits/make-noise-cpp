@@ -70,7 +70,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  meter.outPeakL=outPeakL; meter.outPeakR=outPeakR; meter.frames+=(uint64_t)frames; if(backend) meter.xruns.store(backend->xruns());
  {double xy=0,xx=0,yy=0;for(int i=0;i<frames;++i){xy+=(double)inL[i]*inR[i];xx+=(double)inL[i]*inL[i];yy+=(double)inR[i]*inR[i];}
   polCorr=(xx>1e-12&&yy>1e-12)?xy/std::sqrt(xx*yy):0;
-  int sn=std::min(frames,1024); for(int i=0;i<sn;++i){scopeL[(size_t)i]=inL[i];scopeR[(size_t)i]=inR[i];} scopeCount.store(sn);}
+  int sn=std::min(frames,1024); int nxt=(scopeIdx.load()+1)&1; for(int i=0;i<sn;++i){scopeBufL[nxt][(size_t)i]=inL[i];scopeBufR[nxt][(size_t)i]=inR[i];} scopeCount.store(sn); scopeIdx.store(nxt);}
  analyzer.push(inL,inR,frames); // Mea=In1, Ref=In2
  for(int i=0;i<4;++i){spectrumEngines[i].push(tfSettings[i].specChan?inR:inL,frames);
   tfEngines[i].push(tfSettings[i].meaCh?inR:inL,tfSettings[i].refCh?inR:inL,frames);} // RTA tu In1 Mea

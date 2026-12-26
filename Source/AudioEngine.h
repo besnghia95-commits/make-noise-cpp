@@ -16,7 +16,7 @@ public:
  void setGenerator(int type,double freqHz,double levelDbfs){genType=type;genFreq=freqHz;genDb=levelDbfs;}
  int generatorType() const {return genType.load();}
  double polarityCorrelation() const {return polCorr.load();}
- std::vector<float> scopeMea() const {int n=scopeCount.load();return std::vector<float>(scopeL.begin(),scopeL.begin()+juce::jmin(n,(int)scopeL.size()));} std::vector<float> scopeRef() const {int n=scopeCount.load();return std::vector<float>(scopeR.begin(),scopeR.begin()+juce::jmin(n,(int)scopeR.size()));}
+ std::vector<float> scopeMea() const {int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufL[idx&1];return std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));} std::vector<float> scopeRef() const {int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufR[idx&1];return std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));}
  bool pinkEnabled() const {return pinkOn.load();}
  double pinkLevelDbfs() const {return pinkDb.load();}
  MeterState& meters(){return meter;}
@@ -26,7 +26,7 @@ public:
  TFSettings tfSettings[4];
  TFFrame tf(int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
- SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);fr.bandDb[i]+=w==1?a:a*0.35;if(i<fr.peakDb.size())fr.peakDb[i]+=w==1?a:a*0.35;}return fr;}
+ SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size())fr.peakDb[i]+=w==1?a:c;}return fr;}
  void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
@@ -34,7 +34,7 @@ private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  PinkNoise pink{42}; // mono, same sample L/R correlated
- std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeL{std::vector<float>(1024,0.0f)},scopeR{std::vector<float>(1024,0.0f)}; std::atomic<int> scopeCount{0}; std::atomic<double> pinkDb{-48.0};
+ std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeBufL[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::vector<float> scopeBufR[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::atomic<int> scopeCount{0},scopeIdx{0}; std::atomic<double> pinkDb{-48.0};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }

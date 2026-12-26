@@ -22,7 +22,7 @@ public:
  void resetPeak();
  std::string goldenSelfTest(); // sine 1kHz -20dBFS peak
  int sampleRate() const {return sr;}
- static double aWeightDb(double hz);
+ static double aWeightDb(double hz); static double cWeightDb(double hz);
 private:
  int sr=48000;
  static constexpr int fftSize=8192;

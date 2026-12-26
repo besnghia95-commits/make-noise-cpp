@@ -16,6 +16,11 @@ double SpectrumEngine::aWeightDb(double f){
  double ra=(12194.0*12194.0*f2*f2)/((f2+20.6*20.6)*std::sqrt((f2+107.7*107.7)*(f2+737.9*737.9))*(f2+12194.0*12194.0));
  return 20*std::log10(ra)+2.0;
 }
+double SpectrumEngine::cWeightDb(double f){
+ if(f<=0) return -120; double f2=f*f;
+ double rc=(12194.0*12194.0*f2)/((f2+20.6*20.6)*(f2+12194.0*12194.0));
+ return 20*std::log10(rc)+0.06;
+}
 static void fft(std::vector<std::complex<double>>& a){
  int n=(int)a.size();
  for(int i=1,j=0;i<n;++i){int bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;if(i<j)std::swap(a[i],a[j]);}
