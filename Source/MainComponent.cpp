@@ -279,7 +279,7 @@ void MainComponent::paint(juce::Graphics& g){
 }
 
 static juce::File settingsFile(){auto d=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("MakeNoise");d.createDirectory();return d.getChildFile("settings.json");}
-static bool allSchema(juce::var v){ if(!v.isObject())return false;
+bool mnAllSchema(juce::var v){ if(!v.isObject())return false;
  for(auto k:{"engines","oct","backend","rate","buffer"}) if(!v.getProperty(k,juce::var()).isInt())return false;
  int e=(int)v.getProperty("engines",0); if(e<1||e>4)return false;
  for(int i=0;i<4;++i){ if(!v.getProperty("tfDelay"+juce::String(i),juce::var()).isDouble()&&!v.getProperty("tfDelay"+juce::String(i),juce::var()).isInt())return false;
@@ -322,7 +322,7 @@ void MainComponent::saveSettings(){ if(loadingSettings)return;
   obj->setProperty("captureCoh"+juce::String(i),co);}
  auto f=settingsFile(); auto tmp=f.getSiblingFile("settings.tmp.json"); auto bak=f.getSiblingFile("settings.bak.json");
  if(settingsCorrupt){if(f.existsAsFile())f.copyFileTo(f.getSiblingFile("settings.corrupt.json")); if(bak.existsAsFile())bak.copyFileTo(f.getSiblingFile("settings.bak.corrupt.json")); settingsCorrupt=false;}
- {auto cur=juce::JSON::parse(f.loadFileAsString()); if(f.existsAsFile()&&cur.isObject()&&allSchema(cur)) f.copyFileTo(bak);}
+ {auto cur=juce::JSON::parse(f.loadFileAsString()); if(f.existsAsFile()&&cur.isObject()&&mnAllSchema(cur)) f.copyFileTo(bak);}
  tmp.replaceWithText(juce::JSON::toString(juce::var(obj)));
  if(juce::JSON::parse(tmp.loadFileAsString()).isObject()) tmp.moveFileTo(f);
 }
@@ -331,9 +331,9 @@ void MainComponent::loadSettings(){ loadingSettings=true;
   for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
  auto f=settingsFile(); if(!f.existsAsFile()){loadingSettings=false;return;}
  auto v=juce::JSON::parse(f.loadFileAsString()); bool usedBak=false;
- if(!allSchema(v)){auto bak=f.getSiblingFile("settings.bak.json");
-  if(bak.existsAsFile()){v=juce::JSON::parse(bak.loadFileAsString()); usedBak=allSchema(v);}}
- if(!allSchema(v)){settingsCorrupt=true;loadingSettings=false;result.setText("Cai dat hong ca settings.json va settings.bak.json: dung mac dinh; lan luu sau se sao luu file hong thanh .corrupt.json truoc khi ghi.",juce::dontSendNotification);return;}
+ if(!mnAllSchema(v)){auto bak=f.getSiblingFile("settings.bak.json");
+  if(bak.existsAsFile()){v=juce::JSON::parse(bak.loadFileAsString()); usedBak=mnAllSchema(v);}}
+ if(!mnAllSchema(v)){settingsCorrupt=true;loadingSettings=false;result.setText("Cai dat hong ca settings.json va settings.bak.json: dung mac dinh; lan luu sau se sao luu file hong thanh .corrupt.json truoc khi ghi.",juce::dontSendNotification);return;}
  loadNotice=usedBak?"settings.json hong: da nap ban du phong settings.bak.json. ":"";
  result.setText(loadNotice+"Phien: "+juce::String((int)v.getProperty("sessionTraces",0))+" trace, luu "+v.getProperty("sessionSavedAt","").toString(),juce::dontSendNotification);
  for(int i=0;i<4;++i){engine.tfSettings[i].delayMs=(double)v.getProperty("tfDelay"+juce::String(i),0.0);

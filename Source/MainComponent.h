@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include "AudioEngine.h"
 #include <atomic>
+bool mnAllSchema(juce::var v);
 class MainComponent final:public juce::Component,private juce::Timer{
 public:
  MainComponent(); ~MainComponent() override;
