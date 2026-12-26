@@ -100,3 +100,10 @@ CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu
 - Workflow: chụp 6 ảnh screenshot-dpi{100,125,150}-{dark,light}.png + status từng ảnh (byte/màu mẫu/cảnh báo một màu); DPI mô phỏng global scale, không phải DPI Windows thật/per-monitor.
 - Báo cáo có bảng đối chiếu CI/commit/digest/selftest.log/ảnh trình Bé Yêu, điền sau CI không bịa số.
 - Nợ: IR suy từ TF chưa sweep/MLS/RT60/STI; SPL tương đối chưa calibrator Cal Offset 0; JUCE 8.0.12 tạm + JUCE_DISABLE_ASSERTIONS=1 + giấy phép chưa đóng; UI thread compute/paint; chưa Windows/UMC204HD/loa/máy yếu thật. Kiểm tra tĩnh ngoặc/YAML đạt; chưa CI.
+
+## Gộp sửa run105 — ảnh DPI dark ra skin sáng (2026-12-26)
+- Nguyên nhân: workflow DPI dark không truyền skin, exe nạp uiLightSkin sáng còn lại trong settings từ lần --lightskin trước; loadSettings nạp lại ghi đè arg; saveSettings ghi skin hiển thị nên arg có thể ghi đè sở thích.
+- Sửa: Main.cpp parse --darkskin/--lightskin (flag sau cùng thắng) truyền forcedSkinOverride vào MainComponent; uiLightSkin nạp vào persistedLightSkin, lightSkin hiển thị theo override, constructor applyForcedSkin() sau loadSettings, đường thoát sớm loadSettings (không file/cả hai hỏng) cũng áp override; saveSettings ghi skinToPersist() nên arg chụp ảnh không ghi đè settings; preset/menu skin/Ctrl+Shift+X tách sở thích khỏi skin ép.
+- Workflow: DPI dark `--darkskin --dpiNNN`, light `--lightskin --dpiNNN` (100/125/150).
+- Báo cáo có bảng đối chiếu CI/commit/digest/selftest.log/ảnh trình Bé Yêu, điền sau CI không bịa số.
+- Nợ: IR suy từ TF chưa sweep/MLS/RT60/STI; SPL tương đối chưa calibrator Cal Offset 0; JUCE 8.0.12 tạm + JUCE_DISABLE_ASSERTIONS=1 + giấy phép chưa đóng; DPI CI mô phỏng global scale, chưa DPI Windows thật/máy Nguyen/UMC204HD/loa thật. Kiểm tra tĩnh ngoặc/YAML đạt; chưa CI.

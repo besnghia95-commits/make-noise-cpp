@@ -121,3 +121,31 @@ Lõi đo/driver không đổi. Chưa CI bản gộp này, chưa ảnh thật DPI
 - Compute/paint còn trên UI thread; số hiệu năng selftest trên máy CI, chưa máy yếu/Windows/UMC204HD/loa thật của Nguyen; test máy thật dồn bản 100%.
 
 Lõi đo/driver không đổi. Chưa CI bản gộp này.
+
+## Gộp sửa sau Bé Yêu KHÔNG ĐẠT run105 — ảnh DPI dark ra skin sáng (2026-12-26)
+
+Nguyên nhân: workflow chụp DPI dark chỉ truyền `--dpiNNN`, không ép skin; exe nạp `uiLightSkin` còn lại trong settings từ lần chạy `--lightskin` trước nên ảnh "dark" thực tế là skin sáng. Ngoài ra `loadSettings()` nạp lại (menu File) ghi đè skin đang ép, và `saveSettings()` ghi skin đang hiển thị nên arg chụp ảnh có thể ghi đè sở thích skin trong settings.
+
+Đã sửa:
+1. **Exe nhận `--darkskin`/`--lightskin`** (`Source/Main.cpp`): parse flag, cả hai cùng có thì flag sau cùng thắng; truyền override vào `MainComponent(forcedSkinOverride)` (-1 không ép, 0 ép tối, 1 ép sáng).
+2. **Load settings không ghi đè arg** (`Source/MainComponent.h/.cpp`): `uiLightSkin` nạp vào `persistedLightSkin` (sở thích đã lưu), skin hiển thị `lightSkin` theo override nếu có; constructor gọi `applyForcedSkin()` sau `loadSettings()`; hai đường thoát sớm của `loadSettings()` (không có file / cả hai file hỏng) cũng áp override. Nạp lại từ menu vẫn giữ skin ép.
+3. **Arg không ghi đè settings**: `saveSettings()` ghi `uiLightSkin = skinToPersist()` (sở thích đã lưu khi đang ép), View Preset lưu/gọi và menu Skin Sáng/Tối + Ctrl+Shift+X cũng tách sở thích khỏi skin hiển thị bị ép.
+4. **Workflow DPI ép skin hai chiều**: dark chạy `--darkskin --dpiNNN`, light chạy `--lightskin --dpiNNN` cho cả 100/125/150.
+
+### Bảng đối chiếu trình Bé Yêu (điền sau CI, không bịa số)
+
+| Hạng mục | Bằng chứng phải trình | Trạng thái |
+|---|---|---|
+| CI run + commit | Link run, commit từng file | Chờ CI bản sửa run105 |
+| Artifact/digest | Tên artifact, dung lượng exe, sha256 digest nguyên văn trang run | Chờ CI |
+| selftest.log | Dòng PASS/FAIL + `PERF Paint offscreen`, `PERF CPU tai compute lap`, `PERF Display latency UOC LUONG`, dòng tổng `SELFTEST PASS .../paint-offscreen` | Chờ CI chạy exe --selftest |
+| Ảnh thật | screenshot-stage.png + screenshot-light.png + 6 ảnh DPI tối/sáng (dark phải tối thật) + status từng ảnh | Chờ CI chụp |
+| Mã nguồn | Main.cpp, MainComponent.h/.cpp, workflow | Đã sửa local, kiểm tra tĩnh đạt |
+
+### Nợ ghi rõ
+- IR suy từ TF hiện tại, chưa IR đo trực tiếp sweep/MLS/FFT dài/RT60/STI.
+- SPL A/C/Z tương đối dBFS, chưa calibrator, Cal Offset 0, chưa SPL tuyệt đối.
+- JUCE 8.0.12 tạm trái chốt JUCE mới nhất (9.0.4 từng jassert CI run3, nguyên nhân chưa rõ), `JUCE_DISABLE_ASSERTIONS=1` còn tồn, giấy phép JUCE chưa đóng.
+- DPI ảnh CI là mô phỏng global scale, không phải DPI Windows thật/per-monitor; chưa Windows/UMC204HD/loa thật của Nguyen, test máy thật dồn bản 100%.
+
+Lõi đo/driver không đổi. Chưa CI bản sửa này.
