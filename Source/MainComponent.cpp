@@ -302,6 +302,7 @@ void MainComponent::loadSettings(){
  if(!v.isObject()){auto bak=f.getSiblingFile("settings.bak.json");
   if(bak.existsAsFile()) v=juce::JSON::parse(bak.loadFileAsString());}
  if(!v.isObject())return;
+ resultLabel.setText("Phien: "+juce::String((int)v.getProperty("sessionTraces",0))+" trace, luu "+v.getProperty("sessionSavedAt","").toString(),juce::dontSendNotification);
  for(int i=0;i<4;++i){engine.tfSettings[i].delayMs=(double)v.getProperty("tfDelay"+juce::String(i),0.0);
   engine.tfSettings[i].avgDepth=juce::jlimit(1,64,(int)v.getProperty("tfAvg"+juce::String(i),16));
   engine.tfSettings[i].bandsPerOctave=(int)v.getProperty("tfOct"+juce::String(i),6);
