@@ -40,3 +40,6 @@ fftBox đồng bộ chọn engine; bỏ set tfDeviceBox theo thiết bị cũ; m
 
 ## Gộp sửa lần 10 theo run73
 Schema .bak đầy đủ engines/oct/backend/rate/buffer/tfDelay/tfName, test logic hỏng/thiếu trường PASS (mô phỏng schema, chưa test file thật trên Windows). Nhãn Hồng/Trắng/vàng có dấu. JUCE/DPI/hiệu năng/máy thật điều kiện.
+
+## Gộp sửa lần 11 theo run75
+loadSettings dùng allSchema cho settings/.bak, schema mở rộng Spectrum/Capture/session. Test hỏng thật trên Windows chưa có, ghi điều kiện. JUCE/DPI/hiệu năng/máy thật điều kiện.
