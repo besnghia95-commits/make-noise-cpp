@@ -60,6 +60,49 @@ jobs:
           if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "selftest timeout" }
           Get-Content artifact/selftest.log
           if ((Get-Content artifact/selftest.log -Raw) -notmatch 'PASS') { throw "selftest fail" }
+      - name: Screenshot giao diện thật (mỗi giai đoạn 1 ảnh)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force artifact | Out-Null
+          $status = "artifact/screenshot-status.txt"
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { "KHONG CHUP DUOC: khong tim thay .exe Release" | Out-File $status -Encoding utf8; Write-Warning "Khong co exe de chup anh"; exit 0 }
+          $proc = $null
+          try {
+            $proc = Start-Process $exe.FullName -WorkingDirectory artifact -PassThru
+            Start-Sleep -Seconds 8
+            if ($proc.HasExited) { throw "exe thoat truoc khi chup, ma thoat $($proc.ExitCode)" }
+            Add-Type -AssemblyName System.Drawing
+            Add-Type -AssemblyName System.Windows.Forms
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+            $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $gfx.Dispose()
+            # Kiem tra anh co noi dung that hay chi mot mau (runner khong co man hinh tuong tac)
+            $colors = @{}
+            for ($x = 0; $x -lt $bounds.Width; $x += 64) {
+              for ($yy = 0; $yy -lt $bounds.Height; $yy += 64) {
+                $colors[$bmp.GetPixel($x, $yy).ToArgb()] = $true
+              }
+            }
+            $bmp.Save((Join-Path (Get-Location) "artifact/screenshot-stage.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            $size = (Get-Item "artifact/screenshot-stage.png").Length
+            if ($colors.Count -le 2) {
+              "CANH BAO: anh chup that nhung gan nhu mot mau ($($colors.Count) mau mau, $size byte) - runner co the khong co man hinh tuong tac, chua xac nhan thay giao dien" | Out-File $status -Encoding utf8
+              Write-Warning "Anh chup gan nhu mot mau, xem screenshot-status.txt"
+            } else {
+              "OK: anh chup man hinh that tu exe dang chay, $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau mau" | Out-File $status -Encoding utf8
+            }
+            Get-Content $status
+          } catch {
+            "KHONG CHUP DUOC tren runner nay: $($_.Exception.Message). Khong dung anh minh hoa thay anh that." | Out-File $status -Encoding utf8
+            Write-Warning "Khong chup duoc anh giao dien: $($_.Exception.Message)"
+          } finally {
+            if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+          }
       - name: Collect .exe + logs
         if: always()
         shell: pwsh
