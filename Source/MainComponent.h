@@ -11,7 +11,7 @@ public:
  MainComponent(); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
- void showMenu(int);
+ void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
  void timerCallback() override; void saveSettings(); void loadSettings(); void refreshDevices(); void openSelected(); void updateButtons();

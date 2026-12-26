@@ -2,6 +2,7 @@
 #include "CaptureStore.h"
 #include "SpectrumEngine.h"
 #include "TFEngine.h"
+#include "GraphPaint.h"
 #include <chrono>
 #include <cmath>
 #include <initializer_list>
@@ -657,7 +658,7 @@ bool settingsSelfTest(juce::String& log) {
         double fpsEst = computeMs > 0 ? 1000.0 / computeMs : 0.0;
         log += "PERF FPS repaint uoc luong tu compute Spectrum+TF: " + juce::String(fpsEst, 1)
              + " fps (compute " + juce::String(computeMs, 2)
-             + " ms/khung; timer UI 20Hz nen thuc te <=20 fps, chua do repaint that)\n";
+             + " ms/khung; timer UI 20Hz nen thuc te <=20 fps; repaint paint that do rieng o duoi)\n";
         check(juce::String::fromUTF8("FPS repaint ước lượng hợp lệ"),
               std::isfinite(fpsEst) && fpsEst > 0.0);
         // CPU/RAM tien trinh tai thoi diem cuoi selftest.
@@ -671,8 +672,12 @@ bool settingsSelfTest(juce::String& log) {
               (cpuSec >= 0 && ramMb > 0) || (cpuSec < 0 && ramMb < 0));
     }
 
+    // Repaint paint that offscreen + tai CPU compute lap + latency uoc
+    // luong (GraphPaint, run102). Du lieu tong hop, ghi ro trong log.
+    allOk = ui::graphPaintPerfSelfTest(log) && allOk;
+
     dir.deleteRecursively();
-    log += allOk ? "SELFTEST PASS settings/capture/session/ui-preset-tab/migration/perf\n"
+    log += allOk ? "SELFTEST PASS settings/capture/session/ui-preset-tab/migration/perf/paint-offscreen\n"
                  : "SELFTEST FAIL settings\n";
     return allOk;
 }
