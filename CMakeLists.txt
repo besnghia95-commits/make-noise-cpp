@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(MakeNoiseStage1 VERSION 0.8.0 LANGUAGES C CXX)
+project(MakeNoiseStage1 VERSION 0.9.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(NOT WIN32)
@@ -14,10 +14,14 @@ include(FetchContent)
 # Assertions left at JUCE defaults (not disabled).
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.7 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
-juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 8" COMPANY_NAME "Make Noise")
+# Giai doan 9: ten san pham/version khop Main.cpp (Make Noise 0.9.0),
+# icon exe = logo V song bien da chot (Assets/MakeNoise-icon.png).
+juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise" COMPANY_NAME "Make Noise"
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/MakeNoise-icon.png"
+  ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Assets/MakeNoise-icon.png")
 juce_generate_juce_header(MakeNoiseStage1)
 target_sources(MakeNoiseStage1 PRIVATE
-  Source/Main.cpp Source/MainComponent.cpp Source/CommandBar.cpp Source/UiTheme.cpp Source/MenuBuilder.cpp Source/GraphPaint.cpp Source/Stage5.cpp Source/Stage6.cpp Source/Stage7.cpp Source/Stage8.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
+  Source/Main.cpp Source/MainComponent.cpp Source/CommandBar.cpp Source/UiTheme.cpp Source/MenuBuilder.cpp Source/GraphPaint.cpp Source/Stage5.cpp Source/Stage6.cpp Source/Stage7.cpp Source/Stage8.cpp Source/Stage9.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
   Source/WinMmBackend.cpp Source/WasapiBackend.cpp Source/AsioBackend.cpp
   Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp Source/TFEngine.cpp) # PinkNoise header-only
 # ASIO SDK (Steinberg, downloaded separately - not redistributed in this repo).
