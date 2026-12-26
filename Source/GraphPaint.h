@@ -60,11 +60,11 @@ struct GraphPaintState {
 // Phổ Vào/Oct va doc con tro khop pixel ve.
 inline juce::Rectangle<int> spectrumPlotArea(juce::Rectangle<int> frame) {
     if (frame.isEmpty()) return frame;
-    return frame.withTrimmedLeft(46).withTrimmedBottom(30).withTrimmedTop(2).withTrimmedRight(2);
+    return frame.withTrimmedLeft(54).withTrimmedBottom(34).withTrimmedTop(2).withTrimmedRight(2);
 }
 inline juce::Rectangle<int> spectroPlotArea(juce::Rectangle<int> frame) {
     if (frame.isEmpty()) return frame;
-    return frame.withTrimmedLeft(46).withTrimmedBottom(20).withTrimmedTop(2).withTrimmedRight(2);
+    return frame.withTrimmedLeft(54).withTrimmedBottom(34).withTrimmedTop(2).withTrimmedRight(2);
 }
 inline double spectrumHzToFrac(double hz, double fMin, double fMax) {
     return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / fMin) / std::log(fMax / fMin));
@@ -110,16 +110,16 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
     const int W = area.getWidth(), H = area.getHeight();
     L.compactW = W < 760; L.compactH = H < 560;
     L.commandTwoRows = L.compactW;
-    L.menu = area.removeFromTop(L.compactH ? 24 : 26);
-    L.tab = showTab ? area.removeFromTop(L.compactH ? 28 : 32)
+    L.menu = area.removeFromTop(L.compactH ? 20 : 22);
+    L.tab = showTab ? area.removeFromTop(L.compactH ? 24 : 26)
                     : juce::Rectangle<int>();
     L.command = showCommand
-        ? area.removeFromBottom(L.commandTwoRows ? 64 : 42)
+        ? area.removeFromBottom(L.commandTwoRows ? 64 : 36)
         : juce::Rectangle<int>();
     int dataW = !showData ? 0 : (L.compactW ? 128
-                                 : (W < 900 ? 132 : juce::jlimit(176, 248, W / 8)));
+                                 : (W < 900 ? 132 : juce::jlimit(160, 190, W / 10)));
     int ctrlW = !showCtrl ? 0 : (L.compactW ? 176
-                                 : (W < 900 ? 204 : juce::jlimit(216, 248, W / 8)));
+                                 : (W < 900 ? 196 : juce::jlimit(196, 214, W / 9)));
     // Do thi toi thieu 340px: thu Data truoc, roi Ctrl (noi dung cuon).
     while (showData && W - dataW - ctrlW < 340 && dataW > 72) dataW -= 8;
     while (showCtrl && W - dataW - ctrlW < 340 && ctrlW > 160) ctrlW -= 8;

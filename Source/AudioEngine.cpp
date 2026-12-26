@@ -56,7 +56,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  for(int i=0;i<frames;++i){
   peakL=juce::jmax(peakL,std::abs(inL[i])); peakR=juce::jmax(peakR,std::abs(inR[i]));
   sumL+=(double)inL[i]*inL[i]; sumR+=(double)inR[i]*inR[i];
-  float s=on?gen.next(config.sampleRate):0.0f; outL[i]=s; outR[i]=s; // identical L/R
+  float s=on?gen.next(config.sampleRate):0.0f; int om=genOutMask.load(); outL[i]=(om&1)?s:0.0f; outR[i]=(om&2)?s:0.0f;
   outPeakL=juce::jmax(outPeakL,std::abs(outL[i])); outPeakR=juce::jmax(outPeakR,std::abs(outR[i]));
  }
  meter.inPeakL=peakL; meter.inPeakR=peakR;

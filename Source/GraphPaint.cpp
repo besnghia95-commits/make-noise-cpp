@@ -46,8 +46,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setColour(axisTxt);
     int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-44),x-22);
     g.drawText(hzLabel(hz),lx,a.getBottom()+2,44,labelH-2,juce::Justification::centred);}
-   g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-   g.drawText("Hz",frame.getX()+2,a.getBottom()+2,40,labelH-2,juce::Justification::centredLeft);};
+   g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::plain));
+   g.drawText("Frequency (Hz)",a.getX(),a.getBottom()+17,a.getWidth(),15,juce::Justification::centred);};
   // --- RTA ---
   auto drawRta=[&](juce::Rectangle<int> rtaFrame){
    if(rtaFrame.isEmpty())return;
@@ -68,14 +68,15 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     int x=hzX(hz*std::sqrt(2.0),plot);
     if(hz*std::sqrt(2.0)>=s.fMin&&hz*std::sqrt(2.0)<=s.fMax){
      g.setColour(gridCol);g.drawVerticalLine(x,plot.getY(),plot.getBottom());}}
-   drawHzAxis(rtaFrame,plot,30);
-   // Tieu de engine goc trai-tren trong khung ve.
-   int si=juce::jlimit(0,juce::jmax(0,s.engineCount-1),s.selectedEngine);
-   g.setColour(juce::Colours::orange);
-   g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
-   g.drawText("FFT"+juce::String(s.tfSettings[si].specFft),
-              plot.getX()+116,plot.getY()+4,
-              juce::jmax(0,plot.getWidth()-116-112),18,juce::Justification::centredLeft);
+   drawHzAxis(rtaFrame,plot,34);
+   {juce::Graphics::ScopedSaveState ss(g);
+    g.addTransform(juce::AffineTransform::rotation(-juce::MathConstants<float>::halfPi,
+      (float)rtaFrame.getX()+13.0f,(float)plot.getCentreY()));
+    g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::plain));
+    g.drawText("Level (dB)",rtaFrame.getX()-47,plot.getCentreY()-8,120,16,juce::Justification::centred);}
+   for(double tdb:{-30.0,-66.0}){int ty=dbToY(tdb,plot);juce::Path tri;
+    tri.addTriangle((float)plot.getX()-9,(float)ty-6,(float)plot.getX()-9,(float)ty+6,(float)plot.getX()-1,(float)ty);
+    g.setColour(juce::Colours::white);g.fillPath(tri);}
    // Cot RTA theo vi tri log that cua tam dai (khong chia deu chi so).
    bool anyColumn=false;
    if(s.lastFrame&&!s.lastFrame->bandDb.empty()){
@@ -103,17 +104,6 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
       if(s.peakHoldOn&&i<(int)fr.peakDb.size()&&fr.peakDb[i]>s.dbBottom+0.01){
        g.setColour(juce::Colours::yellow);
        g.fillRect(x,dbToY(fr.peakDb[i],plot),juce::jmax(1,subW-1),2);}}}}
-   // Trang thai trong: ghi ro giua khung, khong de den trong kho hieu.
-   if(!anyColumn){
-    g.setColour(juce::Colour(0xffffa300));
-    g.setFont(juce::FontOptions("Segoe UI",16.0f,juce::Font::bold));
-    juce::String hint=s.spectrumHint.isNotEmpty()?s.spectrumHint
-      :juce::String::fromUTF8("Chưa có tín hiệu RTA");
-    auto hb=plot.reduced(12,0).withTrimmedTop(38);hb=hb.withHeight(juce::jmin(44,hb.getHeight()));
-    g.setColour(juce::Colours::black.withAlpha(0.72f));g.fillRoundedRectangle(hb.toFloat(),6.0f);
-    g.setColour(juce::Colour(0xffffa300));
-    g.setFont(juce::FontOptions("Segoe UI",plot.getHeight()<120?13.5f:16.0f,juce::Font::bold));
-    g.drawText(hint,hb.reduced(8,2),juce::Justification::centred,true);}
    g.setColour(juce::Colours::white);g.drawRect(plot,2);
   };
   // --- Spectrograph ---
@@ -128,12 +118,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setColour(axisTxt);
     g.drawText(juce::String((int)db),spectroFrame.getX()+4,y-8,38,16,
                juce::Justification::centredRight);}
-   drawHzAxis(spectroFrame,splot,20);
-   g.setColour(juce::Colours::orange);
-   g.setFont(juce::FontOptions("Segoe UI",13.5f,juce::Font::bold));
-   g.drawText("",splot.getX()+116,splot.getY()+3,
-              juce::jmax(0,splot.getWidth()-146),16,
-              juce::Justification::centredLeft);
+   drawHzAxis(spectroFrame,splot,34);
    bool anyRow=false;
    if(s.spectroHistory&&!s.spectroHistory->empty()){
     int rows=(int)s.spectroHistory->size();
@@ -155,22 +140,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
                                         (float)(0.15+0.85*f),1.0f));
       g.fillRect(x0,juce::jmax(splot.getY(),y),juce::jmax(1,x1-x0),
                  juce::jmax(1,(int)rh+1));}}}
-   if(!anyRow){
-    // run140: hint nam phai dropdown loai khung (x+116) va duoi hang
-    // dropdown neu khung du cao; nen den mo, xuong dong, khong bi che.
-    auto hb=splot.withTrimmedLeft(juce::jmin(116,juce::jmax(0,splot.getWidth()-140)))
-                 .reduced(6,0);
-    hb=hb.withTrimmedTop(splot.getHeight()>=64?36:4);
-    hb=hb.withHeight(juce::jmin(40,hb.getHeight()));
-    if(hb.getWidth()>60&&hb.getHeight()>=16){
-     g.setColour(juce::Colours::black.withAlpha(0.72f));
-     g.fillRoundedRectangle(hb.toFloat(),6.0f);
-     g.setColour(juce::Colour(0xffffa300));
-     g.setFont(juce::FontOptions("Segoe UI",13.5f,juce::Font::bold));
-     g.drawText(s.engineRunning
-       ?juce::String::fromUTF8("Đang chờ tín hiệu trên mức sàn")
-       :juce::String::fromUTF8("Chưa chạy đo"),
-       hb.reduced(6,2),juce::Justification::centred,true);}}
+   (void)anyRow;
    g.setColour(juce::Colours::white);g.drawRect(splot,1);
   };
   for(int i=0;i<2;++i)
@@ -622,14 +592,14 @@ bool graphPaintPerfSelfTest(juce::String& log) {
     {
         auto plot = spectrumPlotArea(s.rtaArea);
         auto splot = spectroPlotArea(s.spectroArea);
-        bool layoutOk = plot.getX() - s.rtaArea.getX() == 46
-            && s.rtaArea.getBottom() - plot.getBottom() == 30
-            && s.spectroArea.getBottom() - splot.getBottom() == 20
+        bool layoutOk = plot.getX() - s.rtaArea.getX() == 54
+            && s.rtaArea.getBottom() - plot.getBottom() == 34
+            && s.spectroArea.getBottom() - splot.getBottom() == 34
             && std::abs(spectrumFracToHz(spectrumHzToFrac(1000, 20, 20000), 20, 20000) - 1000) < 1.0
             && spectrumHzToFrac(20, 20, 20000) == 0.0
             && spectrumHzToFrac(20000, 20, 20000) == 1.0;
         log += juce::String(layoutOk ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("Spectrum View layout trục 46/30/20 + log Hz") + "\n";
+             + juce::String::fromUTF8("Spectrum Suite 2026-12-27: RTA 1 khung lon, truc Level(dB)/Frequency(Hz) 54/34, tam giac trai, khong hint/FFT trong khung") + "\n";
         if (!layoutOk) return false;
         // Ve trang thai chua mo thiet bi + crosshair + skin sang: anh
         // phai co chu hint/cot/truc, khong den trong mot mau.
@@ -661,7 +631,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         { juce::Graphics g(img2); paintGraphs(g, st); }
         bool emptyOk = distinct2 > 6;
         log += juce::String(emptyOk ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("Spectrum View chưa mở thiết bị có hint + crosshair, Sáng/Tối") + "\n";
+             + juce::String::fromUTF8("Spectrum chua mo thiet bi: khung den tron nhu Suite + crosshair khi re, Sang/Toi") + "\n";
         if (!emptyOk) return false;
     }
     {
@@ -757,6 +727,24 @@ bool graphPaintPerfSelfTest(juce::String& log) {
              + juce::String::fromUTF8("layout DPI100/125/150 kẹp WorkingArea trừ taskbar, TF 3 khung không tràn") + "\n";
         if (!dpiOk) return false;
     }
+    {auto L=computeMainLayout({0,0,1920,1040},true,true,true,true);
+     bool suiteOk=L.menu.getHeight()==22&&L.tab.getHeight()==26
+       &&L.data.getWidth()>=160&&L.data.getWidth()<=190
+       &&L.ctrl.getWidth()>=196&&L.ctrl.getWidth()<=214
+       &&L.command.getHeight()==36&&L.centre.getWidth()>1400;
+     log+=juce::String(suiteOk?"PASS ":"FAIL ")
+       +juce::String::fromUTF8("Spectrum Suite menu/tab/Data/Ctrl/Command gon, do thi chiem phan lon man hinh")+"\n";
+     if(!suiteOk)return false;}
+    {SpectrumEngine se;se.prepare(48000);
+     std::vector<float> tone(48000);
+     for(int i=0;i<48000;++i)tone[(size_t)i]=0.1f*(float)std::sin(2.0*juce::MathConstants<double>::pi*1000.0*i/48000.0);
+     se.push(tone.data(),48000);
+     auto fr48=se.compute(48,8192);
+     bool octOk=fr48.centerHz.size()>300&&fr48.bandDb.size()==fr48.centerHz.size();
+     log+=juce::String(octOk?"PASS ":"FAIL ")
+       +juce::String::fromUTF8("RTA 1/48 Oct mac dinh tinh that ")+juce::String((int)fr48.centerHz.size())
+       +juce::String::fromUTF8(" dai")+"\n";
+     if(!octOk)return false;}
     paintOnce(0, false); // lam nong font/cache
     auto t0 = Clock::now();
     for (int i = 0; i < 20; ++i) paintOnce(0, false);

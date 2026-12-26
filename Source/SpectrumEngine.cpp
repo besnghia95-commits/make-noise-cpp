@@ -31,7 +31,7 @@ static void fft(std::vector<std::complex<double>>& a){
 }
 SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSize=(fftReq==16384?16384:8192);
  SpectrumFrame fr;
- if(bandsPerOctave!=3&&bandsPerOctave!=6&&bandsPerOctave!=12) bandsPerOctave=6;
+ if(bandsPerOctave!=3&&bandsPerOctave!=6&&bandsPerOctave!=12&&bandsPerOctave!=24&&bandsPerOctave!=48) bandsPerOctave=48;
  // Lay fftSize mau moi nhat
  std::vector<std::complex<double>> buf(fftSize);
  uint64_t w=writePos.load(std::memory_order_acquire);

@@ -25,11 +25,13 @@ public:
  double polarityCorrelation() const {return polCorr.load();}
  std::pair<std::vector<float>,std::vector<float>> scopePair() const {return ring.window(1024,0.0,true);}
  bool pinkEnabled() const {return pinkOn.load();}
+ void setGeneratorOutputMask(int m){genOutMask=m&3;}
+ int generatorOutputMask() const {return genOutMask.load();}
  double pinkLevelDbfs() const {return pinkDb.load();}
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
- struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=6; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4,specFft=8192;};
+ struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=48; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4,specFft=8192;};
  TFSettings tfSettings[4];
  TFFrame tf(int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
@@ -42,7 +44,7 @@ private:
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  Generator gen; ScopeRing ring;
  std::atomic<bool> pinkOn{false}; std::atomic<double> polCorr{0};
- std::atomic<double> pinkDb{-48.0};
+ std::atomic<double> pinkDb{-48.0}; std::atomic<int> genOutMask{3};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
 };
 }

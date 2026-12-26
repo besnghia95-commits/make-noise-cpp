@@ -70,7 +70,7 @@ private:
  int spectrumFrameType[2]{0,1},tfFrameType[3]{0,1,2};
  juce::Label ctrlReadout,sessionLabel,traceTreeLabel;
  juce::TextButton closeSpecButton{"X"};
- bool showSpectroFrame=true,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
+ bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
  juce::TextButton gdButton,unwrapButton,trackButton,mtwButton;
  juce::ComboBox cohBlankBox;
  juce::TextEditor mtwStartEditor,mtwLenEditor;
@@ -78,6 +78,10 @@ private:
  mn::MtwResult mtw;
  mn::DelayTracker delayTracker; bool delayTracking=false; int trackTick=0;
  std::unique_ptr<juce::FileChooser> micChooser,importChooser;
+ juce::TextButton pauseButton,timerButton,ctrlGearButton,addEngineButton,viewButton,timerViewButton,genMinusButton,genPlusButton,dataInfoButton;
+ juce::ComboBox genOutputBox; juce::Label readoutUnit,readoutMax,avgLabel,genTitle,timerLabel,searchIcon;
+ bool displayPaused=false,showTimer=false; double timerStartSec=0,timerElapsedSec=0,readoutPeakMax=0;
+ void showIoConfig(); void styleGraphCombos();
  juce::String tfCursorText(double hz);
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

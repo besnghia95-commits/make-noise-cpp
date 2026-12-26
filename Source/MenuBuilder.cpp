@@ -12,19 +12,19 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   m.addItem(22,U("Thoát\tAlt+F4"));}
  else if(which==1){ // Config
   juce::PopupMenu io,meas,gen;
-  io.addItem(3,U("Làm mới thiết bị"));io.addItem(4,U("Mở thiết bị"));io.addSeparator();
+  io.addItem(17,U("I/O Config: thiết bị vào/ra, tốc độ, bộ đệm"));io.addSeparator();io.addItem(3,U("Làm mới thiết bị"));io.addItem(4,U("Mở thiết bị"));io.addSeparator();
   for(int i=0;i<4;++i)io.addItem(100+i,item(st.backendItems,i),true,st.backendId==i+1);
   m.addSubMenu(U("I/O Config\tAlt+A"),io);
   for(int i=1;i<=4;++i)meas.addItem(110+i,juce::String(i)+" engine",true,st.engineCount==i);
   meas.addSeparator();meas.addItem(115,U("TF bật/tắt"),true,st.tfEnabled);
   meas.addItem(116,U("Thêm engine\tCtrl+S / Ctrl+T"));
   m.addSubMenu(U("Measurement Config\tAlt+G"),meas);
-  for(int i=0;i<4;++i)gen.addItem(120+i,item(st.genItems,i),true,st.genId==i+1);
+  for(int i=0;i<(int)st.genItems.size();++i)gen.addItem(120+i,item(st.genItems,i),true,st.genId==i+1);
   gen.addSeparator();gen.addItem(125,U("Bật/tắt Pink -48 dBFS\tG"),true,st.pinkOn);
   m.addSubMenu(U("Signal Generator\tAlt+N"),gen);}
  else if(which==2){ // Options
   juce::PopupMenu oct,w,fft;
-  for(int i=0;i<3;++i)oct.addItem(130+i,item(st.octItems,i),true,st.octId==i+1);
+  for(int i=0;i<(int)st.octItems.size();++i)oct.addItem(130+i,item(st.octItems,i),true,st.octId==i+1);
   m.addSubMenu(U("Spectrum Oct"),oct);
   for(int i=0;i<3;++i)w.addItem(140+i,item(st.weightItems,i),true,st.weightId==i+1);
   m.addSubMenu(U("Weighting phổ"),w);

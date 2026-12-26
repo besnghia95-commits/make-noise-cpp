@@ -20,11 +20,13 @@ SuiteLookAndFeel::SuiteLookAndFeel() {
     setColour(juce::ToggleButton::tickColourId, juce::Colours::white);
 }
 
-juce::Font SuiteLookAndFeel::getTextButtonFont(juce::TextButton&, int) {
-    return juce::FontOptions("Segoe UI", 15.0f, juce::Font::plain);
+juce::Font SuiteLookAndFeel::getTextButtonFont(juce::TextButton& b, int) {
+    return juce::FontOptions("Segoe UI", b.getWidth() < 76 ? 12.5f : 15.0f,
+                             juce::Font::plain);
 }
-juce::Font SuiteLookAndFeel::getComboBoxFont(juce::ComboBox&) {
-    return juce::FontOptions("Segoe UI", 15.0f, juce::Font::plain);
+juce::Font SuiteLookAndFeel::getComboBoxFont(juce::ComboBox& b) {
+    return juce::FontOptions("Segoe UI", b.getWidth() < 92 ? 13.0f : 15.0f,
+                             juce::Font::plain);
 }
 juce::Font SuiteLookAndFeel::getLabelFont(juce::Label&) {
     return juce::FontOptions("Segoe UI", 14.0f, juce::Font::bold);

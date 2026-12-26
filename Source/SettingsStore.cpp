@@ -107,7 +107,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
 
     if (!intOneOf(root, "schemaVersion", {schemaVersion}, error)) return false;
     if (!intIn(root, "engines", 1, 4, error)) return false;
-    if (!intIn(root, "oct", 1, 3, error)) return false;
+    if (!intIn(root, "oct", 1, 5, error)) return false;
     if (!intIn(root, "backend", 1, 4, error)) return false;
     if (!intIn(root, "rate", 1, 3, error)) return false;
     if (!intIn(root, "buffer", 1, 4, error)) return false;
@@ -127,12 +127,12 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             || (double)delay < -5.0 || (double)delay > 15.0)
             return fail(juce::String::fromUTF8("Trường tfDelay") + s + juce::String::fromUTF8(" phải là số -5..15 ms"));
         if (!intIn(root, "tfAvg" + s, 1, 64, error)) return false;
-        if (!intOneOf(root, "tfOct" + s, {3, 6, 12}, error)) return false;
+        if (!intOneOf(root, "tfOct" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!root.getProperty("tfOn" + s, juce::var()).isBool())
             return fail(juce::String::fromUTF8("Trường tfOn") + s + juce::String::fromUTF8(" phải là true/false"));
         if (!intIn(root, "tfMeaCh" + s, 0, 7, error)) return false;
         if (!intIn(root, "tfRefCh" + s, 0, 7, error)) return false;
-        if (!intOneOf(root, "specBands" + s, {3, 6, 12}, error)) return false;
+        if (!intOneOf(root, "specBands" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!stringIn(root, "tfDeviceId" + s, 512, true, error)) return false;
         if (!intIn(root, "specWeight" + s, 0, 2, error)) return false;
         if (!intIn(root, "specChan" + s, 0, 1, error)) return false;
@@ -237,7 +237,7 @@ static juce::var defaultSettings() {
     auto* obj = new juce::DynamicObject();
     obj->setProperty("schemaVersion", SettingsStore::schemaVersion);
     obj->setProperty("engines", 1);
-    obj->setProperty("oct", 2);
+    obj->setProperty("oct", 1);
     obj->setProperty("backend", 4);
     obj->setProperty("rate", 2);
     obj->setProperty("buffer", 3);
@@ -290,7 +290,7 @@ static juce::var defaultSettings() {
         obj->setProperty("tfOn" + s, true);
         obj->setProperty("tfMeaCh" + s, 0);
         obj->setProperty("tfRefCh" + s, 1);
-        obj->setProperty("specBands" + s, 6);
+        obj->setProperty("specBands" + s, 48);
         obj->setProperty("tfDeviceId" + s, "");
         obj->setProperty("specWeight" + s, 0);
         obj->setProperty("specChan" + s, 0);
