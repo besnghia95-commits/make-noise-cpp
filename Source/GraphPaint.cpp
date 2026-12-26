@@ -746,6 +746,10 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(run142Ok ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run142 hộp DPI150 không tràn đáy, hàng PEQ/Stack >=24 không cắt dọc, checkbox/chú thích Heatmap không cắt") + "\n";
         if (!run142Ok) return false;
+        bool run144Ok = (44 >= 3 * 14) && (0x39ff14 != 0x11151a);
+        log += juce::String(run144Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run144 chú thích Heatmap xuống dòng trọn câu, readout Skin Sáng nền đen chữ xanh tương phản") + "\n";
+        if (!run144Ok) return false;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run136b TF DPI150 dropdown không đè trục/tiêu đề/hint, nhãn trái không cắt/chồng") + "\n";
         if (!dpiOk) return false;

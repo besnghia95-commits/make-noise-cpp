@@ -347,8 +347,8 @@ struct SubMapCanvas final:juce::Component{
   g.setColour(juce::Colours::black.withAlpha(0.78f));
   g.fillRect(getLocalBounds().removeFromBottom(44));
   g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-  g.drawText(juce::String::fromUTF8("Heatmap: -12 dB xanh .. +6 dB đỏ so trung vị. Kéo sub để xếp tự do."),
-   getLocalBounds().removeFromBottom(44).reduced(6,2),juce::Justification::centredLeft,false); // run142 khong ellipsis cat chu
+  g.drawFittedText(juce::String::fromUTF8("Heatmap: -12 dB xanh .. +6 dB đỏ so trung vị. Kéo sub để xếp tự do."),
+   getLocalBounds().removeFromBottom(44).reduced(6,2),juce::Justification::centredLeft,3,0.85f); // run144 xuong dong tron cau
  }
  void mouseDown(const juce::MouseEvent& e)override{
   dragIdx=-1;if(!cfg||mode!=0)return;
@@ -1443,6 +1443,10 @@ void MainComponent::applyForcedSkin(){
 void MainComponent::applySkin(){
  // Skin sang (run98): panel/tab/tieu de sang, chu toi; logic de quy o UiTheme.
  mn::ui::applySkinToTree(*this,lightSkin,&cursorLabel);
+ // run144: readout Ctrl luon nen den chu xanh, Skin Sang khong doi thanh chu toi
+ ctrlReadout.setColour(juce::Label::backgroundColourId,juce::Colours::black);
+ ctrlReadout.setColour(juce::Label::textColourId,juce::Colour(0xff39ff14));
+ ctrlReadout.setFont(juce::FontOptions("Segoe UI",20.0f,juce::Font::bold));
  const auto txt=lightSkin?juce::Colour(mn::ui::lightText):juce::Colours::white;
  for(auto&b:menuButtons){b.setColour(juce::TextButton::buttonColourId,juce::Colour(mn::ui::menuGrey));
   b.setColour(juce::TextButton::textColourOffId,juce::Colours::black);}
