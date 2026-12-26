@@ -43,9 +43,7 @@ MainComponent::MainComponent(){
  tfChanBox.addItemList({"Mea1/Ref2","Mea2/Ref1","Mea1/Ref1","Mea2/Ref2"},1); tfChanBox.setSelectedId(1);
  tfChanBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; int c=tfChanBox.getSelectedId();
   engine.tfSettings[i].meaCh=(c==2||c==4)?1:0; engine.tfSettings[i].refCh=(c==1||c==4)?1:0; saveSettings();};
- tfDeviceBox.onChange=[this]{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1); int d=tfDeviceBox.getSelectedId()-1;
-  if(d>=0&&d<(int)devices.size()){engine.tfSettings[i].deviceId=devices[(size_t)d].id; saveSettings();
-   tfLabel.setText(tfNames[i]+" thiet bi: "+devices[(size_t)d].name,juce::dontSendNotification);}};
+ tfDeviceBox.setEnabled(false); tfDeviceBox.setTextWhenNothingSelected("Thiết bị chung");
  tfEnableButton.onClick=[this]{int i=tfSelBox.getSelectedId()-1; engine.tfSettings[i].enabled=!engine.tfSettings[i].enabled;
   tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?" bật":" tắt"),juce::dontSendNotification); saveSettings();};
  genBox.addItemList({"Pink","Sine 1kHz","Vuông 1kHz (cảnh báo)","Sweep 10s"},1); genBox.setSelectedId(1);
@@ -219,7 +217,7 @@ void MainComponent::resized(){
  result.setBounds(area.removeFromBottom(28));
 }
 void MainComponent::paint(juce::Graphics& g){
- g.fillAll(juce::Colour(0xff101820)); g.setColour(juce::Colours::white);
+ g.fillAll(juce::Colour(0xff101820)); {int si=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); g.setColour(juce::Colours::orange); g.drawText(engine.tfSettings[si].specName,rtaArea.getX()+6,rtaArea.getY()+2,300,18,juce::Justification::centredLeft);} g.setColour(juce::Colours::white);
  // RTA cot xanh + Peak vang, thang -12..-96 dBFS, truc log 20Hz-20kHz
  g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(rtaArea); g.fillRect(spectroArea);
  g.setColour(juce::Colours::grey); g.drawRect(rtaArea); g.drawRect(spectroArea);
