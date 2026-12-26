@@ -133,6 +133,40 @@ jobs:
           } finally {
             if ($proc -and -not $proc.HasExited) { $proc.Kill() }
           }
+      - name: Screenshot DPI mo phong 100/125/150 (exe --dpiNNN)
+        shell: pwsh
+        run: |
+          # DPI mo phong qua Desktop global scale trong exe, KHONG phai DPI
+          # Windows that/per-monitor; chi so sanh bo cuc/font o 3 muc phong.
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { Write-Warning "Khong co exe de chup DPI mo phong"; exit 0 }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          foreach ($dpi in 100,125,150) {
+            $proc = $null
+            try {
+              $proc = Start-Process $exe.FullName -ArgumentList "--lightskin --dpi$dpi" -WorkingDirectory artifact -PassThru
+              Start-Sleep -Seconds 8
+              if ($proc.HasExited) { throw "exe thoat truoc khi chup dpi$dpi" }
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+              $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+              $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $gfx.Dispose()
+              $bmp.Save((Join-Path (Get-Location) "artifact/screenshot-dpi$dpi.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+              $bmp.Dispose()
+              "OK: anh DPI mo phong $dpi% (global scale, khong phai DPI Windows that), $($bounds.Width)x$($bounds.Height)" |
+                Out-File "artifact/screenshot-dpi$dpi-status.txt" -Encoding utf8
+            } catch {
+              "KHONG CHUP DUOC DPI mo phong $dpi tren runner nay: $($_.Exception.Message)" |
+                Out-File "artifact/screenshot-dpi$dpi-status.txt" -Encoding utf8
+              Write-Warning "Khong chup duoc DPI mo phong ${dpi}: $($_.Exception.Message)"
+            } finally {
+              if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+              Start-Sleep -Seconds 2
+            }
+          }
       - name: Collect .exe + logs
         if: always()
         shell: pwsh
