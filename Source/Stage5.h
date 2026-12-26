@@ -17,10 +17,30 @@ struct Generator {
     std::atomic<bool> on{false}, sweepDone{false};
     double phase=0, sweepT=0, bpLow=0, bpBand=0;
     PinkNoise pink{42};
+    // AGC chuan hoa RMS Pink ve 1.0 truoc khi nhan muc RMS dBFS o UI.
+    // PinkNoise tho do duoc RMS ~0.19 (khong phai 0.33 nhu hang so cu,
+    // gay golden -24.87 thay vi -20 dBFS o CI run112). Khoi tao uoc
+    // luong/gain theo 0.19 de dung ngay tu mau dau, sau do do RMS truot
+    // (tau 250ms) va chinh gain mem (tau 100ms) theo mau that, kep gain
+    // 2..12 tranh vo khi khoi dong. Tau du dai de khong dieu bien bien do
+    // theo tung dao dong tan so thap cua pink.
+    double pinkMsEst=0.19*0.19, pinkAgcGain=1.0/0.19;
+    double normalizedPink(double sr){
+        double raw=pink.next();
+        double aMs=1.0-std::exp(-1.0/(sr*0.250));
+        pinkMsEst+=aMs*(raw*raw-pinkMsEst);
+        double target=juce::jlimit(2.0,12.0,
+            1.0/std::sqrt(juce::jmax(1e-12,pinkMsEst)));
+        double aGain=1.0-std::exp(-1.0/(sr*0.100));
+        pinkAgcGain+=aGain*(target-pinkAgcGain);
+        return raw*pinkAgcGain; // RMS ~1.0
+    }
     uint32_t rng=22222;
     std::vector<float> wav; std::atomic<size_t> wavPos{0};
     double wavRate=48000;
-    void reset(){phase=0;sweepT=0;bpLow=bpBand=0;pink.reset(42);rng=22222;wavPos=0;sweepDone=false;}
+    void reset(){phase=0;sweepT=0;bpLow=bpBand=0;pink.reset(42);
+        pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
+        rng=22222;wavPos=0;sweepDone=false;}
     static double crestDb(int t){ // peak-RMS
         switch(t){case 2:return 3.01;case 3:return 0.0;case 4:return 3.01;
                   case 7:return 4.0;default:return 12.0;} }
@@ -30,7 +50,7 @@ struct Generator {
         double f=juce::jlimit(10.0,20000.0,freq.load()); double s=0;
         const double twoPi=6.283185307179586;
         switch(t){
-        case 0: s=pink.next()/0.33; break;                 // pink RMS~0.33
+        case 0: s=normalizedPink(sr); break;               // AGC RMS=1
         case 1: rng=rng*1664525u+1013904223u;
                 s=((rng>>8)/16777216.0*2.0-1.0)*1.7320508; break; // white RMS=1
         case 2: s=std::sin(phase)*1.41421356; phase+=twoPi*f/sr; break;
@@ -49,7 +69,7 @@ struct Generator {
                   if(sweepT>=10.0){on=false;sweepDone=true;return 0.0f;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   double F=2.0*std::sin(3.141592653589793*ft/sr);
-                  double in=pink.next()/0.33;
+                  double in=normalizedPink(sr);
                   bpLow+=F*bpBand; double high=in-bpLow-0.7*bpBand;
                   bpBand+=F*high; s=bpBand*2.2; sweepT+=1.0/sr; break; }
         case 7: { double a=std::sin(phase), b=std::sin(phase*7000.0/60.0);
