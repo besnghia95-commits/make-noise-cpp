@@ -51,4 +51,21 @@ Font thật Suite chưa kiểm chứng trong hồ sơ: dùng Segoe UI Windows �
 | Help | Danh sách phím tắt, giới thiệu | F1 |
 | SPL | Hiện SPL tương đối trên readout/Ctrl | K / E |
 
-Phím không cướp khi đang gõ trong ô chữ; Space không cướp khi ô chọn đang focus. Chưa làm nên ẩn/không tạo nút giả: Impulse Mode (I), SPL Mode riêng (Alt+H), Peak Hold chốt (P), Locked Cursor/zoom (=/−, Ctrl+click), View Preset 1–9, Skin Manager, hộp thoại Graph Settings (⚙), Data Bar ☰/tìm kiếm, thêm tab (+), đóng khung TF (✕). Lõi đo không đổi. Kiểm tra tĩnh ngoặc đạt; chưa CI/ảnh thật bản này.
+Phím không cướp khi đang gõ trong ô chữ; Space không cướp khi ô chọn đang focus. Các chức năng này đã dựng thật ở mục bổ sung cuối báo cáo. Lõi đo không đổi. Kiểm tra tĩnh ngoặc đạt; chưa CI/ảnh thật bản này.
+
+## Chức năng bổ sung theo chốt "làm các chức năng chưa có luôn" (2026-12-26)
+
+| Chức năng | Cách dùng thật | Phím |
+|---|---|---|
+| Impulse Mode | Nút Impulse ở Ctrl Bar; IR suy từ Magnitude/Phase/Coherence TF hiện tại, trục ms, chưa có TF thì trống ghi rõ không bịa số | I |
+| SPL Mode riêng | Nút SPL; màn lớn A/C/Z + LAeq phiên + Peak A, tương đối chưa calibrator Cal Offset 0 | Alt+H |
+| Peak Hold | Nút chốt Peak Hold ở Ctrl Bar, bật lại xóa đỉnh cũ đo lại | P |
+| Locked Cursor/zoom | Ctrl+click đặt khóa Hz, Ctrl+P khóa đỉnh RTA, Ctrl+X xóa; =/− zoom dB, Ctrl+=/− zoom tần số, mũi tên cuộn trục | như cột trái |
+| View Preset 1–9 | Lưu/gọi bố cục thật: màn, mode, Data/Ctrl/Tab/Command/Meters, skin, thang dB/tần số; menu View hoặc phím | 1–9 gọi, Shift+1–9 lưu |
+| Skin Manager | View ▸ Skin Sáng/Tối đổi màu panel/nút/chữ thật | Ctrl+Shift+X xoay |
+| Graph Settings | Nút bánh răng góc phải dưới vùng giữa; hộp thoại chỉnh dB trên/dưới, tần số thấp/cao áp dụng ngay | Alt+S/T/I |
+| Data Bar ☰/tìm kiếm | ☰ sắp xếp A-Z/mới nhất, ẩn/hiện tất cả, sao chép ASCII, xóa trace; ô tìm lọc trace theo tên khi gõ, đếm n/tổng | — |
+| + thêm tab | Nút + cạnh ô tab tạo tab thật, mỗi tab nhớ màn/mode/Data/Ctrl riêng, chuyển qua lại bằng ô tab | — |
+| Đóng khung TF | Nút X góc trái trên khung TF ẩn khung (Oscilloscope full), nút +TF hiện lại | — |
+
+Giới hạn thật: IR là suy từ TF dải Oct hiện tại, chưa phải đo IR FFT dài/RT60/STI như Impulse Mode đầy đủ của Suite; SPL chưa calibrator nên chỉ tương đối; preset/tab lưu trong phiên, chưa ghi settings.json. Lõi đo không đổi. Kiểm tra tĩnh ngoặc đạt; chưa CI/ảnh thật bản này.
