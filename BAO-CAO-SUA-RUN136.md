@@ -22,3 +22,11 @@ Chưa CI. Chờ CI + ảnh từng màn DPI100/125/150 tối/sáng trình Bé Yê
 
 ## File tải GitHub
 `Source/GraphPaint.h`, `Source/GraphPaint.cpp`, `Source/MainComponent.cpp`, `BAO-CAO-SUA-RUN136.md`
+
+## Bổ sung run136b (TF DPI150 + hộp công cụ + nhãn ô số)
+- TF DPI150: dropdown tối đa 104px ở x+6, tiêu đề bắt đầu x+116 và chỉ vẽ khi khung đủ cao/rộng; hint chỉ vẽ ở khung cao ≥86px, dưới dropdown (top+38), không tràn đáy khung; nhãn trái kẹp trong dải 52px, tự thưa/font nhỏ khi khung thấp; nhãn Hz/ms kẹp trong khung, bỏ nhãn xen kẽ khi hẹp <360px.
+- Hộp AutoPEQ/GiaoThoa/SubMap: tính ngân sách chiều cao thật, hàng nút/điểm/sub tự thu, info tối thiểu ~34px, không tràn đáy ở hộp thấp DPI150.
+- SubMap: chú thích Heatmap dải nền đen dưới 36px xuống dòng; Polar/3D chú thích dải trên 32px xuống dòng; nhãn Khán giả kẹp trong canvas có nền mờ.
+- Ô số có nhãn tiếng Việt thường trực: AutoPEQ House tăng/dưới + hàng đầu Điểm/Tần số/Gain/Q; SubMap hàng đầu Ngang/Sâu/Cao/Delay/Gain/Đảo/Stack + Stack delay/gain; GiaoThoa Nhiệt độ/Delay Sub; Settings Mức/Tần số/Trung bình/Cal/Oct/Trọng số; placeholder/tooltip ô số chính tiếng Việt có đơn vị.
+- Selftest thêm dòng PASS run136b hình học dropdown/tiêu đề/hint. Kiểm tra tĩnh ngoặc cân bằng + mô phỏng ngân sách hộp DPI150. Chưa CI.
+- File tải thêm: `Source/GraphPaint.cpp`, `Source/MainComponent.cpp`, `BAO-CAO-SUA-RUN136.md`
