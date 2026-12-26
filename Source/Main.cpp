@@ -4,6 +4,7 @@
 #include "Stage5.h"
 #include "Stage6.h"
 #include "Stage7.h"
+#include "Stage8.h"
 // DPI mo phong (run98): --dpi100 / --dpi125 / --dpi150 (hoac --scale125...)
 // dat Desktop global scale de font/cua so phong nhu DPI Windows tuong ung.
 // Gioi han: khong phai DPI Windows that, khong kiem chung per-monitor/DPI 150%
@@ -29,7 +30,7 @@ public:
     const juce::String getApplicationVersion() override { return "0.1.0"; }
     void initialise(const juce::String& cmd) override {
         if (cmd.contains("selftest")) {
-            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); (void)ok; (void)ok5; (void)ok6; (void)ok7;
+            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8;
             juce::File::getCurrentWorkingDirectory().getChildFile("selftest.log").replaceWithText(log);
             quit(); return;
         }

@@ -5,6 +5,7 @@
 #include "SettingsStore.h"
 #include "UiTheme.h"
 #include "CommandBar.h"
+#include "Stage8.h"
 #include <atomic>
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
@@ -55,6 +56,7 @@ private:
  juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;
+ mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::unique_ptr<juce::FileChooser> wavChooser;
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};

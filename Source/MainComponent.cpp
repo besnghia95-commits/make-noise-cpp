@@ -3,6 +3,7 @@
 #include "MenuBuilder.h"
 #include "Stage6.h"
 #include "Stage7.h"
+#include "Stage8.h"
 #include <numeric>
 #include <cmath>
 #include <functional>
@@ -496,6 +497,257 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   info.setBounds(right);
  }
 };
+// --- Hop Giao Thoa Giai doan 8: luot do Full/Sub/Total, 4 vi tri mic,
+// Auto Phase uu tien delay nho, Auto X-over slope, preset/bao cao,
+// chong hu tu chay ngoai hop. Chi de xuat nhap tay DSP, khong tu
+// mute/ghi DSP/cat audio. ---
+struct AlignGraph final:juce::Component{
+ mn::AlignResult* r=nullptr;
+ void paint(juce::Graphics& g)override{
+  auto a=getLocalBounds().toFloat();g.fillAll(juce::Colours::black);
+  g.setColour(juce::Colours::white);g.drawRect(a,1.0f);
+  if(!r||!r->valid){g.drawText(juce::String::fromUTF8(
+    "Giữ lượt Full và Sub (tự tắt loa còn lại ở DSP) rồi bấm Phân tích Giao Thoa"),
+    getLocalBounds(),juce::Justification::centred);return;}
+  auto X=[&](double hz){return a.getX()+a.getWidth()*(float)
+    (std::log(hz/40.0)/std::log(250.0/40.0));};
+  auto Y=[&](double db){return a.getY()+a.getHeight()*(float)
+    ((12.0-juce::jlimit(-24.0,12.0,db))/36.0);};
+  g.setColour(juce::Colours::darkgrey);
+  g.drawHorizontalLine((int)Y(0),a.getX(),a.getRight());
+  auto line=[&](const std::vector<double>& v,juce::Colour c,float w){
+   juce::Path p;bool started=false;
+   for(size_t i=0;i<r->gridHz.size()&&i<v.size();++i){
+    auto pt=juce::Point<float>(X(r->gridHz[i]),Y(v[i]));
+    if(!started){p.startNewSubPath(pt);started=true;}else p.lineTo(pt);}
+   g.setColour(c);g.strokePath(p,juce::PathStrokeType(w));};
+  line(r->fullDb,juce::Colours::white,1.6f);
+  line(r->subDb,juce::Colours::orange,1.6f);
+  line(r->totalBeforeDb,juce::Colours::grey,1.2f);
+  line(r->totalAfterDb,juce::Colours::limegreen,2.0f);
+  g.setColour(juce::Colours::yellow);
+  g.drawVerticalLine((int)X(r->crossoverHz),a.getY(),a.getBottom());
+  g.setColour(juce::Colours::white);
+  g.drawText(juce::String::fromUTF8("Trắng Full | Cam Sub | Xám Tổng trước | Xanh Tổng dự đoán | Vạch vàng điểm giao ")
+    +juce::String(r->crossoverHz,0)+"Hz "+juce::String::fromUTF8("lệch pha ")
+    +juce::String(r->phaseDiffDeg,0)+juce::String::fromUTF8("°"),
+   getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+ }
+};
+struct GiaoThoaDialog final:juce::Component{
+ std::vector<mn::AlignTrace> traces;
+ std::function<mn::TFFrame()> liveTf;
+ std::function<std::vector<mn::FeedbackMark>()> marksFn;
+ mn::AlignPosition positions[4];
+ int curPos=0;
+ mn::AlignConfig cfg;
+ mn::AlignSessionResult session;
+ mn::AlignResult preview;
+ mn::XoverResult xover; bool hasXover=false;
+ juce::ComboBox posBox,fullBox,subBox,totalBox,slopeBox;
+ juce::TextButton holdFullBtn,holdSubBtn,holdTotalBtn,analyzeBtn,xoverBtn,
+   applyOptBtn,saveBtn,loadBtn,reportBtn,notchBtn,closeBtn;
+ juce::ToggleButton invertTgl;
+ juce::Slider delaySlider;
+ juce::TextEditor tempEd;
+ juce::Label info;
+ AlignGraph graph;
+ GiaoThoaDialog(std::vector<mn::AlignTrace> t,
+                std::function<mn::TFFrame()> live,
+                std::function<std::vector<mn::FeedbackMark>()> marks)
+   :traces(std::move(t)),liveTf(std::move(live)),marksFn(std::move(marks)){
+  auto U=[](const char*s){return juce::String::fromUTF8(s);};
+  for(int i=0;i<4;++i)positions[i].name=U("Vị trí ")+juce::String(i+1);
+  for(int i=0;i<4;++i)posBox.addItem(U("Vị trí mic ")+juce::String(i+1),i+1);
+  posBox.setSelectedId(1,juce::dontSendNotification);
+  auto fillBox=[&](juce::ComboBox& b,const char* label){
+   b.addItem(U(label),1);
+   for(size_t i=0;i<traces.size();++i)b.addItem(traces[i].name,(int)i+2);
+   b.setSelectedId(1,juce::dontSendNotification);};
+  fillBox(fullBox,"Full: chọn trace Capture");
+  fillBox(subBox,"Sub: chọn trace Capture");
+  fillBox(totalBox,"Tổng: chọn trace Capture (kiểm chứng)");
+  slopeBox.addItemList({"Slope 12 dB/oct","Slope 18 dB/oct","Slope 24 dB/oct",
+                        "Slope 36 dB/oct","Slope 48 dB/oct"},1);
+  slopeBox.setSelectedId(3,juce::dontSendNotification);
+  holdFullBtn.setButtonText(U("Đo/Giữ Full trực tiếp"));
+  holdSubBtn.setButtonText(U("Đo/Giữ Sub trực tiếp"));
+  holdTotalBtn.setButtonText(U("Đo/Giữ Tổng trực tiếp"));
+  analyzeBtn.setButtonText(U("Phân tích + Auto Phase"));
+  xoverBtn.setButtonText(U("Auto X-over"));
+  applyOptBtn.setButtonText(U("Áp delay tối ưu xem trước"));
+  saveBtn.setButtonText(U("Lưu preset"));
+  loadBtn.setButtonText(U("Nạp preset"));
+  reportBtn.setButtonText(U("Xuất báo cáo"));
+  notchBtn.setButtonText(U("Xuất notch chống hú"));
+  closeBtn.setButtonText(U("Đóng"));
+  invertTgl.setButtonText(U("Đảo cực Sub (xem trước)"));
+  delaySlider.setRange(-20.0,20.0,0.01);
+  delaySlider.setValue(0.0,juce::dontSendNotification);
+  delaySlider.setTextBoxStyle(juce::Slider::TextBoxRight,false,80,22);
+  tempEd.setText("25",juce::dontSendNotification);
+  tempEd.setTextToShowWhenEmpty(U("Nhiệt độ °C"),juce::Colours::grey);
+  for(auto*c:{(juce::Component*)&posBox,(juce::Component*)&fullBox,
+      (juce::Component*)&subBox,(juce::Component*)&totalBox,
+      (juce::Component*)&slopeBox,(juce::Component*)&holdFullBtn,
+      (juce::Component*)&holdSubBtn,(juce::Component*)&holdTotalBtn,
+      (juce::Component*)&analyzeBtn,(juce::Component*)&xoverBtn,
+      (juce::Component*)&applyOptBtn,(juce::Component*)&saveBtn,
+      (juce::Component*)&loadBtn,(juce::Component*)&reportBtn,
+      (juce::Component*)&notchBtn,(juce::Component*)&closeBtn,
+      (juce::Component*)&invertTgl,(juce::Component*)&delaySlider,
+      (juce::Component*)&tempEd,(juce::Component*)&info,
+      (juce::Component*)&graph})addAndMakeVisible(c);
+  info.setJustificationType(juce::Justification::topLeft);
+  info.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
+  posBox.onChange=[this]{applyBoxes();curPos=posBox.getSelectedId()-1;syncBoxes();};
+  auto hold=[this](int which){
+   auto fr=liveTf?liveTf():mn::TFFrame();
+   auto U=[](const char*s){return juce::String::fromUTF8(s);};
+   if(!fr.valid){info.setText(U("Chưa có TF trực tiếp hợp lệ: chạy engine, phát Pink, chờ Coherence ổn rồi Giữ."),
+     juce::dontSendNotification);return;}
+   auto& p=positions[curPos];
+   juce::String nm=(which==0?"Full":(which==1?"Sub":U("Tổng")))
+     +U(" trực tiếp vị trí ")+juce::String(curPos+1);
+   if(which==0){p.full={nm,fr};p.hasFull=true;fullBox.setSelectedId(1,juce::dontSendNotification);}
+   if(which==1){p.sub={nm,fr};p.hasSub=true;subBox.setSelectedId(1,juce::dontSendNotification);}
+   if(which==2){p.total={nm,fr};p.hasTotal=true;totalBox.setSelectedId(1,juce::dontSendNotification);}
+   info.setText(U("Đã giữ ")+nm+U(". Phần mềm không tự mute: tự tắt loa còn lại ở DSP khi đo từng loa."),
+     juce::dontSendNotification);};
+  holdFullBtn.onClick=[hold]{hold(0);};
+  holdSubBtn.onClick=[hold]{hold(1);};
+  holdTotalBtn.onClick=[hold]{hold(2);};
+  analyzeBtn.onClick=[this]{analyze();};
+  xoverBtn.onClick=[this]{runXover();};
+  applyOptBtn.onClick=[this]{
+   if(!session.valid)return;
+   delaySlider.setValue(session.consensus.addedDelaySubMs,juce::dontSendNotification);
+   invertTgl.setToggleState(session.consensus.invertSub,juce::dontSendNotification);
+   previewCurrent();};
+  delaySlider.onValueChange=[this]{previewCurrent();};
+  invertTgl.onClick=[this]{previewCurrent();};
+  saveBtn.onClick=[this]{
+   applyBoxes();readCfg();
+   std::vector<mn::AlignPosition> all(positions,positions+4);
+   auto f=juce::File::getCurrentWorkingDirectory().getChildFile("giaothoa-preset.txt");
+   f.replaceWithText(mn::alignSessionSerialize(all,cfg));
+   info.setText(juce::String::fromUTF8("Đã lưu preset ")+f.getFullPathName(),
+     juce::dontSendNotification);};
+  loadBtn.onClick=[this]{
+   auto f=juce::File::getCurrentWorkingDirectory().getChildFile("giaothoa-preset.txt");
+   std::vector<mn::AlignPosition> all;
+   if(!f.existsAsFile()||!mn::alignSessionParse(f.loadFileAsString(),all,cfg)){
+    info.setText(juce::String::fromUTF8("Không nạp được giaothoa-preset.txt cạnh exe"),
+      juce::dontSendNotification);return;}
+   for(int i=0;i<4;++i)positions[i]=i<(int)all.size()?all[(size_t)i]:mn::AlignPosition();
+   tempEd.setText(juce::String(cfg.tempC,1),juce::dontSendNotification);
+   syncBoxes();analyze();};
+  reportBtn.onClick=[this]{
+   analyze();
+   auto txt=mn::alignReport(session,cfg,hasXover?&xover:nullptr,
+                             marksFn?marksFn():std::vector<mn::FeedbackMark>());
+   juce::SystemClipboard::copyTextToClipboard(txt);
+   auto f=juce::File::getCurrentWorkingDirectory().getChildFile("giaothoa-bao-cao.txt");
+   f.replaceWithText(txt);
+   info.setText(juce::String::fromUTF8("Đã xuất ")+f.getFullPathName()
+     +juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP, đo lại Tổng sau nhập."),
+     juce::dontSendNotification);};
+  notchBtn.onClick=[this]{
+   auto marks=marksFn?marksFn():std::vector<mn::FeedbackMark>();
+   auto txt=mn::feedbackNotchCsv(marks);
+   juce::SystemClipboard::copyTextToClipboard(txt);
+   auto f=juce::File::getCurrentWorkingDirectory().getChildFile("chong-hu-notch.csv");
+   f.replaceWithText(txt);
+   info.setText(juce::String::fromUTF8("Chống hú tự chạy khi RTA nhảy, hiện ")
+     +juce::String((int)marks.size())
+     +juce::String::fromUTF8(" notch đề xuất. Đã xuất ")+f.getFullPathName()
+     +juce::String::fromUTF8(". Không tự cắt audio/ghi DSP."),
+     juce::dontSendNotification);};
+  closeBtn.onClick=[this]{
+   if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
+  info.setText(U("Lượt đo: tự tắt Sub ở DSP, Đo/Giữ Full; tự tắt Full, Đo/Giữ Sub; mở cả hai, Đo/Giữ Tổng kiểm chứng. "
+                 "Lặp tối đa 4 vị trí mic. Hoặc chọn trace Capture đã chụp. "
+                 "Chống hú tự chạy khi cột RTA nhảy, dấu Hz đỏ trên RTA/Spectrograph, không cần bật/tắt. "
+                 "Mọi đề xuất chỉ nhập tay DSP."),
+    juce::dontSendNotification);
+  setSize(980,700);
+ }
+ void readCfg(){
+  cfg.tempC=juce::jlimit(-10.0,50.0,tempEd.getText().getDoubleValue());
+  const int slopes[5]={12,18,24,36,48};
+  cfg.slopeDbOct=slopes[juce::jlimit(0,4,slopeBox.getSelectedId()-1)];}
+ void applyBoxes(){
+  auto& p=positions[curPos];
+  auto pick=[&](juce::ComboBox& b,mn::AlignTrace& t,bool& has){
+   int id=b.getSelectedId();
+   if(id>=2&&id-2<(int)traces.size()){t=traces[(size_t)(id-2)];has=true;}};
+  pick(fullBox,p.full,p.hasFull);
+  pick(subBox,p.sub,p.hasSub);
+  pick(totalBox,p.total,p.hasTotal);}
+ void syncBoxes(){
+  fullBox.setSelectedId(1,juce::dontSendNotification);
+  subBox.setSelectedId(1,juce::dontSendNotification);
+  totalBox.setSelectedId(1,juce::dontSendNotification);}
+ void analyze(){
+  applyBoxes();readCfg();
+  std::vector<mn::AlignPosition> all(positions,positions+4);
+  session=mn::analyzeAlignSession(all,cfg);
+  if(!session.valid){
+   info.setText(session.error+juce::String::fromUTF8(
+     ". Giữ Full/Sub trực tiếp hoặc chọn trace Capture cho ít nhất 1 vị trí."),
+     juce::dontSendNotification);
+   graph.r=nullptr;graph.repaint();return;}
+  delaySlider.setValue(session.consensus.addedDelaySubMs,juce::dontSendNotification);
+  invertTgl.setToggleState(session.consensus.invertSub,juce::dontSendNotification);
+  previewCurrent();
+  auto marks=marksFn?marksFn():std::vector<mn::FeedbackMark>();
+  info.setText(mn::alignReport(session,cfg,hasXover?&xover:nullptr,marks),
+    juce::dontSendNotification);}
+ void previewCurrent(){
+  if(!session.valid)return;
+  applyBoxes();readCfg();
+  preview=mn::analyzeAlignment(positions[curPos],cfg,delaySlider.getValue(),
+                                invertTgl.getToggleState(),true);
+  graph.r=preview.valid?&preview:nullptr;
+  graph.repaint();}
+ void runXover(){
+  applyBoxes();readCfg();
+  xover=mn::autoCrossover(positions[curPos],cfg);
+  hasXover=xover.valid;
+  if(!xover.valid){info.setText(xover.error,juce::dontSendNotification);return;}
+  const int slopes[5]={12,18,24,36,48};
+  for(int i=0;i<5;++i)if(slopes[i]==xover.slopeDbOct)
+   slopeBox.setSelectedId(i+1,juce::dontSendNotification);
+  cfg.slopeDbOct=xover.slopeDbOct;
+  analyze();}
+ void resized()override{
+  auto a=getLocalBounds().reduced(8);
+  auto row=a.removeFromTop(34);
+  posBox.setBounds(row.removeFromLeft(150).reduced(2));
+  tempEd.setBounds(row.removeFromLeft(110).reduced(2));
+  slopeBox.setBounds(row.removeFromLeft(170).reduced(2));
+  analyzeBtn.setBounds(row.removeFromLeft(190).reduced(2));
+  xoverBtn.setBounds(row.removeFromLeft(130).reduced(2));
+  closeBtn.setBounds(row.reduced(2));
+  auto row2=a.removeFromTop(34);
+  fullBox.setBounds(row2.removeFromLeft(230).reduced(2));
+  subBox.setBounds(row2.removeFromLeft(230).reduced(2));
+  totalBox.setBounds(row2.removeFromLeft(250).reduced(2));
+  holdFullBtn.setBounds(row2.reduced(2));
+  auto row3=a.removeFromTop(34);
+  holdSubBtn.setBounds(row3.removeFromLeft(230).reduced(2));
+  holdTotalBtn.setBounds(row3.removeFromLeft(230).reduced(2));
+  applyOptBtn.setBounds(row3.removeFromLeft(210).reduced(2));
+  invertTgl.setBounds(row3.reduced(2));
+  auto row4=a.removeFromTop(34);
+  saveBtn.setBounds(row4.removeFromLeft(130).reduced(2));
+  loadBtn.setBounds(row4.removeFromLeft(130).reduced(2));
+  reportBtn.setBounds(row4.removeFromLeft(150).reduced(2));
+  notchBtn.setBounds(row4.removeFromLeft(190).reduced(2));
+  delaySlider.setBounds(row4.reduced(2));
+  graph.setBounds(a.removeFromTop(250));
+  info.setBounds(a);}
+};
 } // namespace
 
 MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
@@ -631,15 +883,21 @@ MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
   if(scopeFrozen)frozenScope=engine.scopeRing().window(2048,scopeTrigEditor.getText().getDoubleValue(),true);};
  genLabel.setText(juce::String::fromUTF8("Bộ phát RMS -48 dBFS, không tự phát"),juce::dontSendNotification);
  giaoThoaButton.onClick=[this]{
-  juce::String txt;
-  if(lastTF.valid){double bestHz=0,bestDb=1e9;
-   for(size_t i=0;i<lastTF.centerHz.size();++i)if(lastTF.centerHz[i]>=60&&lastTF.centerHz[i]<=160&&lastTF.coherence[i]>=0.5&&lastTF.magDb[i]<bestDb){bestDb=lastTF.magDb[i];bestHz=lastTF.centerHz[i];}
-   txt+=juce::String::fromUTF8("Giao Thoa: lõm nhất 60-160Hz tại ")+juce::String(bestHz,0)+"Hz "+juce::String(bestDb,1)+juce::String::fromUTF8("dB, gợi ý quét delay sub quanh điểm này. ");}
-  else txt+=juce::String::fromUTF8("Giao Thoa: chưa có TF. ");
-  auto sp=engine.spectrum(6);
-  if(sp.valid){size_t bi=0;for(size_t i=1;i<sp.bandDb.size();++i)if(sp.bandDb[i]>sp.bandDb[bi])bi=i;
-   txt+=juce::String::fromUTF8("Chống hú: đỉnh RTA ")+juce::String(sp.centerHz[bi],0)+"Hz "+juce::String(sp.bandDb[bi],1)+juce::String::fromUTF8("dBFS, notch đề xuất Q8 -6dB (chỉ cảnh báo, nhập tay).");}
-  result.setText(txt,juce::dontSendNotification); juce::SystemClipboard::copyTextToClipboard(txt);};
+  std::vector<mn::AlignTrace> traces;
+  for(size_t i=0;i<capture.history.size();++i){
+   juce::String name=i<capture.histMeta.size()&&capture.histMeta[i].isNotEmpty()
+    ?capture.histMeta[i]:juce::String::fromUTF8("Trace ")+juce::String((int)i+1);
+   traces.push_back({name,capture.history[i]});}
+  juce::DialogWindow::LaunchOptions opts;
+  opts.content.setOwned(new GiaoThoaDialog(std::move(traces),
+   [this]{return lastTF;},
+   [this]{return feedbackDetector.marks();}));
+  opts.dialogTitle=juce::String::fromUTF8("Giao Thoa Sub–Full / Auto Phase / Auto X-over / Chống hú — chỉ nhập tay DSP");
+  opts.dialogBackgroundColour=juce::Colour(0xff202326);
+  opts.escapeKeyTriggersCloseButton=true;
+  opts.useNativeTitleBar=true;
+  opts.resizable=true;
+  opts.launchAsync();};
  for(int n=2;n<=8;++n)subBox.addItem(juce::String(n)+" sub",n); subBox.setSelectedId(4);
  subMapButton.setButtonText(juce::String::fromUTF8("SubMap 2D/3D"));
  subMapButton.onClick=[this]{
@@ -1024,6 +1282,18 @@ void MainComponent::timerCallback(){updateButtons();
  lastTF=lastTFs[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)];
  if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
   if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
+ // Chong hu tu chay khi RTA nhay (v0629): khong can bat/tat/mo hop,
+ // chi danh dau Hz + notch de xuat, khong tu cat audio/ghi DSP.
+ if(engine.meters().running.load()&&lastFrame.valid)feedbackDetector.update(lastFrame,0.05);
+ else feedbackDetector.tick(0.05);
+ if(feedbackDetector.marks().size()!=lastFeedbackCount){
+  lastFeedbackCount=feedbackDetector.marks().size();
+  if(lastFeedbackCount>0){auto& mk=feedbackDetector.marks().back();
+   result.setText(juce::String::fromUTF8("Chống hú: đỉnh hẹp ")
+    +juce::String(mk.hz,0)+juce::String::fromUTF8(" Hz, notch đề xuất ")
+    +juce::String(mk.notchGainDb,1)+" dB Q "+juce::String(mk.notchQ,0)
+    +juce::String::fromUTF8(" (nhập tay DSP, không tự cắt)"),
+    juce::dontSendNotification);}}
  if(lastFrame.valid)splMeter.update(lastFrame.bandDb,lastFrame.centerHz,0.05,
    [this](double f){return splMeter.weight==1?mn::SpectrumEngine::aWeightDb(f)
      :(splMeter.weight==2?mn::SpectrumEngine::cWeightDb(f):0.0);});
@@ -1106,6 +1376,7 @@ void MainComponent::paint(juce::Graphics& g){
  s.inRmsR=m.inRmsR.load(); s.inPeakR=m.inPeakR.load();
  s.outPeakL=m.outPeakL.load(); s.outPeakR=m.outPeakR.load();
  s.frames=m.frames.load(); s.xruns=m.xruns.load();
+ s.feedbackMarks=&feedbackDetector.marks();
  s.splSummary=splMeter.summary(); s.pinkOn=engine.pinkEnabled(); s.pinkDb=engine.pinkLevelDbfs();
  mn::ui::paintGraphs(g,s);
 }

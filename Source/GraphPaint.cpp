@@ -45,6 +45,43 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setColour(juce::Colour::fromHSV((float)(0.66-0.66*f),0.9f,(float)(0.15+0.85*f),1.0f));
     g.fillRect(s.spectroArea.getX()+(int)(i*bw),y,juce::jmax(1,(int)bw),juce::jmax(1,(int)rh+1));}}
  }
+ // Dau chong hu tu dong (v0626-v0629): cot do dung muc that + nhan Hz
+ // tren RTA, vach do tren Spectrograph, duong vang dut hom notch DU DOAN
+ // (chua ap DSP, khong tu cat audio).
+ if(s.feedbackMarks&&!s.feedbackMarks->empty()){
+  for(auto& mk:*s.feedbackMarks){
+   double f=std::log(mk.hz/20.0)/std::log(1000.0);
+   if(f<0||f>1)continue;
+   float alpha=(float)juce::jlimit(0.25,1.0,1.0-mk.sinceSeenSec/6.0);
+   if(!s.rtaArea.isEmpty()){
+    int x=s.rtaArea.getX()+(int)(f*s.rtaArea.getWidth());
+    int top=dbToY(mk.levelDb,s.rtaArea);
+    g.setColour(juce::Colours::red.withAlpha(alpha));
+    g.fillRect(x-3,top,7,s.rtaArea.getBottom()-top);
+    g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
+    g.drawText(juce::String(mk.hz,0)+"Hz",x-26,juce::jmax(s.rtaArea.getY()+2,top-16),
+               52,14,juce::Justification::centred);
+    // Hom notch du doan: Hz/sqrt2 -> Hz (gain) -> Hz*sqrt2, vang dut.
+    juce::Path dip;
+    auto dipPt=[&](double hz,double db){
+     double ff=std::log(hz/20.0)/std::log(1000.0);
+     return juce::Point<float>(s.rtaArea.getX()+(float)(ff*s.rtaArea.getWidth()),
+                               (float)dbToY(db,s.rtaArea));};
+    dip.startNewSubPath(dipPt(mk.hz/std::sqrt(2.0),mk.levelDb));
+    dip.lineTo(dipPt(mk.hz,mk.levelDb+mk.notchGainDb));
+    dip.lineTo(dipPt(mk.hz*std::sqrt(2.0),mk.levelDb));
+    juce::Path dashed;
+    float dashLens[2]={5.0f,4.0f};
+    juce::PathStrokeType(1.6f).createDashedStroke(dashed,dip,dashLens,2);
+    g.setColour(juce::Colours::yellow.withAlpha(alpha));
+    g.fillPath(dashed);}
+   if(!s.spectroArea.isEmpty()){
+    int x=s.spectroArea.getX()+(int)(f*s.spectroArea.getWidth());
+    g.setColour(juce::Colours::red.withAlpha(alpha));
+    g.drawVerticalLine(x,s.spectroArea.getY(),s.spectroArea.getBottom());
+    g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+    g.drawText(juce::String(mk.hz,0)+"Hz",x-26,s.spectroArea.getY()+2,
+               52,14,juce::Justification::centred);}}}
  // Oscilloscope Mea xanh / Ref cyan
  g.setColour(juce::Colours::black); g.fillRect(s.scopeArea);
  g.setColour(juce::Colours::grey); g.drawRect(s.scopeArea);
