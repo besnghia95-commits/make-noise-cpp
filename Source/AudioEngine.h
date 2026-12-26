@@ -16,7 +16,7 @@ public:
  void setGenerator(int type,double freqHz,double levelDbfs){genType=type;genFreq=freqHz;genDb=levelDbfs;}
  int generatorType() const {return genType.load();}
  double polarityCorrelation() const {return polCorr.load();}
- std::vector<float> scopeMea() const {int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufL[idx&1];return std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));} std::vector<float> scopeRef() const {int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufR[idx&1];return std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));}
+ std::vector<float> scopeMea() const {for(int t=0;t<8;++t){unsigned a=scopeSeq.load();int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufL[idx&1];auto out=std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));if(scopeSeq.load()==a)return out;}return {};} std::vector<float> scopeRef() const {int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufR[idx&1];return std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));}
  bool pinkEnabled() const {return pinkOn.load();}
  double pinkLevelDbfs() const {return pinkDb.load();}
  MeterState& meters(){return meter;}
@@ -34,7 +34,7 @@ private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  PinkNoise pink{42}; // mono, same sample L/R correlated
- std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeBufL[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::vector<float> scopeBufR[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::atomic<int> scopeCount{0},scopeIdx{0}; std::atomic<double> pinkDb{-48.0};
+ std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeBufL[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::vector<float> scopeBufR[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::atomic<int> scopeCount{0},scopeIdx{0}; mutable std::atomic<unsigned> scopeSeq{0}; std::atomic<double> pinkDb{-48.0};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }
