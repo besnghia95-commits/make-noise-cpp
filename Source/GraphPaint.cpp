@@ -50,7 +50,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  g.setColour(juce::Colours::grey); g.drawRect(s.scopeArea);
  auto drawScope=[&](std::vector<float> v,juce::Colour c){if(v.size()<2)return;juce::Path path;
   for(size_t i=0;i<v.size();++i){int x=s.scopeArea.getX()+(int)(i*s.scopeArea.getWidth()/v.size());
-   int y=s.scopeArea.getCentreY()-(int)(juce::jlimit(-1.0f,1.0f,v[i])*s.scopeArea.getHeight()/2);
+   int y=s.scopeArea.getCentreY()-(int)(juce::jlimit(-1.0f,1.0f,(float)(v[i]/juce::jmax(0.01,s.scopeVolt)))*s.scopeArea.getHeight()/2);
    if(i==0)path.startNewSubPath((float)x,(float)y);else path.lineTo((float)x,(float)y);}
   g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.2f));};
  auto& sp=s.scope; drawScope(sp.first,juce::Colours::limegreen); drawScope(sp.second,juce::Colours::cyan);

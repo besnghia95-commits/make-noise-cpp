@@ -50,6 +50,13 @@ private:
  void applyForcedSkin();
  double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;
  std::vector<double> irCache; double splLeqEnergy=0; long splLeqCount=0; double splPeakA=-120;
+ // Giai doan 5 controls
+ juce::TextEditor genFreqEditor,genLevelEditor,calOffsetEditor,scopeTrigEditor;
+ juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
+ juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
+ mn::SplMeter splMeter; bool scopeFrozen=false;
+ std::pair<std::vector<float>,std::vector<float>> frozenScope;
+ std::unique_ptr<juce::FileChooser> wavChooser;
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

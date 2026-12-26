@@ -32,7 +32,7 @@ struct GraphPaintState {
     std::pair<std::vector<float>, std::vector<float>> scope;
     float inRmsL = 0, inPeakL = 0, inRmsR = 0, inPeakR = 0, outPeakL = 0, outPeakR = 0;
     uint64_t frames = 0, xruns = 0;
-    bool pinkOn = false;
+    bool pinkOn = false; double scopeVolt=1.0; juce::String splSummary;
     double pinkDb = -48;
 };
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);

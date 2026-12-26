@@ -2,6 +2,7 @@
 #include "AudioTypes.h"
 #include "Backends.h"
 #include "PinkNoise.h"
+#include "Stage5.h"
 #include "LoopbackAnalyzer.h"
 #include "SpectrumEngine.h"
 #include "TFEngine.h"
@@ -13,10 +14,16 @@ public:
  juce::Result open(const StreamConfig&);
  juce::Result start(); void stop(); void close();
  void setPinkEnabled(bool,double levelDbfs=-48.0);
- void setGenerator(int type,double freqHz,double levelDbfs){genType=type;genFreq=freqHz;genDb=levelDbfs;}
- int generatorType() const {return genType.load();}
+ void setGenerator(int type,double freqHz,double levelDbfs){
+   gen.type=type;gen.freq=freqHz;gen.levelDb=levelDbfs;}
+ int generatorType() const {return gen.type.load();}
+ bool sweepFinished(){bool d=gen.sweepDone.load(); if(d)gen.sweepDone=false; return d;}
+ void setWav(std::vector<float> s,double rate){gen.wav=std::move(s);gen.wavRate=rate;
+   double e=0; for(auto v:gen.wav)e+=(double)v*v;
+   gen.wavNorm=(e>0&&!gen.wav.empty())?1.0/std::sqrt(e/gen.wav.size()):1.0; gen.wavPos=0;}
+ ScopeRing& scopeRing(){return ring;}
  double polarityCorrelation() const {return polCorr.load();}
- std::vector<float> scopeMea() const {for(int t=0;t<8;++t){unsigned a=scopeSeq.load(); if(a&1)continue;int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufL[idx&1];auto out=std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));if(scopeSeq.load()==a)return out;}return {};} std::vector<float> scopeRef() const {for(int t=0;t<8;++t){unsigned a=scopeSeq.load(); if(a&1)continue;int idx=scopeIdx.load();int n=scopeCount.load();auto&b=scopeBufR[idx&1];auto out=std::vector<float>(b.begin(),b.begin()+juce::jmin(n,(int)b.size()));if(scopeSeq.load()==a)return out;}return {};} std::pair<std::vector<float>,std::vector<float>> scopePair() const {for(int t=0;t<8;++t){unsigned a=scopeSeq.load(); if(a&1)continue;int idx=scopeIdx.load();int n=scopeCount.load();auto&bl=scopeBufL[idx&1];auto&br=scopeBufR[idx&1];int m=juce::jmin(n,1024);auto o1=std::vector<float>(bl.begin(),bl.begin()+m);auto o2=std::vector<float>(br.begin(),br.begin()+m);if(scopeSeq.load()==a)return {o1,o2};}return {{},{}};}
+ std::pair<std::vector<float>,std::vector<float>> scopePair() const {return ring.window(1024,0.0,true);}
  bool pinkEnabled() const {return pinkOn.load();}
  double pinkLevelDbfs() const {return pinkDb.load();}
  MeterState& meters(){return meter;}
@@ -33,8 +40,9 @@ public:
 private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
- PinkNoise pink{42}; // mono, same sample L/R correlated
- std::atomic<bool> pinkOn{false}; std::atomic<int> genType{0}; std::atomic<double> genFreq{1000},genDb{-48},polCorr{0}; double genPhase=0; std::vector<float> scopeBufL[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::vector<float> scopeBufR[2]{{std::vector<float>(1024,0.0f)},{std::vector<float>(1024,0.0f)}}; std::atomic<int> scopeCount{0},scopeIdx{0}; mutable std::atomic<unsigned> scopeSeq{0}; std::atomic<double> pinkDb{-48.0};
+ Generator gen; ScopeRing ring;
+ std::atomic<bool> pinkOn{false}; std::atomic<double> polCorr{0};
+ std::atomic<double> pinkDb{-48.0};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
 };
 }
