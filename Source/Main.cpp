@@ -55,8 +55,10 @@ private:
             setContentOwned(new MainComponent(skinOverride, view), true);
             setResizable(true, true);
             dpiScale = scale;
-            // Kep trong WorkingArea (tru taskbar) o moi DPI: userArea la
-            // pixel vat ly, kich thuoc component la logic nen chia scale.
+            // Kep trong WorkingArea (tru taskbar) o moi DPI: userArea
+            // cua JUCE da la toa do logic theo global scale (run134:
+            // chia scale lan nua lam cua so DPI150 con 455px logic,
+            // layout vo). Khong chia lai.
             auto wa = workingAreaLogical();
             setResizeLimits(juce::jmin(620, wa.getWidth()),
                             juce::jmin(440, wa.getHeight()), 10000, 10000);
@@ -77,10 +79,8 @@ private:
             auto* d = displays.getPrimaryDisplay();
             juce::Rectangle<int> wa = d != nullptr ? d->userArea
                                                    : juce::Rectangle<int>(0, 0, 1280, 800);
-            double sc = juce::jmax(0.5, dpiScale);
-            return { (int)std::floor(wa.getX() / sc), (int)std::floor(wa.getY() / sc),
-                     (int)std::floor(wa.getWidth() / sc),
-                     (int)std::floor(wa.getHeight() / sc) };
+            (void)dpiScale;
+            return wa; // da la logic, xem chu thich tren
         }
         void clampToWorkingArea() {
             if (clamping) return;

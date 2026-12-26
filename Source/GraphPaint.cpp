@@ -69,7 +69,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    g.setColour(juce::Colours::orange);
    g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
    g.drawText("RTA  "+s.tfSettings[si].specName+"  FFT"+juce::String(s.tfSettings[si].specFft),
-              plot.getX()+150,plot.getY()+4,300,18,juce::Justification::centredLeft);
+              plot.getX()+138,plot.getY()+4,
+              juce::jmax(0,plot.getWidth()-138-112),18,juce::Justification::centredLeft);
    // Cot RTA theo vi tri log that cua tam dai (khong chia deu chi so).
    bool anyColumn=false;
    if(s.lastFrame&&!s.lastFrame->bandDb.empty()){
@@ -121,7 +122,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    drawHzAxis(spectroFrame,splot,20);
    g.setColour(juce::Colours::orange);
    g.setFont(juce::FontOptions("Segoe UI",13.5f,juce::Font::bold));
-   g.drawText("Spectrograph",splot.getX()+150,splot.getY()+3,160,16,
+   g.drawText("Spectrograph",splot.getX()+138,splot.getY()+3,
+              juce::jmax(0,splot.getWidth()-146),16,
               juce::Justification::centredLeft);
    bool anyRow=false;
    if(s.spectroHistory&&!s.spectroHistory->empty()){
@@ -657,18 +659,29 @@ bool graphPaintPerfSelfTest(juce::String& log) {
     {
         // Layout DPI: vung lam viec 1024x728 tru taskbar o 100/125/150%
         // -> cua so logic phai vua, TF 3 khung + truc khong am/tran.
+        // run134: dung dung computeMainLayout cua MainComponent o
+        // kich thuoc logic nho that (man 1024x768, WorkingArea 728):
+        // DPI100 1016x720, DPI125 811x574, DPI150 674x477.
         bool dpiOk = true;
-        for (double sc : {1.0, 1.25, 1.5}) {
-            int lw = (int)(1024 / sc) - 8, lh = (int)(728 / sc) - 8;
-            int dataW = juce::jlimit(120, 180, lw * 18 / 100);
-            int ctrlW = juce::jlimit(176, 220, lw * 28 / 100);
-            int centreW = lw - dataW - ctrlW;
-            auto tfA = juce::Rectangle<int>(0, 0, centreW, lh - 180);
-            auto fr2 = tfFrameAreas(tfA);
-            dpiOk = dpiOk && centreW > 240 && fr2.lin.getHeight() > 24
-                 && fr2.phase.getHeight() > 24 && fr2.mag.getHeight() > 24
-                 && tfPlotArea(fr2.mag, true).getWidth() > 120
-                 && (int)(lw * sc) <= 1024 && (int)(lh * sc) <= 728;
+        for (auto sz : {juce::Point<int>(1016, 720), {811, 574}, {674, 477},
+                        {620, 440}}) {
+            auto L = computeMainLayout({0, 0, sz.x, sz.y}, true, true, true, true);
+            int graphH = L.centre.getHeight() - 36 - 42 - 58;
+            auto plot = spectrumPlotArea({0, 0, L.centre.getWidth() - 10,
+                                          graphH * 68 / 100});
+            // dropdown trai (<=124) khong cham dropdown phai (100)
+            bool dropOk = 6 + 124 < plot.getWidth() - 106;
+            auto fr2 = tfFrameAreas({0, 0, L.centre.getWidth() - 10, graphH});
+            dpiOk = dpiOk && L.centre.getWidth() >= 340 && graphH >= 150
+                 && !L.data.intersects(L.centre) && !L.ctrl.intersects(L.centre)
+                 && L.command.getBottom() == sz.y && dropOk
+                 && fr2.lin.getHeight() > 24 && fr2.phase.getHeight() > 24
+                 && fr2.mag.getHeight() > 24
+                 && tfPlotArea(fr2.mag, true).getWidth() > 200
+                 && (sz.x >= 760 || (L.commandTwoRows
+                     && L.command.getHeight() == 64
+                     && L.data.getWidth() <= 104
+                     && L.dataContentW >= 190 && L.ctrlContentW >= 196));
         }
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("layout DPI100/125/150 kẹp WorkingArea trừ taskbar, TF 3 khung không tràn") + "\n";

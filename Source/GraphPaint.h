@@ -95,6 +95,41 @@ inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame
 inline double tfHzToFrac(double hz) {
     return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / 20.0) / std::log(1000.0));
 }
+// Layout co gian that (sua run134): cua so logic nho o DPI150
+// (674x485 tren man 1024x768) van giu do thi >=340px, Data thu gon
+// 104px + cuon ngang noi dung 190px, Ctrl 188px, Command 2 hang.
+// MainComponent dung chung ham nay; selftest kiem tra cung so lieu.
+struct MainLayout {
+    juce::Rectangle<int> menu, tab, data, centre, ctrl, command;
+    int dataContentW = 0, ctrlContentW = 0;
+    bool compactW = false, compactH = false, commandTwoRows = false;
+};
+inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
+                                    bool showCtrl, bool showTab, bool showCommand) {
+    MainLayout L;
+    const int W = area.getWidth(), H = area.getHeight();
+    L.compactW = W < 760; L.compactH = H < 560;
+    L.commandTwoRows = L.compactW;
+    L.menu = area.removeFromTop(L.compactH ? 24 : 26);
+    L.tab = showTab ? area.removeFromTop(L.compactH ? 28 : 32)
+                    : juce::Rectangle<int>();
+    L.command = showCommand
+        ? area.removeFromBottom(L.commandTwoRows ? 64 : 42)
+        : juce::Rectangle<int>();
+    int dataW = !showData ? 0 : (L.compactW ? 104
+                                 : (W < 900 ? 132 : juce::jlimit(176, 248, W / 8)));
+    int ctrlW = !showCtrl ? 0 : (L.compactW ? 188
+                                 : (W < 900 ? 204 : juce::jlimit(216, 248, W / 8)));
+    // Do thi toi thieu 340px: thu Data truoc, roi Ctrl (noi dung cuon).
+    while (showData && W - dataW - ctrlW < 340 && dataW > 72) dataW -= 8;
+    while (showCtrl && W - dataW - ctrlW < 340 && ctrlW > 160) ctrlW -= 8;
+    L.data = area.removeFromLeft(dataW);
+    L.ctrl = area.removeFromRight(ctrlW);
+    L.centre = area;
+    L.dataContentW = juce::jmax(dataW, 190);
+    L.ctrlContentW = juce::jmax(ctrlW, 196);
+    return L;
+}
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
 // Selftest hieu nang ve that: paintGraphs vao juce::Image offscreen
 // 1000x720 (du lieu tong hop ghi ro), do ms/FPS paint, tai CPU compute lap

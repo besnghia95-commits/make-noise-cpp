@@ -21,10 +21,21 @@ void CommandBar::resized() {
                             "TF View","Clear All dB","dB +","dB -","Ctrl Bar"};
     const char* shortNames[10] = {"Data","Capture","Cap All","Reset","Spectrum",
                                   "TF","Clear dB","dB +","dB -","Ctrl"};
-    bool narrow = getWidth() < 900;
+    bool twoRows = getWidth() < 760; // DPI150 logic 674: 2 hang du chu
+    bool narrow = getWidth() < 900 && !twoRows;
     for (int i = 0; i < 10; ++i)
         buttons[i].setButtonText(narrow ? shortNames[i] : full[i]);
     auto cmd = getLocalBounds().reduced(4, 4);
+    if (twoRows) {
+        for (int r = 0; r < 2; ++r) {
+            auto row = cmd.removeFromTop(cmd.getHeight() / (2 - r));
+            int bw = row.getWidth() / 5;
+            for (int i = 0; i < 5; ++i)
+                buttons[r * 5 + i].setBounds(
+                    row.removeFromLeft(i == 4 ? row.getWidth() : bw).reduced(3, 2));
+        }
+        return;
+    }
     int bw = cmd.getWidth() / 10;
     for (int i = 0; i < 10; ++i)
         buttons[i].setBounds(cmd.removeFromLeft(i == 9 ? cmd.getWidth() : bw).reduced(3, 0));
