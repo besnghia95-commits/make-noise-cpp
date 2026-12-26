@@ -37,3 +37,6 @@ Tên Spectrum vẽ sau fillRect hiện trên đồ thị kèm FFT; tfDeviceBox c
 
 ## Gộp sửa lần 9 theo run71
 fftBox đồng bộ chọn engine; bỏ set tfDeviceBox theo thiết bị cũ; meta ghi thiết bị đang mở theo trạng thái running. JUCE/DPI/hiệu năng/máy thật điều kiện.
+
+## Gộp sửa lần 10 theo run73
+Schema .bak đầy đủ engines/oct/backend/rate/buffer/tfDelay/tfName, test logic hỏng/thiếu trường PASS (mô phỏng schema, chưa test file thật trên Windows). Nhãn Hồng/Trắng/vàng có dấu. JUCE/DPI/hiệu năng/máy thật điều kiện.
