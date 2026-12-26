@@ -4,6 +4,7 @@
 #include "CaptureStore.h"
 #include "SettingsStore.h"
 #include "UiTheme.h"
+#include "CommandBar.h"
 #include <atomic>
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
@@ -25,7 +26,7 @@ private:
   analyzeButton,goldenButton;
  std::atomic<bool> analyzing{false}; bool loadingSettings=false,settingsCorrupt=false; juce::String loadNotice; std::vector<double> specSmooth[4]; juce::ComboBox specWeightBox,tfOctBox,specChanBox,specAvgBox,fftBox;
  juce::TextButton menuButtons[7];
- juce::TextButton tabButton,commandButtons[10];
+ juce::TextButton tabButton; mn::ui::CommandBar commandBar;
  juce::Label dataTitle{juce::String(),"Data"},ctrlTitle{juce::String(),"Ctrl"};
  juce::Component dataContent,ctrlContent; juce::Viewport dataViewport,ctrlViewport;
  juce::Rectangle<int> menuArea,tabArea,dataArea,centreArea,ctrlArea,commandArea,readoutArea;
