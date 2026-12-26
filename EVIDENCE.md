@@ -46,3 +46,6 @@ loadSettings dùng allSchema cho settings/.bak, schema mở rộng Spectrum/Capt
 
 ## Gộp sửa lần 12 theo run77
 Schema bắt buộc trường Spectrum/TF từng engine, kiểm khoảng giá trị. Test hỏng Windows/DPI/hiệu năng/JUCE/máy thật điều kiện.
+
+## Gộp sửa lần 13 theo run79
+CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu năng/JUCE/máy thật điều kiện.
