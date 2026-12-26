@@ -2,6 +2,7 @@
 #include "GraphPaint.h"
 #include "MenuBuilder.h"
 #include "Stage6.h"
+#include "Stage7.h"
 #include <numeric>
 #include <cmath>
 #include <functional>
@@ -157,6 +158,344 @@ struct AutoPeqDialog final:juce::Component{
   info.setBounds(a);
  }
 };
+// --- Hop SubMap Giai doan 7: 2-8 sub, 5 bo cuc, keo tu do, heatmap/
+// polar/3D, preset/so sanh, auto-optimization, xuat CSV/bao cao/PNG.
+// Mo hinh diem nguon, chi de xuat nhap tay DSP, kiem chung TF sau nhap. ---
+struct SubMapCanvas final:juce::Component{
+ mn::SubMapConfig* cfg=nullptr; int mode=0; // 0 heat,1 polar,2 3D
+ double yaw=0.6,pitch=0.9,zoom=1.0,phase=0; int dragIdx=-1;
+ std::function<void()> onDragged;
+ juce::Point<float> toPx(double x,double y,double x0,double x1,double y0,double y1)const{
+  auto a=getLocalBounds().toFloat();
+  return {a.getX()+a.getWidth()*(float)((x-x0)/(x1-x0)),
+          a.getBottom()-a.getHeight()*(float)((y-y0)/(y1-y0))};}
+ static juce::Colour heatColour(double rel){
+  double t=juce::jlimit(0.0,1.0,(rel+12.0)/18.0);
+  return juce::Colour::fromHSV((float)(0.66*(1-t)),0.9f,0.25f+0.75f*(float)t,1.0f);}
+ void paint(juce::Graphics& g)override{
+  auto a=getLocalBounds().toFloat();g.fillAll(juce::Colours::black);
+  g.setColour(juce::Colours::white);g.drawRect(a,1.0f);
+  if(!cfg||cfg->subs.empty())return;
+  if(mode==1){ // Polar
+   auto c=a.getCentre();float R=std::min(a.getWidth(),a.getHeight())*0.46f;
+   g.setColour(juce::Colours::darkgrey);
+   for(float f:{1.0f,0.66f,0.33f})g.drawEllipse(c.x-R*f,c.y-R*f,2*R*f,2*R*f,1.0f);
+   g.drawText(juce::String::fromUTF8("Polar 15m, 0° = trước (trên), vòng 0/-10/-20dB"),
+    getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+   auto pol=mn::subPolarDb(*cfg);juce::Path p;
+   for(size_t i=0;i<=pol.size();++i){
+    double ang=(double)(i%pol.size())*5.0*juce::MathConstants<double>::pi/180.0;
+    float rr=R*(float)juce::jlimit(0.0,1.0,(pol[i%pol.size()]+30)/30);
+    auto pt=juce::Point<float>(c.x+rr*(float)std::sin(ang),c.y-rr*(float)std::cos(ang));
+    if(i==0)p.startNewSubPath(pt);else p.lineTo(pt);}
+   g.setColour(juce::Colours::limegreen);g.strokePath(p,juce::PathStrokeType(2.0f));
+   return;}
+  if(mode==2){ // 3D xoay/zoom/vong song
+   auto proj=[&](double x,double y,double z){
+    double cy=std::cos(yaw),sy=std::sin(yaw),cp=std::cos(pitch),sp=std::sin(pitch);
+    double rx=x*cy-y*sy,ry=x*sy+y*cy;
+    double rz=z*cp-ry*sp,depth=z*sp+ry*cp;
+    double s=zoom*std::min(a.getWidth(),a.getHeight())/46.0;
+    return juce::Point<float>(a.getCentreX()+(float)(rx*s),
+      a.getCentreY()+(float)((depth*0.35-rz)*s));};
+   g.setColour(juce::Colour(0xff33404d));
+   for(int gx=-15;gx<=15;gx+=5)g.drawLine(juce::Line<float>(proj(gx,-12,0),proj(gx,30,0)));
+   for(int gy=-10;gy<=30;gy+=5)g.drawLine(juce::Line<float>(proj(-15,gy,0),proj(15,gy,0)));
+   g.setColour(juce::Colours::orange);
+   double hw=cfg->audWidth/2,y1=cfg->audDist,y2=cfg->audDist+cfg->audDepth;
+   juce::Path aud;aud.startNewSubPath(proj(-hw,y1,0));aud.lineTo(proj(hw,y1,0));
+   aud.lineTo(proj(hw,y2,0));aud.lineTo(proj(-hw,y2,0));aud.closeSubPath();
+   g.strokePath(aud,juce::PathStrokeType(2.0f));
+   for(size_t i=0;i<cfg->subs.size();++i){auto&s=cfg->subs[i];
+    for(int ring=0;ring<3;++ring){double rr=2.0+ring*3.0+phase*3.0;
+     juce::Path wp;for(int k=0;k<=36;++k){double ang=k*10.0*juce::MathConstants<double>::pi/180;
+      auto pt=proj(s.x+rr*std::cos(ang),s.y+rr*std::sin(ang),s.z);
+      if(k==0)wp.startNewSubPath(pt);else wp.lineTo(pt);}
+     g.setColour(juce::Colours::cyan.withAlpha(0.35f));g.strokePath(wp,juce::PathStrokeType(1.0f));}
+    auto pt=proj(s.x,s.y,s.z);g.setColour(juce::Colours::yellow);
+    g.fillEllipse(pt.x-6,pt.y-6,12,12);g.setColour(juce::Colours::black);
+    g.drawText(juce::String((int)i+1),(int)pt.x-6,(int)pt.y-6,12,12,juce::Justification::centred);}
+   g.setColour(juce::Colours::white);
+   g.drawText(juce::String::fromUTF8("3D: kéo để xoay, lăn chuột zoom, vòng sóng lan từ sub, khung cam = khán giả"),
+    getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+   return;}
+  // Heatmap 2D + keo sub tu do
+  double x0,x1,y0,y1;int nx=60,ny=45;
+  auto hm=mn::subHeatmap(*cfg,nx,ny,x0,x1,y0,y1);
+  auto med=mn::subAudienceMetrics(*cfg).medianDb;
+  float cw=a.getWidth()/nx,ch=a.getHeight()/ny;
+  for(int j=0;j<ny;++j)for(int i=0;i<nx;++i){
+   g.setColour(heatColour(hm[(size_t)j*nx+i]-med));
+   g.fillRect(a.getX()+i*cw,a.getBottom()-(j+1)*ch,cw+1,ch+1);}
+  g.setColour(juce::Colours::white);
+  auto a1=toPx(-cfg->audWidth/2,cfg->audDist,x0,x1,y0,y1);
+  auto a2=toPx(cfg->audWidth/2,cfg->audDist+cfg->audDepth,x0,x1,y0,y1);
+  g.drawRect(juce::Rectangle<float>(a1,a2),2.0f);
+  g.drawText(juce::String::fromUTF8("Khán giả"),(int)a1.x+4,(int)a2.y+2,90,16,
+   juce::Justification::centredLeft);
+  for(size_t i=0;i<cfg->subs.size();++i){auto&s=cfg->subs[i];
+   auto pt=toPx(s.x,s.y,x0,x1,y0,y1);
+   g.setColour(juce::Colours::yellow);g.fillEllipse(pt.x-8,pt.y-8,16,16);
+   g.setColour(juce::Colours::black);
+   g.drawText(juce::String((int)i+1),(int)pt.x-8,(int)pt.y-8,16,16,juce::Justification::centred);}
+  g.setColour(juce::Colours::white);
+  g.drawText(juce::String::fromUTF8("Heatmap dB so trung vị khán giả (-12 xanh .. +6 đỏ). Kéo sub để xếp tự do."),
+   getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+ }
+ void mouseDown(const juce::MouseEvent& e)override{
+  dragIdx=-1;if(!cfg||mode!=0)return;
+  double x0=-15,x1=15,y0=-12,y1=cfg->audDist+cfg->audDepth+5;
+  for(size_t i=0;i<cfg->subs.size();++i){
+   auto pt=toPx(cfg->subs[i].x,cfg->subs[i].y,x0,x1,y0,y1);
+   if(pt.getDistanceFrom(e.position)<14)dragIdx=(int)i;}}
+ void mouseDrag(const juce::MouseEvent& e)override{
+  if(!cfg)return;
+  if(mode==2){yaw+=e.getDistanceFromDragStartX()*0.0002;
+   pitch=juce::jlimit(0.15,1.45,pitch+e.getDistanceFromDragStartY()*0.0002);
+   repaint();return;}
+  if(mode!=0||dragIdx<0||dragIdx>=(int)cfg->subs.size())return;
+  auto a=getLocalBounds().toFloat();
+  double y1=cfg->audDist+cfg->audDepth+5;
+  cfg->subs[(size_t)dragIdx].x=juce::jlimit(-15.0,15.0,
+   -15.0+30.0*(e.position.x-a.getX())/a.getWidth());
+  cfg->subs[(size_t)dragIdx].y=juce::jlimit(-12.0,y1,
+   -12.0+(y1+12.0)*(a.getBottom()-e.position.y)/a.getHeight());
+  cfg->layout=4;repaint();if(onDragged)onDragged();}
+ void mouseWheelMove(const juce::MouseEvent&,
+                     const juce::MouseWheelDetails& w)override{
+  if(mode==2){zoom=juce::jlimit(0.4,3.0,zoom*(1.0+w.deltaY));repaint();}}
+};
+struct SubMapDialog final:juce::Component,juce::Timer{
+ mn::SubMapConfig cfg; mn::SubMapMetrics metrics;
+ bool hasA=false; mn::SubMapMetrics metricsA; juce::String nameA;
+ SubMapCanvas canvas;
+ juce::ComboBox countBox,layoutBox,objectiveBox;
+ juce::TextEditor spacingEd,freqEd,tempEd,audWEd,audDEd,audDistEd;
+ juce::TextButton layoutBtn,arcBtn,optBtn,heatBtn,polarBtn,view3dBtn;
+ juce::TextButton savePresetBtn,loadPresetBtn,compareBtn,csvBtn,reportBtn,pngBtn,closeBtn;
+ juce::Label info;
+ juce::TextEditor xEd[8],yEd[8],zEd[8],delayEd[8],gainEd[8];
+ juce::ToggleButton polTgl[8],stackTgl[8];
+ juce::TextEditor stackDelayEd[2],stackGainEd[2];
+ juce::ToggleButton stackPolTgl[2];
+ explicit SubMapDialog(int initialCount){
+  auto U=[](const char*s){return juce::String::fromUTF8(s);};
+  mn::applySubLayout(cfg,2,juce::jlimit(2,8,initialCount),1.0);
+  canvas.cfg=&cfg;addAndMakeVisible(canvas);
+  canvas.onDragged=[this]{layoutBox.setSelectedId(5,juce::dontSendNotification);refreshRows();refreshInfo();};
+  for(int n=2;n<=8;++n)countBox.addItem(juce::String(n)+" sub",n);
+  countBox.setSelectedId((int)cfg.subs.size(),juce::dontSendNotification);
+  layoutBox.addItemList({U("End-Fired"),"Cardioid",U("Ngang"),U("Chồng"),U("Tự do (kéo)")},1);
+  layoutBox.setSelectedId(3,juce::dontSendNotification);
+  objectiveBox.addItemList({U("Phủ đều khán giả"),U("Giảm sau sân khấu"),U("Cân bằng")},1);
+  objectiveBox.setSelectedId(1,juce::dontSendNotification);
+  for(auto*c:{(juce::Component*)&countBox,(juce::Component*)&layoutBox,
+              (juce::Component*)&objectiveBox})addAndMakeVisible(c);
+  auto ed=[&](juce::TextEditor& e,const char* ph){
+   e.setTextToShowWhenEmpty(U(ph),juce::Colours::grey);addAndMakeVisible(e);};
+  ed(spacingEd,"Spacing m");ed(freqEd,"Tần số Hz");ed(tempEd,"Nhiệt độ °C");
+  ed(audWEd,"Khán giả rộng m");ed(audDEd,"Khán giả sâu m");ed(audDistEd,"Khán giả cách m");
+  layoutBtn.setButtonText(U("Áp bố cục"));arcBtn.setButtonText("Arc delay");
+  optBtn.setButtonText(U("Tối ưu tự động"));heatBtn.setButtonText("Heatmap");
+  polarBtn.setButtonText("Polar");view3dBtn.setButtonText("3D");
+  savePresetBtn.setButtonText(U("Lưu preset"));loadPresetBtn.setButtonText(U("Nạp preset"));
+  compareBtn.setButtonText(U("Chụp A / So sánh"));csvBtn.setButtonText(U("Xuất CSV"));
+  reportBtn.setButtonText(U("Xuất báo cáo"));pngBtn.setButtonText(U("Xuất PNG"));
+  closeBtn.setButtonText(U("Đóng"));
+  for(auto*b:{&layoutBtn,&arcBtn,&optBtn,&heatBtn,&polarBtn,&view3dBtn,
+              &savePresetBtn,&loadPresetBtn,&compareBtn,&csvBtn,&reportBtn,
+              &pngBtn,&closeBtn})addAndMakeVisible(b);
+  info.setJustificationType(juce::Justification::topLeft);
+  info.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
+  addAndMakeVisible(info);
+  for(int i=0;i<8;++i){
+   for(auto*e:{&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]})addAndMakeVisible(e);
+   xEd[i].setTextToShowWhenEmpty("x",juce::Colours::grey);
+   yEd[i].setTextToShowWhenEmpty("y",juce::Colours::grey);
+   zEd[i].setTextToShowWhenEmpty("z",juce::Colours::grey);
+   delayEd[i].setTextToShowWhenEmpty("ms",juce::Colours::grey);
+   gainEd[i].setTextToShowWhenEmpty("dB",juce::Colours::grey);
+   polTgl[i].setButtonText(U("Đảo"));stackTgl[i].setButtonText("R");
+   addAndMakeVisible(polTgl[i]);addAndMakeVisible(stackTgl[i]);}
+  for(int i=0;i<2;++i){
+   addAndMakeVisible(stackDelayEd[i]);addAndMakeVisible(stackGainEd[i]);
+   stackDelayEd[i].setTextToShowWhenEmpty(U("Stack ms"),juce::Colours::grey);
+   stackGainEd[i].setTextToShowWhenEmpty("Stack dB",juce::Colours::grey);
+   stackPolTgl[i].setButtonText(U("Đảo stack"));addAndMakeVisible(stackPolTgl[i]);}
+  layoutBtn.onClick=[this]{readGlobals();
+   mn::applySubLayout(cfg,layoutBox.getSelectedId()-1,countBox.getSelectedId(),
+                      spacingEd.getText().getDoubleValue());
+   refreshRows();refreshInfo();canvas.repaint();};
+  arcBtn.onClick=[this]{applyEditors();mn::applyArcDelay(cfg);
+   refreshRows();refreshInfo();canvas.repaint();};
+  optBtn.onClick=[this]{applyEditors();
+   metrics=mn::optimizeSubMap(cfg,objectiveBox.getSelectedId()-1);
+   refreshRows();refreshInfo();canvas.repaint();};
+  heatBtn.onClick=[this]{canvas.mode=0;canvas.repaint();};
+  polarBtn.onClick=[this]{canvas.mode=1;canvas.repaint();};
+  view3dBtn.onClick=[this]{canvas.mode=2;canvas.repaint();};
+  savePresetBtn.onClick=[this]{applyEditors();
+   auto f=juce::File::getCurrentWorkingDirectory().getChildFile("submap-preset.txt");
+   f.replaceWithText(mn::subMapSerialize(cfg));
+   info.setText(juce::String::fromUTF8("Đã lưu preset ")+f.getFullPathName(),
+    juce::dontSendNotification);};
+  loadPresetBtn.onClick=[this]{
+   auto f=juce::File::getCurrentWorkingDirectory().getChildFile("submap-preset.txt");
+   mn::SubMapConfig loaded;
+   if(f.existsAsFile()&&mn::subMapParse(f.loadFileAsString(),loaded)){
+    cfg=loaded;countBox.setSelectedId((int)cfg.subs.size(),juce::dontSendNotification);
+    layoutBox.setSelectedId(cfg.layout+1,juce::dontSendNotification);
+    refreshRows();refreshInfo();canvas.repaint();}
+   else info.setText(juce::String::fromUTF8("Chưa có preset hợp lệ submap-preset.txt"),
+    juce::dontSendNotification);};
+  compareBtn.onClick=[this]{applyEditors();
+   if(!hasA){hasA=true;metricsA=metrics;nameA="A";
+    info.setText(juce::String::fromUTF8("Đã chụp A. Đổi bố cục/delay rồi bấm So sánh lại."),
+     juce::dontSendNotification);}
+   else{refreshInfo(true);}};
+  csvBtn.onClick=[this]{exportText(true);};
+  reportBtn.onClick=[this]{exportText(false);};
+  pngBtn.onClick=[this]{exportPng();};
+  closeBtn.onClick=[this]{
+   if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
+  refreshRows();refreshInfo();setSize(1024,720);startTimer(80);
+ }
+ ~SubMapDialog()override{stopTimer();}
+ void timerCallback()override{
+  if(canvas.mode==2){canvas.phase+=0.04;if(canvas.phase>1)canvas.phase=0;canvas.repaint();}}
+ void readGlobals(){
+  cfg.freq=juce::jlimit(20.0,200.0,freqEd.getText().getDoubleValue());
+  cfg.tempC=juce::jlimit(-10.0,50.0,tempEd.getText().getDoubleValue());
+  cfg.audWidth=juce::jlimit(2.0,80.0,audWEd.getText().getDoubleValue());
+  cfg.audDepth=juce::jlimit(2.0,80.0,audDEd.getText().getDoubleValue());
+  cfg.audDist=juce::jlimit(1.0,60.0,audDistEd.getText().getDoubleValue());}
+ void applyEditors(){
+  readGlobals();
+  for(size_t i=0;i<cfg.subs.size()&&i<8;++i){auto&s=cfg.subs[i];
+   s.x=juce::jlimit(-30.0,30.0,xEd[i].getText().getDoubleValue());
+   s.y=juce::jlimit(-30.0,30.0,yEd[i].getText().getDoubleValue());
+   s.z=juce::jlimit(0.0,12.0,zEd[i].getText().getDoubleValue());
+   s.delayMs=juce::jlimit(0.0,40.0,delayEd[i].getText().getDoubleValue());
+   s.gainDb=juce::jlimit(-12.0,6.0,gainEd[i].getText().getDoubleValue());
+   s.polarity=polTgl[i].getToggleState()?-1:1;
+   s.stack=stackTgl[i].getToggleState()?1:0;}
+  for(int i=0;i<2;++i){
+   cfg.stack[i].delayMs=juce::jlimit(0.0,40.0,stackDelayEd[i].getText().getDoubleValue());
+   cfg.stack[i].gainDb=juce::jlimit(-12.0,6.0,stackGainEd[i].getText().getDoubleValue());
+   cfg.stack[i].polarity=stackPolTgl[i].getToggleState()?-1:1;}
+  metrics=mn::subAudienceMetrics(cfg);}
+ void refreshRows(){
+  spacingEd.setText(juce::String(cfg.spacing,2),juce::dontSendNotification);
+  freqEd.setText(juce::String(cfg.freq,0),juce::dontSendNotification);
+  tempEd.setText(juce::String(cfg.tempC,0),juce::dontSendNotification);
+  audWEd.setText(juce::String(cfg.audWidth,1),juce::dontSendNotification);
+  audDEd.setText(juce::String(cfg.audDepth,1),juce::dontSendNotification);
+  audDistEd.setText(juce::String(cfg.audDist,1),juce::dontSendNotification);
+  for(int i=0;i<8;++i){
+   bool has=i<(int)cfg.subs.size();
+   for(auto*e:{&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]})e->setEnabled(has);
+   polTgl[i].setEnabled(has);stackTgl[i].setEnabled(has);
+   if(has){auto&s=cfg.subs[(size_t)i];
+    xEd[i].setText(juce::String(s.x,2),juce::dontSendNotification);
+    yEd[i].setText(juce::String(s.y,2),juce::dontSendNotification);
+    zEd[i].setText(juce::String(s.z,2),juce::dontSendNotification);
+    delayEd[i].setText(juce::String(s.delayMs,2),juce::dontSendNotification);
+    gainEd[i].setText(juce::String(s.gainDb,1),juce::dontSendNotification);
+    polTgl[i].setToggleState(s.polarity<0,juce::dontSendNotification);
+    stackTgl[i].setToggleState(s.stack==1,juce::dontSendNotification);}}
+  for(int i=0;i<2;++i){
+   stackDelayEd[i].setText(juce::String(cfg.stack[i].delayMs,2),juce::dontSendNotification);
+   stackGainEd[i].setText(juce::String(cfg.stack[i].gainDb,1),juce::dontSendNotification);
+   stackPolTgl[i].setToggleState(cfg.stack[i].polarity<0,juce::dontSendNotification);}}
+ void refreshInfo(bool compare=false){
+  metrics=mn::subAudienceMetrics(cfg);
+  juce::String s=juce::String::fromUTF8("Trong ±3dB: ")+juce::String(metrics.pctWithin3,1)
+   +"% | "+juce::String::fromUTF8("lệch chuẩn ")+juce::String(metrics.stdDb,2)
+   +juce::String::fromUTF8("dB | sau sân khấu ")+juce::String(metrics.rearDb,1)
+   +juce::String::fromUTF8("dB | đồng pha tâm ")+juce::String(metrics.coherenceCenter,2)
+   +" | c="+juce::String(mn::speedOfSound(cfg.tempC),1)+"m/s\n";
+  if(compare&&hasA)
+   s+=juce::String::fromUTF8("So A: ±3dB ")+juce::String(metricsA.pctWithin3,1)
+     +"->"+juce::String(metrics.pctWithin3,1)+"% | std "
+     +juce::String(metricsA.stdDb,2)+"->"+juce::String(metrics.stdDb,2)
+     +juce::String::fromUTF8("dB | sau ")+juce::String(metricsA.rearDb,1)
+     +"->"+juce::String(metrics.rearDb,1)+"dB\n";
+  s+=juce::String::fromUTF8(
+   "Hàng sub: x y z delay-ms gain-dB, Đảo=cực tính ngược, R=stack phải (không tick=L). "
+   "Mô hình điểm nguồn đẳng hướng; chỉ đề xuất nhập tay DSP, nhập xong kiểm chứng TF trên hệ sub thật.");
+  info.setText(s,juce::dontSendNotification);}
+ void exportText(bool csv){
+  applyEditors();refreshInfo();
+  auto txt=csv?mn::subMapExportCsv(cfg):mn::subMapReport(cfg,metrics);
+  juce::SystemClipboard::copyTextToClipboard(txt);
+  auto f=juce::File::getCurrentWorkingDirectory()
+    .getChildFile(csv?"submap.csv":"submap-bao-cao.txt");
+  f.replaceWithText(txt);
+  info.setText(juce::String::fromUTF8("Đã xuất ")+f.getFullPathName()
+   +juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP, kiểm chứng TF sau nhập."),
+   juce::dontSendNotification);}
+ void exportPng(){
+  applyEditors();refreshInfo();
+  juce::Image img(juce::Image::RGB,900,650,true);
+  juce::Graphics g(img);g.fillAll(juce::Colours::black);
+  double x0,x1,y0,y1;int nx=90,ny=60;
+  auto hm=mn::subHeatmap(cfg,nx,ny,x0,x1,y0,y1);
+  for(int j=0;j<ny;++j)for(int i=0;i<nx;++i){
+   g.setColour(SubMapCanvas::heatColour(hm[(size_t)j*nx+i]-metrics.medianDb));
+   g.fillRect(i*10,650-(j+1)*10,11,11);}
+  g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",16.0f,juce::Font::bold));
+  g.drawText("SubMap "+juce::String((int)cfg.subs.size())+" sub "
+   +juce::String(cfg.freq,0)+"Hz "+juce::String::fromUTF8("trong ±3dB ")
+   +juce::String(metrics.pctWithin3,1)+"%",10,8,880,24,juce::Justification::centredLeft);
+  auto f=juce::File::getCurrentWorkingDirectory().getChildFile("submap.png");
+  f.deleteFile();
+  juce::FileOutputStream out(f);
+  juce::PNGImageFormat png;png.writeImageToStream(img,out);
+  info.setText(juce::String::fromUTF8("Đã xuất PNG ")+f.getFullPathName(),
+   juce::dontSendNotification);}
+ void resized()override{
+  auto a=getLocalBounds().reduced(8);
+  auto row1=a.removeFromTop(34);
+  countBox.setBounds(row1.removeFromLeft(90).reduced(2));
+  layoutBox.setBounds(row1.removeFromLeft(150).reduced(2));
+  for(auto*e:{&spacingEd,&freqEd,&tempEd,&audWEd,&audDEd,&audDistEd})
+   e->setBounds(row1.removeFromLeft(105).reduced(2));
+  layoutBtn.setBounds(row1.reduced(2));
+  auto row2=a.removeFromTop(34);
+  arcBtn.setBounds(row2.removeFromLeft(110).reduced(2));
+  objectiveBox.setBounds(row2.removeFromLeft(170).reduced(2));
+  optBtn.setBounds(row2.removeFromLeft(140).reduced(2));
+  heatBtn.setBounds(row2.removeFromLeft(100).reduced(2));
+  polarBtn.setBounds(row2.removeFromLeft(80).reduced(2));
+  view3dBtn.setBounds(row2.removeFromLeft(60).reduced(2));
+  savePresetBtn.setBounds(row2.removeFromLeft(105).reduced(2));
+  loadPresetBtn.setBounds(row2.removeFromLeft(105).reduced(2));
+  compareBtn.setBounds(row2.reduced(2));
+  auto row3=a.removeFromTop(34);
+  csvBtn.setBounds(row3.removeFromLeft(110).reduced(2));
+  reportBtn.setBounds(row3.removeFromLeft(130).reduced(2));
+  pngBtn.setBounds(row3.removeFromLeft(110).reduced(2));
+  closeBtn.setBounds(row3.removeFromLeft(90).reduced(2));
+  auto body=a;
+  canvas.setBounds(body.removeFromLeft(560));
+  auto right=body;
+  for(int i=0;i<8;++i){
+   auto r=right.removeFromTop(30);
+   xEd[i].setBounds(r.removeFromLeft(52).reduced(1));
+   yEd[i].setBounds(r.removeFromLeft(52).reduced(1));
+   zEd[i].setBounds(r.removeFromLeft(46).reduced(1));
+   delayEd[i].setBounds(r.removeFromLeft(58).reduced(1));
+   gainEd[i].setBounds(r.removeFromLeft(52).reduced(1));
+   polTgl[i].setBounds(r.removeFromLeft(58));
+   stackTgl[i].setBounds(r.reduced(1));}
+  for(int i=0;i<2;++i){
+   auto r=right.removeFromTop(32);
+   stackDelayEd[i].setBounds(r.removeFromLeft(110).reduced(2));
+   stackGainEd[i].setBounds(r.removeFromLeft(110).reduced(2));
+   stackPolTgl[i].setBounds(r.reduced(2));}
+  info.setBounds(right);
+ }
+};
 } // namespace
 
 MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
@@ -301,15 +640,17 @@ MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
   if(sp.valid){size_t bi=0;for(size_t i=1;i<sp.bandDb.size();++i)if(sp.bandDb[i]>sp.bandDb[bi])bi=i;
    txt+=juce::String::fromUTF8("Chống hú: đỉnh RTA ")+juce::String(sp.centerHz[bi],0)+"Hz "+juce::String(sp.bandDb[bi],1)+juce::String::fromUTF8("dBFS, notch đề xuất Q8 -6dB (chỉ cảnh báo, nhập tay).");}
   result.setText(txt,juce::dontSendNotification); juce::SystemClipboard::copyTextToClipboard(txt);};
- subBox.addItemList({"2 sub","4 sub","6 sub","8 sub"},1); subBox.setSelectedId(2);
- subMapButton.onClick=[this]{int n=subBox.getSelectedId()*2; double spacing=1.0,dist=10.0;
-  juce::String txt="SubMap "+juce::String(n)+juce::String::fromUTF8(" sub, cách 1m, khán giả 10m, arc delay: ");
-  double center=dist;
-  for(int i=0;i<n;++i){double x=(i-(n-1)/2.0)*spacing; double d=std::sqrt(dist*dist+x*x);
-   double delayMs=(d-center)/343.0*1000.0;
-   txt+="Sub"+juce::String(i+1)+" "+juce::String(delayMs,2)+"ms | ";}
-  txt+=juce::String::fromUTF8(" (ước lượng hình học, nhập tay DSP)");
-  result.setText(txt,juce::dontSendNotification); juce::SystemClipboard::copyTextToClipboard(txt);};
+ for(int n=2;n<=8;++n)subBox.addItem(juce::String(n)+" sub",n); subBox.setSelectedId(4);
+ subMapButton.setButtonText(juce::String::fromUTF8("SubMap 2D/3D"));
+ subMapButton.onClick=[this]{
+  juce::DialogWindow::LaunchOptions opts;
+  opts.content.setOwned(new SubMapDialog(subBox.getSelectedId()));
+  opts.dialogTitle=juce::String::fromUTF8("SubMap — mô hình điểm nguồn, nhập tay DSP, kiểm chứng TF");
+  opts.dialogBackgroundColour=juce::Colour(0xff202326);
+  opts.escapeKeyTriggersCloseButton=true;
+  opts.useNativeTitleBar=true;
+  opts.resizable=true;
+  opts.launchAsync();};
  autoPeqButton.setButtonText(juce::String::fromUTF8("Auto PEQ (Capture)"));
  autoPeqButton.onClick=[this]{
   if(capture.history.empty()){
