@@ -1,9 +1,164 @@
 #include "MainComponent.h"
 #include "GraphPaint.h"
 #include "MenuBuilder.h"
+#include "Stage6.h"
 #include <numeric>
 #include <cmath>
 #include <functional>
+
+// --- Hop Auto PEQ Giai doan 6: chon 1-8 trace Capture, target Flat/House,
+// before/after du doan, sua/bat-tat tung diem, xuat text/CSV. Chi de xuat
+// nhap tay DSP, khong tu ghi DSP. ---
+namespace {
+struct PeqGraph final:juce::Component{
+ mn::PeqResult* r=nullptr;
+ void paint(juce::Graphics& g)override{
+  auto a=getLocalBounds().toFloat();g.fillAll(juce::Colours::black);
+  g.setColour(juce::Colours::white);g.drawRect(a,1.0f);
+  if(!r||!r->valid){g.drawText(juce::String::fromUTF8("Chọn trace Capture rồi bấm Tính Auto PEQ"),
+    getLocalBounds(),juce::Justification::centred);return;}
+  auto X=[&](double hz){return a.getX()+a.getWidth()*(float)(std::log2(hz/25.0)/std::log2(16000.0/25.0));};
+  auto Y=[&](double db){return a.getY()+a.getHeight()*(float)((12.0-juce::jlimit(-12.0,12.0,db))/24.0);};
+  g.setColour(juce::Colours::darkgrey);g.drawHorizontalLine((int)Y(0),a.getX(),a.getRight());
+  auto line=[&](const std::vector<double>& v,juce::Colour c){
+   juce::Path p;bool started=false;
+   for(size_t i=0;i<r->gridHz.size()&&i<v.size();++i){
+    if(!r->validBand[i]){started=false;continue;}
+    auto pt=juce::Point<float>(X(r->gridHz[i]),Y(v[i]));
+    if(!started){p.startNewSubPath(pt);started=true;}else p.lineTo(pt);}
+   g.setColour(c);g.strokePath(p,juce::PathStrokeType(1.8f));};
+  line(r->targetDb,juce::Colours::orange);
+  line(r->beforeDb,juce::Colours::white);
+  line(r->afterDb,juce::Colours::limegreen);
+  g.setColour(juce::Colours::white);
+  g.drawText(juce::String::fromUTF8("Trắng: trước | Xanh: sau dự đoán | Cam: target"),
+   getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
+ }
+};
+struct AutoPeqDialog final:juce::Component{
+ std::vector<mn::PeqTraceInput> all;
+ std::vector<mn::PeqTraceInput> chosen;
+ mn::PeqResult result; int targetType=0;
+ juce::ToggleButton traceToggles[8];
+ juce::ComboBox targetBox;
+ juce::TextButton runButton,applyButton,exportTextButton,exportCsvButton,closeButton;
+ juce::Label info;
+ PeqGraph graph;
+ juce::ToggleButton pointEnable[8];
+ juce::TextEditor hzEd[8],gainEd[8],qEd[8];
+ explicit AutoPeqDialog(std::vector<mn::PeqTraceInput> traces):all(std::move(traces)){
+  auto U=[](const char*s){return juce::String::fromUTF8(s);};
+  for(size_t i=0;i<all.size()&&i<8;++i){
+   traceToggles[i].setButtonText(all[i].name);
+   traceToggles[i].setToggleState(true,juce::dontSendNotification);
+   addAndMakeVisible(traceToggles[i]);}
+  targetBox.addItemList({"Target Flat 0 dB","Target House +6 dB"},1);
+  targetBox.setSelectedId(1,juce::dontSendNotification);addAndMakeVisible(targetBox);
+  runButton.setButtonText(U("Tính Auto PEQ"));applyButton.setButtonText(U("Áp dụng sửa điểm"));
+  exportTextButton.setButtonText(U("Xuất text"));exportCsvButton.setButtonText("Xuất CSV");
+  closeButton.setButtonText(U("Đóng"));
+  for(auto*b:{&runButton,&applyButton,&exportTextButton,&exportCsvButton,&closeButton})
+   addAndMakeVisible(b);
+  info.setJustificationType(juce::Justification::topLeft);info.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));addAndMakeVisible(info);
+  graph.r=&result;addAndMakeVisible(graph);
+  for(int i=0;i<8;++i){
+   pointEnable[i].setButtonText("PEQ"+juce::String(i+1));
+   addAndMakeVisible(pointEnable[i]);
+   for(auto*e:{&hzEd[i],&gainEd[i],&qEd[i]})addAndMakeVisible(e);
+   hzEd[i].setTextToShowWhenEmpty("Hz",juce::Colours::grey);
+   gainEd[i].setTextToShowWhenEmpty("dB",juce::Colours::grey);
+   qEd[i].setTextToShowWhenEmpty("Q",juce::Colours::grey);}
+  runButton.onClick=[this]{run();};
+  applyButton.onClick=[this]{applyEdits();};
+  exportTextButton.onClick=[this]{exportFile(false);};
+  exportCsvButton.onClick=[this]{exportFile(true);};
+  closeButton.onClick=[this]{
+   if(auto*d=findParentComponentOfClass<juce::DialogWindow>())
+    d->exitModalState(0);};
+  info.setText(U("Chọn 1-8 trace Capture (vị trí mic khác nhau), chọn target, bấm Tính. Chỉ đề xuất nhập tay DSP, không tự ghi DSP."),
+   juce::dontSendNotification);
+  setSize(860,640);
+ }
+ void run(){
+  chosen.clear();
+  for(size_t i=0;i<all.size()&&i<8;++i)
+   if(traceToggles[i].getToggleState())chosen.push_back(all[i]);
+  targetType=targetBox.getSelectedId()-1;
+  result=mn::runAutoPeq(chosen,targetType);
+  if(!result.valid){info.setText(result.error,juce::dontSendNotification);}
+  else refresh();
+  graph.repaint();
+ }
+ void refresh(){
+  for(int i=0;i<8;++i){
+   bool has=i<(int)result.points.size();
+   pointEnable[i].setEnabled(has);hzEd[i].setEnabled(has);
+   gainEd[i].setEnabled(has);qEd[i].setEnabled(has);
+   if(has){auto&p=result.points[(size_t)i];
+    pointEnable[i].setToggleState(p.enabled,juce::dontSendNotification);
+    hzEd[i].setText(juce::String(p.hz,1),juce::dontSendNotification);
+    gainEd[i].setText(juce::String(p.gainDb,2),juce::dontSendNotification);
+    qEd[i].setText(juce::String(p.q,2),juce::dontSendNotification);}}
+  juce::String s=juce::String::fromUTF8("Sai số RMS lệch target trước/sau dự đoán: ")
+   +juce::String(result.rmsBefore,2)+" -> "+juce::String(result.rmsAfter,2)
+   +juce::String::fromUTF8(" dB | lệch lớn nhất ")
+   +juce::String(result.maxDevBefore,1)+" -> "+juce::String(result.maxDevAfter,1)+" dB\n";
+  for(size_t i=0;i<result.traceNames.size();++i)
+   s+=result.traceNames[i]+": "+juce::String(result.traceRmsBefore[i],2)
+     +" -> "+juce::String(result.traceRmsAfter[i],2)+" dB  ";
+  s+="\n";
+  for(auto&w:result.warnings)s+=w+"\n";
+  s+=juce::String::fromUTF8("Sửa Hz/gain/Q hoặc tắt từng điểm rồi bấm Áp dụng sửa điểm. Nhập tay vào DSP, đo lại sau khi nhập.");
+  info.setText(s,juce::dontSendNotification);
+ }
+ void applyEdits(){
+  if(!result.valid)return;
+  for(size_t i=0;i<result.points.size()&&i<8;++i){
+   auto&p=result.points[i];
+   p.enabled=pointEnable[i].getToggleState();
+   p.hz=juce::jlimit(25.0,16000.0,hzEd[i].getText().getDoubleValue());
+   p.gainDb=juce::jlimit(-12.0,6.0,gainEd[i].getText().getDoubleValue());
+   p.q=juce::jlimit(0.4,12.0,qEd[i].getText().getDoubleValue());}
+  mn::recomputePeqPrediction(result,chosen,targetType);
+  refresh();graph.repaint();
+ }
+ void exportFile(bool csv){
+  if(!result.valid){info.setText(juce::String::fromUTF8("Chưa tính Auto PEQ"),
+   juce::dontSendNotification);return;}
+  applyEdits();
+  auto txt=csv?mn::peqExportCsv(result):mn::peqExportText(result);
+  juce::SystemClipboard::copyTextToClipboard(txt);
+  auto f=juce::File::getCurrentWorkingDirectory()
+    .getChildFile(csv?"auto-peq.csv":"auto-peq.txt");
+  f.replaceWithText(txt);
+  info.setText(juce::String::fromUTF8("Đã xuất ")+f.getFullPathName()
+   +juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP."),
+   juce::dontSendNotification);
+ }
+ void resized()override{
+  auto a=getLocalBounds().reduced(8);
+  auto top=a.removeFromTop(120);
+  for(size_t i=0;i<all.size()&&i<8;++i)
+   traceToggles[i].setBounds(top.removeFromTop(14));
+  auto row=a.removeFromTop(34);
+  targetBox.setBounds(row.removeFromLeft(220).reduced(2));
+  runButton.setBounds(row.removeFromLeft(150).reduced(2));
+  applyButton.setBounds(row.removeFromLeft(170).reduced(2));
+  exportTextButton.setBounds(row.removeFromLeft(110).reduced(2));
+  exportCsvButton.setBounds(row.removeFromLeft(110).reduced(2));
+  closeButton.setBounds(row.reduced(2));
+  graph.setBounds(a.removeFromTop(190));
+  for(int i=0;i<8;++i){
+   auto r=a.removeFromTop(26);
+   pointEnable[i].setBounds(r.removeFromLeft(90));
+   hzEd[i].setBounds(r.removeFromLeft(140).reduced(2));
+   gainEd[i].setBounds(r.removeFromLeft(140).reduced(2));
+   qEd[i].setBounds(r.removeFromLeft(140).reduced(2));}
+  info.setBounds(a);
+ }
+};
+} // namespace
+
 MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
  setLookAndFeel(&suiteLaf); setWantsKeyboardFocus(true);
  // Nhan nut tieng Viet dat bang fromUTF8 (khai bao trong .h gay mojibake run93).
@@ -155,21 +310,25 @@ MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
    txt+="Sub"+juce::String(i+1)+" "+juce::String(delayMs,2)+"ms | ";}
   txt+=juce::String::fromUTF8(" (ước lượng hình học, nhập tay DSP)");
   result.setText(txt,juce::dontSendNotification); juce::SystemClipboard::copyTextToClipboard(txt);};
+ autoPeqButton.setButtonText(juce::String::fromUTF8("Auto PEQ (Capture)"));
  autoPeqButton.onClick=[this]{
-  auto& fr=capture.hasCapture?capture.current:lastTF;
-  if(!fr.valid){result.setText(juce::String::fromUTF8("Auto PEQ: chưa có TF/Capture"),juce::dontSendNotification);return;}
-  struct P{double hz,gain,q;}; std::vector<P> pts; double boost=0;
-  for(size_t i=1;i+1<fr.centerHz.size()&&pts.size()<8;++i){
-   if(fr.coherence[i]<0.5)continue; double dev=fr.magDb[i];
-   bool peak=std::abs(dev)>=2.0&&std::abs(dev)>=std::abs(fr.magDb[i-1])&&std::abs(dev)>=std::abs(fr.magDb[i+1]);
-   if(!peak)continue; double gain=juce::jlimit(-12.0,6.0,-dev);
-   if(gain>0){if(boost+gain>3.5)gain=3.5-boost; if(gain<=0.2)continue; boost+=gain;}
-   pts.push_back({fr.centerHz[i],gain,2.0}); i+=2;}
-  juce::String txt="Auto PEQ ("+juce::String((int)pts.size())+juce::String::fromUTF8(" điểm, chỉ nhập tay DSP): ");
-  for(auto&pt:pts)txt+=juce::String(pt.hz,0)+"Hz "+juce::String(pt.gain,1)+"dB Q"+juce::String(pt.q,1)+" | ";
-  if(pts.empty())txt+=juce::String::fromUTF8("không điểm nào lệch >=2dB với Coherence>=50%");
-  result.setText(txt,juce::dontSendNotification);
-  juce::SystemClipboard::copyTextToClipboard(txt);};
+  if(capture.history.empty()){
+   result.setText(juce::String::fromUTF8("Auto PEQ: chưa có trace Capture. Chụp TF ở 1-8 vị trí mic trước (không dùng TF live)"),
+    juce::dontSendNotification);return;}
+  std::vector<mn::PeqTraceInput> traces;
+  size_t start=capture.history.size()>8?capture.history.size()-8:0;
+  for(size_t i=start;i<capture.history.size();++i){
+   juce::String name=i<capture.histMeta.size()&&capture.histMeta[i].isNotEmpty()
+    ?capture.histMeta[i]:juce::String::fromUTF8("Trace ")+juce::String((int)i+1);
+   traces.push_back({name,capture.history[i]});}
+  juce::DialogWindow::LaunchOptions opts;
+  opts.content.setOwned(new AutoPeqDialog(std::move(traces)));
+  opts.dialogTitle=juce::String::fromUTF8("Auto PEQ — chỉ đề xuất nhập tay DSP");
+  opts.dialogBackgroundColour=juce::Colour(0xff202326);
+  opts.escapeKeyTriggersCloseButton=true;
+  opts.useNativeTitleBar=true;
+  opts.resizable=true;
+  opts.launchAsync();};
  polarityButton.onClick=[this]{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
   auto w=engine.scopeRing().window(8192,0.0,false);
   auto pr=mn::polarityCheck(w.first,w.second,engine.tfSettings[i].delayMs,48000);
