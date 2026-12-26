@@ -626,7 +626,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
             && fr.mag.getHeight() > fr.lin.getHeight()
             && fr.lin.getBottom() < fr.phase.getY()
             && fr.phase.getBottom() < fr.mag.getY()
-            && tfPlotArea(fr.mag, true).getX() - frame.getX() == 52
+            && tfPlotArea(fr.mag, true).getX() - fr.mag.getX() == 52
             && fr.mag.getBottom() - tfPlotArea(fr.mag, true).getBottom() == 28
             && std::abs(tfHzToFrac(1000) - std::log(50.0) / std::log(1000.0)) < 1e-9;
         // Ve TF chua co du lieu ca 2 skin: 3 khung truc/luoi/hint,
