@@ -69,3 +69,16 @@ Phím không cướp khi đang gõ trong ô chữ; Space không cướp khi ô c
 | Đóng khung TF | Nút X góc trái trên khung TF ẩn khung (Oscilloscope full), nút +TF hiện lại | — |
 
 Giới hạn thật: IR là suy từ TF dải Oct hiện tại, chưa phải đo IR FFT dài/RT60/STI như Impulse Mode đầy đủ của Suite; SPL chưa calibrator nên chỉ tương đối; preset/tab lưu trong phiên, chưa ghi settings.json. Lõi đo không đổi. Kiểm tra tĩnh ngoặc đạt; chưa CI/ảnh thật bản này.
+
+## Gộp sửa sau Bé Yêu KHÔNG ĐẠT run93 (2026-12-26)
+
+1. **Cửa sổ vừa 1024×768**: mặc định 1000×720 (trước 1180×860 bị cắt), giới hạn co giãn tối thiểu 760×540, Data/Ctrl Bar kẹp 140–220px (dưới 900px bề ngang tối đa 150px), menu/tab co theo bề ngang, Command Bar chia đều — layout co giãn, bars cuộn dọc không tràn.
+2. **Hết mojibake nhãn nút**: mọi nhãn nút tiếng Việt khai báo trong `MainComponent.h` đã bỏ initializer chuỗi thô, đặt trong constructor bằng `juce::String::fromUTF8`. Cảnh báo chọn thiết bị khác clock viết lại đủ dấu.
+3. **Selftest mở rộng Capture/session/UI**: lưu-nạp CaptureStore giữ trace/meta/ẩn-hiện; chọn trace hợp lệ/không hợp lệ, ẩn/hiện trace chọn (logic `CaptureStore::toggleVisible/setVisible/visibleCount` tách khỏi UI, test không cần cửa sổ), xóa trace chọn/index sai, trần 32 trace, xóa tất cả; đồng bộ UI mode/skin/thang dB, tab đang chọn/tên tab, View Preset 1, session 2 trace 1 ẩn qua lưu-nạp settings; UI/preset ngoài khoảng bị từ chối. Log PASS/FAIL từng dòng.
+4. **Tách UiTheme**: `Source/UiTheme.h/.cpp` chứa SuiteLookAndFeel + hằng màu Suite, đã thêm vào CMake; MainComponent chỉ dùng theme.
+5. **Preset/tab/UI lưu settings**: schema mở rộng 14 trường UI + 9 tab×5 + 9 preset×13, kiểm tra kiểu/khoảng/quan hệ (dB trên>dưới, FMax>2×FMin, activeTab<tabCount), đếm trường đúng 187+21×4+6×trace. Settings cũ thiếu schemaVersion/trường mới được chuyển đổi: điền mặc định trường thiếu, giữ nguyên dữ liệu cũ (engines/Capture), giá trị sai khoảng/trường lạ vẫn từ chối; nạp báo rõ đã chuyển đổi.
+6. **Giới hạn IR/SPL ghi rõ**: IR suy từ TF hiện tại, chưa phải IR đo trực tiếp sweep/MLS, độ phân giải theo dải TF; SPL A/C/Z tương đối theo dBFS, chưa calibrator, Cal Offset 0, chưa phải SPL tuyệt đối.
+7. **Hiệu năng**: selftest đo thời gian compute Spectrum 1/6 Oct FFT8192, TF 1/6 Oct Avg16 (trung bình 10 lần) và validate settings (100 lần), ghi dòng `PERF ... ms/lan` vào selftest.log; số đo trên máy chạy selftest, chưa phải số máy yếu/Windows thật của Nguyen.
+8. **Ảnh skin sáng**: workflow CI chụp thêm `screenshot-light.png` bằng exe `--lightskin` + `screenshot-light-status.txt`; runner không chụp được thì status ghi rõ, không ảnh minh họa thay thế.
+
+Lõi đo/driver không đổi. Kiểm tra tĩnh: ngoặc cân bằng, header không còn chuỗi tiếng Việt thô, YAML workflow parse đạt, đếm trường schema khớp. Chưa CI bản gộp này, chưa ảnh thật/DPI/Windows/UMC204HD/loa thật; JUCE 8.0.12 tạm + assertions tắt còn nợ.

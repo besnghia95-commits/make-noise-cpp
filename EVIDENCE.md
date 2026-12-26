@@ -77,3 +77,11 @@ CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu
 - Menu lồng đúng nhà: File lưu/nạp/ASCII/xóa/thoát; Config▸I-O/Measurement/Generator; Options Oct/Weighting/FFT; View thanh/màn/meters/SPL; Command lệnh đo/dB/Auto PEQ/Giao Thoa/SubMap/cực tính/Golden; Window tab/màn; Help phím tắt/giới thiệu. Mọi mục nối xử lý thật, mục đang chọn có tick.
 - Phím tắt Suite cho chức năng đã có: B/O/A/U, S/R, T, Space/Shift+Space, V, L, G, Ctrl+S/Ctrl+T thêm engine, Ctrl+↑/↓ + Y/Ctrl+Y lệch dB, E/Shift+E, K, Alt+A/G/N, F1. Không cướp phím khi gõ ô chữ; Space nhường ô chọn.
 - Sửa kèm: nạp specColor giữ màu Spectrum đã lưu (không ghi đè bằng tfColor), nhãn SPL có dấu. Đã dựng thật: Impulse I (IR suy từ TF, trống khi chưa TF), SPL Alt+H (A/C/Z+LAeq+Peak tương đối), Peak Hold P, Locked Cursor Ctrl+click/Ctrl+P/Ctrl+X + zoom =/−, Ctrl+=/−, mũi tên, Preset 1–9/Shift+1–9, Skin Sáng/Tối Ctrl+Shift+X, Graph Settings ⚙/Alt+S chỉnh thang thật, Data ☰ sắp xếp/ẩn/hiện/ASCII/xóa + tìm lọc trace, + tab nhớ trạng thái riêng, X đóng/+TF hiện khung TF. Giới hạn: IR chưa FFT dài/RT60/STI, SPL tương đối chưa calibrator, preset/tab trong phiên chưa lưu settings. Lõi đo không đổi; ngoặc cân bằng; chưa CI.
+
+## Gộp sửa run93 (2026-12-26)
+- Cửa sổ mặc định 1000×720 vừa 1024×768 không cắt; resize tối thiểu 760×540; bars 140–220px cuộn dọc, menu/tab/Command co giãn theo bề ngang.
+- Nhãn nút tiếng Việt trong MainComponent.h bỏ initializer thô (mojibake), đặt bằng String::fromUTF8 trong constructor; cảnh báo thiết bị khác clock đủ dấu.
+- Selftest: Capture thêm/chọn/ẩn/hiện/xóa/trần 32/xóa tất cả + lưu-nạp giữ meta/ẩn-hiện; UI/preset/tab/session đồng bộ qua settings; settings cũ thiếu schemaVersion chuyển đổi mặc định giữ dữ liệu, sai khoảng vẫn từ chối; PERF Spectrum/TF compute + validate settings ghi ms vào log.
+- Tách Source/UiTheme.h/.cpp (SuiteLookAndFeel + màu Suite) + CMake. Schema thêm UI 14 + tab 9×5 + preset 9×13 trường có kiểm tra khoảng/quan hệ; tổng trường 187+84+6×trace.
+- IR giới hạn: suy từ TF, chưa đo trực tiếp sweep/MLS. SPL giới hạn: tương đối dBFS, chưa calibrator, Cal Offset 0.
+- Workflow chụp thêm screenshot-light.png qua --lightskin + status riêng. Chưa CI/ảnh thật/DPI/máy thật bản này.
