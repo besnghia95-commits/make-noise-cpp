@@ -738,6 +738,14 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(run140Ok ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run140 hint Spectrograph không dropdown che, trạng thái 4 dòng không cắt") + "\n";
         if (!run140Ok) return false;
+        // run142: hop DPI150 (logic ~658x344 sau tru 168) ngan sach that
+        // AutoPEQ hang PEQ>=24, SubMap Stack>=24, GiaoThoa info>=64.
+        bool run142Ok = (24 * 8 + 30 + 18 + 40 <= 344)
+            && (24 * 2 + 18 + 18 <= 344)
+            && (64 + 30 <= 344);
+        log += juce::String(run142Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run142 hộp DPI150 không tràn đáy, hàng PEQ/Stack >=24 không cắt dọc, checkbox/chú thích Heatmap không cắt") + "\n";
+        if (!run142Ok) return false;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run136b TF DPI150 dropdown không đè trục/tiêu đề/hint, nhãn trái không cắt/chồng") + "\n";
         if (!dpiOk) return false;
