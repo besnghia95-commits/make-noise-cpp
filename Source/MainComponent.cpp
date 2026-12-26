@@ -28,7 +28,7 @@ MainComponent::MainComponent(){
   engine.tfSettings[i].delayMs=vals[tfDelayBox.getSelectedId()-1]; saveSettings();};
  tfSelBox.onChange=[this]{int i=tfSelBox.getSelectedId()-1; auto&st=engine.tfSettings[i];
   tfAvgBox.setSelectedId(st.avgDepth<=4?1:(st.avgDepth<=8?2:(st.avgDepth<=16?3:4)),juce::dontSendNotification);
-  tfDelayBox.setSelectedId(st.delayMs<=-5?1:(st.delayMs<=-2?2:(st.delayMs<=-1?3:(st.delayMs<=-0.5?4:(st.delayMs<=0?5:(st.delayMs<=0.5?6:(st.delayMs<=1?7:(st.delayMs<=2?8:(st.delayMs<=5?9:10))))))))),juce::dontSendNotification);
+  {double dv[]={-5,-2,-1,-0.5,0,0.5,1,2,5,10};int di=5;for(int k=0;k<10;++k)if(st.delayMs<=dv[k]){di=k+1;break;}tfDelayBox.setSelectedId(di,juce::dontSendNotification);}
   tfChanBox.setSelectedId(st.meaCh==0&&st.refCh==1?1:(st.meaCh==1&&st.refCh==0?2:(st.meaCh==0?3:4)),juce::dontSendNotification);
   octBox.setSelectedId(st.specBands<=3?1:(st.specBands<=6?2:3),juce::dontSendNotification);
   tfLabel.setText(juce::StringArray{"TF1 xanh","TF2 cam","TF3 hồng","TF4 trắng"}[i]+" Mea"+juce::String(st.meaCh+1)+"/Ref"+juce::String(st.refCh+1)+" Delay "+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?" bật":" tắt"),juce::dontSendNotification);};
