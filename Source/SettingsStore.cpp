@@ -5,6 +5,36 @@
 #include <chrono>
 #include <cmath>
 #include <initializer_list>
+#if JUCE_WINDOWS
+ #include <windows.h>
+ #include <psapi.h>
+#endif
+namespace {
+// CPU/RAM tien trinh selftest (run98): Windows GetProcessTimes +
+// GetProcessMemoryInfo; nen khac tra -1 va log ghi ro khong do duoc.
+double processCpuSeconds() {
+#if JUCE_WINDOWS
+    FILETIME c, e, k, u;
+    if (!GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) return -1.0;
+    auto toSec = [](const FILETIME& f) {
+        ULARGE_INTEGER v; v.LowPart = f.dwLowDateTime; v.HighPart = f.dwHighDateTime;
+        return (double)v.QuadPart / 10000000.0; // 100ns -> s
+    };
+    return toSec(k) + toSec(u);
+#else
+    return -1.0;
+#endif
+}
+double processRamMb() {
+#if JUCE_WINDOWS
+    PROCESS_MEMORY_COUNTERS pmc{};
+    if (!GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) return -1.0;
+    return (double)pmc.WorkingSetSize / (1024.0 * 1024.0);
+#else
+    return -1.0;
+#endif
+}
+} // namespace
 
 namespace mn {
 
@@ -608,6 +638,37 @@ bool settingsSelfTest(juce::String& log) {
         log += "PERF Settings validate: " + juce::String(valMs, 3) + " ms/lan\n";
         check(juce::String::fromUTF8("hiệu năng validate settings hợp lệ"),
               std::isfinite(valMs) && valMs < 1000.0);
+        // Khoi dong logic (khong cua so/thiet bi): dung engine + prepare +
+        // validate settings, trung binh 10 lan. Khong phai thoi gian mo cua so.
+        t0 = Clock::now();
+        for (int i = 0; i < 10; ++i) {
+            SpectrumEngine s2; s2.prepare(48000);
+            TFEngine t2; t2.prepare(48000);
+            (void)SettingsStore::validate(good);
+        }
+        double startupMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / 10.0;
+        log += "PERF Startup logic (engine prepare + validate, khong cua so/thiet bi): "
+             + juce::String(startupMs, 2) + " ms/lan\n";
+        check(juce::String::fromUTF8("thời gian khởi động logic hợp lệ"),
+              std::isfinite(startupMs) && startupMs < 5000.0);
+        // FPS repaint uoc luong tu compute: 1000/(Spectrum+TF ms); UI timer
+        // 20Hz nen FPS thuc te <=20 ke ca compute nhanh hon. Khong phai do repaint that.
+        double computeMs = specMs + tfMs;
+        double fpsEst = computeMs > 0 ? 1000.0 / computeMs : 0.0;
+        log += "PERF FPS repaint uoc luong tu compute Spectrum+TF: " + juce::String(fpsEst, 1)
+             + " fps (compute " + juce::String(computeMs, 2)
+             + " ms/khung; timer UI 20Hz nen thuc te <=20 fps, chua do repaint that)\n";
+        check(juce::String::fromUTF8("FPS repaint ước lượng hợp lệ"),
+              std::isfinite(fpsEst) && fpsEst > 0.0);
+        // CPU/RAM tien trinh tai thoi diem cuoi selftest.
+        double cpuSec = processCpuSeconds();
+        double ramMb = processRamMb();
+        log += "PERF Process CPU time (kernel+user tu luc khoi dong selftest): "
+             + (cpuSec >= 0 ? juce::String(cpuSec, 2) + " s" : juce::String("khong do duoc tren nen nay")) + "\n";
+        log += "PERF Process RAM working set: "
+             + (ramMb >= 0 ? juce::String(ramMb, 1) + " MB" : juce::String("khong do duoc tren nen nay")) + "\n";
+        check(juce::String::fromUTF8("CPU/RAM tiến trình đo được hoặc ghi rõ không đo được"),
+              (cpuSec >= 0 && ramMb > 0) || (cpuSec < 0 && ramMb < 0));
     }
 
     dir.deleteRecursively();

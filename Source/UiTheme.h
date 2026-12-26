@@ -14,6 +14,12 @@ inline constexpr juce::uint32 readoutOrange = 0xffffa300;
 inline constexpr juce::uint32 dataGreen = 0xff009b05;
 inline constexpr juce::uint32 lightPanel = 0xffe8eaec;
 inline constexpr juce::uint32 lightBackground = 0xffdfe3e6;
+inline constexpr juce::uint32 lightDataBar = 0xfff2f4f6;
+inline constexpr juce::uint32 lightCtrlBar = 0xffe8eaec;
+inline constexpr juce::uint32 lightTab = 0xffd5dbe1;
+inline constexpr juce::uint32 lightButton = 0xfff4f6f8;
+inline constexpr juce::uint32 lightField = 0xffffffff;
+inline constexpr juce::uint32 lightText = 0xff11151a;
 } // namespace mn::ui
 
 struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
@@ -24,3 +30,8 @@ struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool over, bool down) override;
 };
+namespace mn::ui {
+// Ap skin de quy len cay component (nut/nhan/combo/editor/slider).
+// cursorLabel (readout cam) duoc giu nguyen mau rieng.
+void applySkinToTree(juce::Component& root, bool light, juce::Component* keepReadout);
+} // namespace mn::ui
