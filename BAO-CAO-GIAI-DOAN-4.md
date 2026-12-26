@@ -93,3 +93,31 @@ Lõi đo/driver không đổi. Kiểm tra tĩnh: ngoặc cân bằng, header kh�
 6. **Nợ ghi rõ**: IR suy từ TF hiện tại, chưa IR đo trực tiếp sweep/MLS/FFT dài/RT60/STI; SPL A/C/Z tương đối dBFS, chưa calibrator, Cal Offset 0, chưa SPL tuyệt đối; JUCE 8.0.12 tạm trái chốt JUCE mới nhất (9.0.4 từng jassert CI run3, nguyên nhân chưa rõ), `JUCE_DISABLE_ASSERTIONS=1` còn tồn, giấy phép JUCE chưa đóng; compute/repaint còn trên UI thread (engine phụ luân phiên), chưa số đo máy yếu thật; chưa Windows/UMC204HD/loa thật, test máy thật dồn bản 100%.
 
 Lõi đo/driver không đổi. Chưa CI bản gộp này, chưa ảnh thật DPI/skin sáng bản này.
+
+## Gộp sửa sau Bé Yêu KHÔNG ĐẠT run102 (2026-12-26)
+
+1. **Tách MenuBuilder**: `Source/MenuBuilder.h/.cpp` dựng toàn bộ menu File/Config/Options/View/Command/Window/Help từ `MenuState` (ảnh chụp trạng thái: mục ô chọn backend/generator/oct/weighting/FFT, engine/mode/skin/thanh/preset), trả id qua callback; `MainComponent::showMenu` chỉ gom trạng thái, `handleMenuId` giữ nguyên xử lý id cũ. Không đổi id/tick/phím tắt menu.
+2. **Tách GraphPaint**: `Source/GraphPaint.h/.cpp` vẽ RTA/Spectrograph, Oscilloscope Mea/Ref, TF Magnitude/Phase/trace đã chụp, Impulse/SPL, Locked Cursor, meter 2 dòng từ `GraphPaintState`; `MainComponent::paint` chỉ gom trạng thái rồi gọi `paintGraphs`. Hành vi vẽ giữ nguyên, lõi đo không đổi.
+3. **MainComponent giảm rõ**: 806 → 683 dòng. Module UI hiện có: UiTheme, CommandBar, MenuBuilder, GraphPaint + SettingsStore/CaptureStore. CMake đã thêm MenuBuilder.cpp/GraphPaint.cpp.
+4. **Selftest repaint thật offscreen**: `graphPaintPerfSelfTest` vẽ `paintGraphs` vào `juce::Image` 1000×720 (dữ liệu tổng hợp ghi rõ: 61 dải RTA, Spectrograph 120 hàng, TF 61 điểm, 4 engine, 8 trace, scope 1024 mẫu), đo ms/lần + FPS paint cho Spectrum (20 lần), TF (20 lần), Impulse/SPL (20 lần), kiểm tra ảnh không trắng (đếm màu phân biệt bước 16px, PASS khi >4). Dòng `PERF Paint offscreen ...` trong selftest.log.
+5. **Tải CPU compute lặp**: Spectrum+TF compute liên tục 50 khung, ms/khung, compute+paint ms/khung và tải ước lượng % một lõi CPU ở nhịp UI 20Hz (compute/paint hiện trên UI thread).
+6. **Display latency ước lượng, ghi rõ giả định**: chờ timer 20Hz trung bình 25ms + compute + paint + buffer giả định 512 mẫu/48000Hz = 10,67ms. **Không phải đo màn hình thật**: chưa gồm compositor Windows, màn hình, driver; máy thật test cuối bản 100%.
+7. **Workflow chụp 6 ảnh DPI**: `screenshot-dpi{100,125,150}-{dark,light}.png` + status từng ảnh (kích thước, byte, số màu mẫu; gần một màu thì cảnh báo rõ). DPI mô phỏng qua Desktop global scale, **không phải DPI Windows thật/per-monitor**, chưa kiểm chứng DPI 150% trên máy Nguyen.
+
+### Bảng đối chiếu trình Bé Yêu (điền sau CI, không bịa số)
+
+| Hạng mục | Bằng chứng phải trình | Trạng thái |
+|---|---|---|
+| CI run + commit | Link run, commit từng file | Chờ CI bản gộp run102 |
+| Artifact/digest | Tên artifact, dung lượng exe, sha256 digest nguyên văn trang run | Chờ CI |
+| selftest.log | Dòng PASS/FAIL + `PERF Paint offscreen`, `PERF CPU tai compute lap`, `PERF Display latency UOC LUONG`, dòng tổng `SELFTEST PASS .../paint-offscreen` | Chờ CI chạy exe --selftest |
+| Ảnh thật | screenshot-stage.png + screenshot-light.png + 6 ảnh DPI tối/sáng + status từng ảnh | Chờ CI chụp |
+| Mã nguồn | MenuBuilder.h/.cpp, GraphPaint.h/.cpp, MainComponent.h/.cpp, SettingsStore.cpp, CMakeLists.txt, workflow | Đã sửa local, kiểm tra tĩnh ngoặc/YAML đạt |
+
+### Nợ ghi rõ
+- IR suy từ TF hiện tại, chưa IR đo trực tiếp sweep/MLS/FFT dài/RT60/STI.
+- SPL A/C/Z tương đối dBFS, chưa calibrator, Cal Offset 0, chưa SPL tuyệt đối.
+- JUCE 8.0.12 tạm trái chốt JUCE mới nhất (9.0.4 từng jassert CI run3, nguyên nhân chưa rõ), `JUCE_DISABLE_ASSERTIONS=1` còn tồn, giấy phép JUCE chưa đóng.
+- Compute/paint còn trên UI thread; số hiệu năng selftest trên máy CI, chưa máy yếu/Windows/UMC204HD/loa thật của Nguyen; test máy thật dồn bản 100%.
+
+Lõi đo/driver không đổi. Chưa CI bản gộp này.

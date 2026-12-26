@@ -93,3 +93,10 @@ CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu
 - Selftest PERF thêm: CPU time tiến trình (GetProcessTimes), RAM working set (GetProcessMemoryInfo/psapi), khởi động logic (engine prepare+validate x10, không cửa sổ/thiết bị), FPS repaint ước lượng 1000/(Spectrum+TF ms) + ghi timer UI 20Hz/thực tế ≤20/chưa đo repaint thật. Số trên máy CI, chưa máy yếu thật.
 - Tách Source/CommandBar.h/.cpp + CMake; MainComponent chỉ gán onClick.
 - Nợ: IR suy từ TF chưa sweep/MLS/RT60/STI; SPL tương đối chưa calibrator Cal Offset 0; JUCE 8.0.12 tạm + JUCE_DISABLE_ASSERTIONS=1 + giấy phép chưa đóng; UI thread compute/repaint; chưa Windows/UMC204HD/loa thật. Lõi đo không đổi; chưa CI.
+
+## Gộp sửa run102 (2026-12-26)
+- Tách Source/MenuBuilder.h/.cpp (dựng menu từ MenuState + callback id, handleMenuId giữ xử lý cũ) và Source/GraphPaint.h/.cpp (vẽ RTA/Spectrograph/Scope/TF/Impulse/SPL/Locked Cursor/meter từ GraphPaintState); MainComponent 806→683 dòng, paint/showMenu chỉ gom trạng thái. CMake thêm 2 .cpp. Lõi đo không đổi.
+- Selftest: graphPaintPerfSelfTest vẽ paintGraphs vào juce::Image offscreen 1000x720 dữ liệu tổng hợp (61 dải, Spectrograph 120 hàng, TF 61 điểm, 4 engine, 8 trace, scope 1024), đo ms/FPS paint Spectrum/TF/Impulse-SPL, đếm màu phân biệt chống ảnh trắng; CPU compute lặp Spectrum+TF 50 khung + tải % 1 lõi ở 20Hz; display latency ước lượng = 25ms chờ timer + compute + paint + buffer giả định 512/48000, ghi rõ không đo màn hình/compositor/driver thật.
+- Workflow: chụp 6 ảnh screenshot-dpi{100,125,150}-{dark,light}.png + status từng ảnh (byte/màu mẫu/cảnh báo một màu); DPI mô phỏng global scale, không phải DPI Windows thật/per-monitor.
+- Báo cáo có bảng đối chiếu CI/commit/digest/selftest.log/ảnh trình Bé Yêu, điền sau CI không bịa số.
+- Nợ: IR suy từ TF chưa sweep/MLS/RT60/STI; SPL tương đối chưa calibrator Cal Offset 0; JUCE 8.0.12 tạm + JUCE_DISABLE_ASSERTIONS=1 + giấy phép chưa đóng; UI thread compute/paint; chưa Windows/UMC204HD/loa/máy yếu thật. Kiểm tra tĩnh ngoặc/YAML đạt; chưa CI.
