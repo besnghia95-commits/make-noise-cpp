@@ -85,3 +85,11 @@ CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu
 - Tách Source/UiTheme.h/.cpp (SuiteLookAndFeel + màu Suite) + CMake. Schema thêm UI 14 + tab 9×5 + preset 9×13 trường có kiểm tra khoảng/quan hệ; tổng trường 187+84+6×trace.
 - IR giới hạn: suy từ TF, chưa đo trực tiếp sweep/MLS. SPL giới hạn: tương đối dBFS, chưa calibrator, Cal Offset 0.
 - Workflow chụp thêm screenshot-light.png qua --lightskin + status riêng. Chưa CI/ảnh thật/DPI/máy thật bản này.
+
+## Gộp sửa run98 (2026-12-26)
+- Skin sáng: Data #F2F4F6/Ctrl #E8EAEC/tab #D5DBE1/Command #E8EAEC/nút #F4F6F8/ô trắng/chữ #11151A; applySkin đệ quy nút/nhãn/combo/editor/slider + tiêu đề Data/Ctrl/title; menu xám chữ đen; đồ thị đen giữ nguyên.
+- Meter 2 dòng rút gọn font 12, 40px, màu theo skin, không cắt.
+- DPI mô phỏng --dpi100/125/150 (Desktop global scale, cửa sổ logic chia scale), workflow chụp screenshot-dpi100/125/150.png + status; giới hạn: không phải DPI Windows thật/per-monitor, chưa máy Nguyen.
+- Selftest PERF thêm: CPU time tiến trình (GetProcessTimes), RAM working set (GetProcessMemoryInfo/psapi), khởi động logic (engine prepare+validate x10, không cửa sổ/thiết bị), FPS repaint ước lượng 1000/(Spectrum+TF ms) + ghi timer UI 20Hz/thực tế ≤20/chưa đo repaint thật. Số trên máy CI, chưa máy yếu thật.
+- Tách Source/CommandBar.h/.cpp + CMake; MainComponent chỉ gán onClick.
+- Nợ: IR suy từ TF chưa sweep/MLS/RT60/STI; SPL tương đối chưa calibrator Cal Offset 0; JUCE 8.0.12 tạm + JUCE_DISABLE_ASSERTIONS=1 + giấy phép chưa đóng; UI thread compute/repaint; chưa Windows/UMC204HD/loa thật. Lõi đo không đổi; chưa CI.

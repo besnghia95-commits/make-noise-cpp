@@ -82,3 +82,14 @@ Giới hạn thật: IR là suy từ TF dải Oct hiện tại, chưa phải đo
 8. **Ảnh skin sáng**: workflow CI chụp thêm `screenshot-light.png` bằng exe `--lightskin` + `screenshot-light-status.txt`; runner không chụp được thì status ghi rõ, không ảnh minh họa thay thế.
 
 Lõi đo/driver không đổi. Kiểm tra tĩnh: ngoặc cân bằng, header không còn chuỗi tiếng Việt thô, YAML workflow parse đạt, đếm trường schema khớp. Chưa CI bản gộp này, chưa ảnh thật/DPI/Windows/UMC204HD/loa thật; JUCE 8.0.12 tạm + assertions tắt còn nợ.
+
+## Gộp sửa sau Bé Yêu KHÔNG ĐẠT run98 (2026-12-26)
+
+1. **Skin sáng đọc được**: panel trái Data Bar `#F2F4F6`, Ctrl Bar `#E8EAEC`, tab `#D5DBE1`, Command Bar `#E8EAEC`, nút `#F4F6F8`, ô chọn/ô chữ trắng, chữ `#11151A`; `applySkin` đệ quy mọi nút/nhãn/ô chọn/ô chữ/slider (kể cả ngoài Data/Ctrl), tiêu đề Data/Ctrl/title sáng theo panel, menu giữ xám `#A5A5A5` chữ đen. Đồ thị vẫn đen như Suite.
+2. **Meter không cắt**: rút gọn 2 dòng (In1/In2; Out/Frames/Xrun/Pink), font 12, dành 40px trên result, màu chữ theo skin (sáng: chữ tối).
+3. **DPI mô phỏng**: exe nhận `--dpi100/--dpi125/--dpi150` (hoặc `--scale125/150`) đặt JUCE Desktop global scale, cửa sổ logic chia theo scale để chụp CI 1024×768 không cắt; workflow chụp `screenshot-dpi100/125/150.png` (kèm `--lightskin`) + status từng mức. **Giới hạn**: đây là phóng toàn cục mô phỏng, không phải DPI Windows thật/per-monitor, chưa kiểm chứng DPI 150% trên máy Nguyen.
+4. **Selftest hiệu năng mở rộng**: thêm CPU time tiến trình (GetProcessTimes kernel+user), RAM working set (GetProcessMemoryInfo, link psapi), thời gian khởi động logic (dựng Spectrum/TF engine + prepare + validate settings, trung bình 10 lần, không cửa sổ/thiết bị), FPS repaint ước lượng = 1000/(ms Spectrum+TF compute) kèm ghi rõ timer UI 20Hz nên thực tế ≤20 fps và chưa đo repaint thật. Cách đo ghi ngay trong từng dòng `PERF` của selftest.log; số đo trên máy chạy selftest (CI), chưa phải máy yếu/Windows thật của Nguyen.
+5. **Tách lớp UI modular**: `Source/CommandBar.h/.cpp` (10 nút Command Bar: tên/tooltip/bố cục/skin), CMake đã thêm; MainComponent chỉ gán onClick và gọi `commandBar.applySkin/setBounds`, giảm phần giao diện trong MainComponent. Trước đó đã có UiTheme/SettingsStore/CaptureStore.
+6. **Nợ ghi rõ**: IR suy từ TF hiện tại, chưa IR đo trực tiếp sweep/MLS/FFT dài/RT60/STI; SPL A/C/Z tương đối dBFS, chưa calibrator, Cal Offset 0, chưa SPL tuyệt đối; JUCE 8.0.12 tạm trái chốt JUCE mới nhất (9.0.4 từng jassert CI run3, nguyên nhân chưa rõ), `JUCE_DISABLE_ASSERTIONS=1` còn tồn, giấy phép JUCE chưa đóng; compute/repaint còn trên UI thread (engine phụ luân phiên), chưa số đo máy yếu thật; chưa Windows/UMC204HD/loa thật, test máy thật dồn bản 100%.
+
+Lõi đo/driver không đổi. Chưa CI bản gộp này, chưa ảnh thật DPI/skin sáng bản này.

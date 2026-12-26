@@ -12,7 +12,7 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 8" COMPANY_NAME "Make Noise")
 juce_generate_juce_header(MakeNoiseStage1)
 target_sources(MakeNoiseStage1 PRIVATE
-  Source/Main.cpp Source/MainComponent.cpp Source/UiTheme.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
+  Source/Main.cpp Source/MainComponent.cpp Source/CommandBar.cpp Source/UiTheme.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
   Source/WinMmBackend.cpp Source/WasapiBackend.cpp Source/AsioBackend.cpp
   Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp Source/TFEngine.cpp) # PinkNoise header-only
 # ASIO SDK (Steinberg, downloaded separately - not redistributed in this repo).
@@ -33,7 +33,7 @@ target_compile_definitions(MakeNoiseStage1 PRIVATE
 target_link_libraries(MakeNoiseStage1 PRIVATE
   juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_dsp
   juce::juce_recommended_config_flags juce::juce_recommended_warning_flags
-  winmm ole32 ksuser avrt)
+  winmm ole32 ksuser avrt psapi)
 if(MSVC)
   target_compile_options(MakeNoiseStage1 PRIVATE /W4 /permissive- /utf-8)
   set_property(TARGET MakeNoiseStage1 PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
