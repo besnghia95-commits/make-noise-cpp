@@ -6,8 +6,13 @@ if(NOT WIN32)
   message(WARNING "Stage1 targets Windows/MSVC x64; configure only for source inspection on other OS")
 endif()
 include(FetchContent)
-# JUCE 8.0.12: 9.0.4 triggered jassert in CI run3; verify licence before release build.
-FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 8.0.12 GIT_SHALLOW TRUE)
+# JUCE 9.0.7 (latest release 2026-12-07). Dual licence: AGPLv3 OR JUCE Licence.
+# Not yet purchased and not yet commercially released: before any commercial
+# release choose AGPLv3 (with its source obligations) or the free JUCE Licence
+# Starter tier while revenue stays under its threshold (check current EULA,
+# splash/branding and threshold at release time); above it, buy Indie/Pro.
+# Assertions left at JUCE defaults (not disabled).
+FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git GIT_TAG 9.0.7 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(JUCE)
 juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 8" COMPANY_NAME "Make Noise")
 juce_generate_juce_header(MakeNoiseStage1)
@@ -29,7 +34,7 @@ else()
 endif()
 target_compile_definitions(MakeNoiseStage1 PRIVATE
   JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_ASIO=1 JUCE_WASAPI=0 JUCE_DIRECTSOUND=0
-  JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_DISABLE_ASSERTIONS=1 JUCE_LOG_ASSERTION=0)
+  JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(MakeNoiseStage1 PRIVATE
   juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_dsp
   juce::juce_recommended_config_flags juce::juce_recommended_warning_flags

@@ -107,3 +107,9 @@ CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu
 - Workflow: DPI dark `--darkskin --dpiNNN`, light `--lightskin --dpiNNN` (100/125/150).
 - Báo cáo có bảng đối chiếu CI/commit/digest/selftest.log/ảnh trình Bé Yêu, điền sau CI không bịa số.
 - Nợ: IR suy từ TF chưa sweep/MLS/RT60/STI; SPL tương đối chưa calibrator Cal Offset 0; JUCE 8.0.12 tạm + JUCE_DISABLE_ASSERTIONS=1 + giấy phép chưa đóng; DPI CI mô phỏng global scale, chưa DPI Windows thật/máy Nguyen/UMC204HD/loa thật. Kiểm tra tĩnh ngoặc/YAML đạt; chưa CI.
+
+## CI run108 + gộp sửa JUCE 9.0.7 (2026-12-26)
+- Run108 thành công: artifact MakeNoiseStage1-Windows-Release-x64.zip 3.842.480 byte sha256:4d5dc5fd6f4b0dc8d892e66e20943c3482e14c0cb275424e3771bb30c155307a (tính trên artifact đã tải), exe 7.648.256 byte; selftest PASS settings/capture/session/ui-preset-tab/migration/perf/paint-offscreen (Spectrum 0,36/TF 0,49/validate 0,177/startup logic 0,66 ms, CPU 0,08s, RAM 11,9MB, paint 10,76/20,09/19,31 ms, tải ước lượng 42,2% một lõi 20Hz, display latency ước lượng 56,8ms); 6 ảnh DPI Tối/Sáng đúng skin mô phỏng. Link run cụ thể điền từ trang Actions khi trình, không suy đoán ID.
+- Bé Yêu KHÔNG ĐẠT run108: link/log đối chiếu digest, JUCE/giấy phép/assertions, DPI/hiệu năng máy thật, IR/SPL, máy thật điều kiện.
+- Sửa: CMakeLists JUCE GIT_TAG 8.0.12 -> 9.0.7 (mới nhất 07/12/2026), bỏ JUCE_DISABLE_ASSERTIONS=1/JUCE_LOG_ASSERTION=0 (assertions mặc định JUCE). Giấy phép song AGPLv3 hoặc JUCE Licence; chưa mua/chưa phát hành thương mại; trước bán chốt AGPLv3 (nghĩa vụ mở nguồn) hoặc Starter miễn phí dưới ngưỡng doanh thu (kiểm tra EULA/ngưỡng khi phát hành), vượt ngưỡng mua Indie/Pro.
+- Báo cáo có bảng run mới chờ CI điền link/digest/selftest/ảnh, không bịa số. Nợ: IR suy TF, SPL tương đối Cal Offset 0, DPI mô phỏng, chưa Windows/UMC204HD/loa/máy thật. Kiểm tra tĩnh; chưa CI bản JUCE 9.0.7.

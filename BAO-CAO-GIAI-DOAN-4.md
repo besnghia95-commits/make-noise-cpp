@@ -149,3 +149,34 @@ Nguyên nhân: workflow chụp DPI dark chỉ truyền `--dpiNNN`, không ép sk
 - DPI ảnh CI là mô phỏng global scale, không phải DPI Windows thật/per-monitor; chưa Windows/UMC204HD/loa thật của Nguyen, test máy thật dồn bản 100%.
 
 Lõi đo/driver không đổi. Chưa CI bản sửa này.
+
+## Bằng chứng CI run 108 + gộp sửa JUCE/giấy phép/assertions (2026-12-26)
+
+### Đối chiếu run 108 (bản sửa DPI dark run105)
+| Hạng mục | Bằng chứng |
+|---|---|
+| CI run | Run 108 thành công, repo `besnghia95-commits/make-noise-cpp`, trang Actions: https://github.com/besnghia95-commits/make-noise-cpp/actions (link run cụ thể điền từ trang run khi trình, không suy đoán ID) |
+| Artifact/digest | `MakeNoiseStage1-Windows-Release-x64.zip` 3.842.480 byte, sha256 tính trên artifact đã tải: `sha256:4d5dc5fd6f4b0dc8d892e66e20943c3482e14c0cb275424e3771bb30c155307a`; exe `Make Noise Stage 8.exe` 7.648.256 byte |
+| selftest.log | `SELFTEST PASS settings/capture/session/ui-preset-tab/migration/perf/paint-offscreen`; Spectrum 0,36 ms, TF 0,49 ms, validate 0,177 ms, startup logic 0,66 ms, CPU 0,08 s, RAM 11,9 MB, paint Spectrum 10,76 ms/TF 20,09 ms/Impulse-SPL 19,31 ms, CPU tải ước lượng 42,2% một lõi ở 20Hz, display latency ước lượng 56,8 ms (ghi rõ giả định) |
+| Ảnh thật | screenshot-stage.png 62.183 byte, screenshot-light.png 63.862 byte, 6 ảnh DPI100/125/150 Tối/Sáng đúng skin (dark 62.182/64.819/70.795 byte, light 63.850/66.517/72.276 byte), DPI mô phỏng global scale |
+| Phán quyết | Bé Yêu KHÔNG ĐẠT run108: còn link/log đối chiếu digest, JUCE/giấy phép/assertions, DPI/hiệu năng máy thật, IR/SPL, máy thật điều kiện |
+
+### Gộp sửa JUCE (chờ CI run mới)
+1. **JUCE 9.0.7**: `CMakeLists.txt` FetchContent `GIT_TAG 9.0.7` (bản mới nhất phát hành 07/12/2026), thay JUCE 8.0.12 tạm. JUCE 9.0.4 từng jassert CI run3 là lý do giữ 8.0.12 trước đây; bản 9.0.7 phải qua CI/selftest/ảnh thật mới khẳng định hết.
+2. **Assertions mặc định JUCE**: bỏ `JUCE_DISABLE_ASSERTIONS=1` và `JUCE_LOG_ASSERTION=0` khỏi compile definitions; không tắt assertion nữa.
+3. **Giấy phép**: JUCE song giấy phép AGPLv3 **hoặc** JUCE Licence. Chưa mua giấy phép, chưa phát hành thương mại. Trước phát hành thương mại phải chốt một đường: AGPLv3 (kèm nghĩa vụ mở mã nguồn theo AGPLv3) hoặc JUCE Licence Starter miễn phí khi doanh thu còn dưới ngưỡng của Starter (kiểm tra EULA/ngưỡng/điều kiện hiển thị hiện hành tại thời điểm phát hành); vượt ngưỡng thì mua Indie/Pro. Chưa chốt đường giấy phép cuối = chưa sẵn sàng bán.
+4. Lõi đo/driver không đổi.
+
+### Bảng đối chiếu run mới (điền sau CI, không bịa số)
+| Hạng mục | Bằng chứng phải trình | Trạng thái |
+|---|---|---|
+| CI run + commit | Link run cụ thể, commit CMakeLists/báo cáo/evidence | Chờ CI bản JUCE 9.0.7 |
+| Artifact/digest | Tên artifact, dung lượng exe, sha256 digest nguyên văn trang run | Chờ CI |
+| selftest.log | Dòng tổng SELFTEST PASS + các dòng PERF | Chờ CI chạy exe --selftest |
+| Ảnh thật | screenshot-stage/light + 6 ảnh DPI Tối/Sáng + status | Chờ CI chụp |
+| JUCE/assertions | CMakeLists GIT_TAG 9.0.7, không còn JUCE_DISABLE_ASSERTIONS/JUCE_LOG_ASSERTION | Đã sửa local, kiểm tra tĩnh |
+
+### Nợ còn lại
+- IR suy từ TF, SPL tương đối chưa calibrator Cal Offset 0.
+- DPI CI mô phỏng global scale, chưa DPI Windows/per-monitor/máy Nguyen; hiệu năng máy thật/Windows/UMC204HD/loa thật chưa đo, điều kiện riêng từng đường tới bản 100%.
+- Giấy phép JUCE chưa chốt đường cuối/chưa mua; chưa phát hành thương mại.
