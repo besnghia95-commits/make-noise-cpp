@@ -1,0 +1,47 @@
+#pragma once
+#include <JuceHeader.h>
+
+// Lưu/nạp settings tách khỏi giao diện.
+// Quy tắc an toàn file:
+// - Chỉ nạp khi schema đầy đủ đúng từng trường và khoảng giá trị.
+// - settings.json hỏng thì nạp settings.bak.json nếu bản dự phòng tốt.
+// - Cả hai hỏng thì báo corrupt, dùng mặc định; lần lưu sau sao lưu file hỏng
+//   thành .corrupt.json trước khi ghi, không ghi đè mất dấu vết.
+// - Khi lưu, chỉ sao chép settings hiện tại sang .bak nếu nó còn hợp lệ,
+//   nên một file hỏng không bao giờ ghi đè lên bản dự phòng tốt.
+// - Ghi qua file tạm, kiểm tra lại schema rồi mới thay file chính.
+// - Root không hợp lệ thì từ chối lưu, file hiện tại giữ nguyên.
+namespace mn {
+
+struct SettingsDocument {
+    juce::var root;
+    bool exists = false;     // có settings.json trên đĩa
+    bool usedBackup = false; // đã nạp từ settings.bak.json
+    bool corrupt = false;    // cả settings lẫn .bak đều không dùng được
+    juce::String error;      // lý do hỏng (tiếng Việt) nếu có
+};
+
+class SettingsStore {
+public:
+    static constexpr int schemaVersion = 1;
+
+    explicit SettingsStore(juce::File file = defaultFile());
+    static juce::File defaultFile();
+    juce::File file() const { return file_; }
+    juce::File backupFile() const { return file_.getSiblingFile("settings.bak.json"); }
+
+    static bool validate(const juce::var& root, juce::String* error = nullptr);
+    SettingsDocument load() const;
+    // preserveCorrupt: sao lưu file hỏng thành .corrupt.json trước khi ghi.
+    bool save(const juce::var& root, bool preserveCorrupt) const;
+
+private:
+    juce::File file_;
+};
+
+// Tự kiểm tra trên thư mục tạm: settings tốt, settings hỏng + .bak tốt,
+// cả hai hỏng, không ghi đè .bak tốt, từ chối root sai schema.
+// Trả về true nếu mọi trường hợp đều đúng; log ghi từng trường hợp.
+bool settingsSelfTest(juce::String& log);
+
+} // namespace mn
