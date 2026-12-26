@@ -149,8 +149,10 @@ jobs:
               $proc = $null
               $name = "screenshot-dpi$dpi-$skin"
               try {
-                $args = "--dpi$dpi"
+                # Ep skin ro rang ca hai chieu: settings con lai tu lan chay
+                # truoc tung lam anh DPI dark ra skin sang (run105).
                 if ($skin -eq "light") { $args = "--lightskin --dpi$dpi" }
+                else { $args = "--darkskin --dpi$dpi" }
                 $proc = Start-Process $exe.FullName -ArgumentList $args -WorkingDirectory artifact -PassThru
                 Start-Sleep -Seconds 8
                 if ($proc.HasExited) { throw "exe thoat truoc khi chup $name" }
