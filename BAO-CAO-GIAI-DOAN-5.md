@@ -25,6 +25,17 @@ SPL A 1kHz −20+Cal94=74, Leq/L50, Z+CalOffset, scope trigger 2 kênh
 đồng bộ, polarity bù 5ms đúng/ngược, không bù thì chưa rõ, im lặng
 chưa rõ. Dòng tổng: `SELFTEST PASS stage5 generator/spl/sweep/scope/polarity`.
 
+## Sửa golden Pink run112
+
+CI run112 selftest FAIL: Pink RMS −24,87 dBFS thay vì −20. Nguyên nhân:
+hằng số cũ `pink.next()/0.33` sai — PinkNoise thô đo được RMS ≈0,19.
+Đã chuẩn hóa RMS thật bằng AGC trong Generator (dùng chung Pink và
+Pink Sweep): đo RMS trượt tau 250ms, chỉnh gain mềm tau 100ms, kẹp
+gain 2–12, khởi tạo theo RMS thô 0,19 để đúng ngay từ mẫu đầu; không
+nới dung sai test. Mô phỏng C++ đúng thuật toán (chưa CI): giây đầu
+RMS −20,04 dBFS peak −8,26; các giây sau −19,81…−20,18; Pink Sweep
+1s đầu −20,20 dBFS. Chờ CI xác nhận golden PASS.
+
 ## Bảng trình Bé Yêu (điền sau CI, không bịa số)
 
 | Mục | Giá trị |
