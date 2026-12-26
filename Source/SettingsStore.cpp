@@ -537,7 +537,7 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("UI mode ngoài khoảng bị từ chối"),
               !SettingsStore::validate(badUi));
         auto badPreset = makeGoodSettings(2);
-        badPreset.getDynamicObject()->setProperty("presetDbTop0", -90.0);
+        badPreset.getDynamicObject()->setProperty("presetDbTop0", -120.0);
         check(juce::String::fromUTF8("preset thang dB ngược bị từ chối"),
               !SettingsStore::validate(badPreset));
     }
