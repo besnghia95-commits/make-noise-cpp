@@ -49,3 +49,18 @@ Schema bắt buộc trường Spectrum/TF từng engine, kiểm khoảng giá tr
 
 ## Gộp sửa lần 13 theo run79
 CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu năng/JUCE/máy thật điều kiện.
+
+## Bản sạch stage1-clean (Nguyen chốt giữ lõi đo, dựng lại lớp giao diện/cài đặt)
+- Sao chép từ stage1 sang stage1-clean, không ghi đè stage1. Lõi đo giữ nguyên từng byte: SpectrumEngine, TFEngine, AudioEngine, WinMm/Wasapi/AsioBackend, LoopbackAnalyzer, PinkNoise, AudioTypes, Backends (đã đối chiếu cmp).
+- Tách module: Source/SettingsStore.h/.cpp (schema, nạp/lưu, .bak, .corrupt, selftest), Source/CaptureStore.h/.cpp (trace hiện tại/từng engine/lịch sử 32, ghi/đọc Capture, kiểm tra CSV). MainComponent chỉ còn giao diện + gom trạng thái UI.
+- Schema đầy đủ từng trường/khoảng: schemaVersion=1; engines 1-4, oct/backend/rate/buffer theo số mục ô chọn; từng engine tfDelay -5..15 ms, tfAvg 1-64, tfOct/specBands 3/6/12, tfOn bool, kênh Mea/Ref 0-7, specWeight 0-2, specChan 0-1, specAvg 1/4/16, specFft 8192/16384, tên/màu/thiết bị có giới hạn độ dài; Capture Mag -200..50 dB, Hz tăng dần 0..100000, Phase -360..360, Coherence 0..1, cùng số phần tử; lịch sử đúng captureHistorySize, không trường lạ/thừa (đếm đúng 11+21*4+6*số trace).
+- An toàn file: settings hỏng nạp .bak tốt; cả hai hỏng báo corrupt + dùng mặc định; chỉ settings còn hợp lệ mới thành .bak mới nên file hỏng không ghi đè .bak tốt; ghi qua file tạm + kiểm tra lại; root sai schema từ chối lưu, giữ nguyên file hiện tại; file hỏng được sao lưu .corrupt.json trước khi ghi.
+- Selftest mở rộng (exe --selftest, CI chạy): schema tốt/thiếu trường/JSON hỏng/ngoài khoảng/trường lạ, lưu-nạp tốt, tạo .bak, settings hỏng+.bak tốt, không ghi đè .bak tốt, cả hai hỏng giữ .corrupt.json, root sai schema không ghi đè. Log từng trường hợp PASS/FAIL trong selftest.log.
+- Nhãn tiếng Việt có dấu phần chạm tới: Trễ, Màu, Phổ Z/A/C, Phổ Vào, Trung bình phổ, Con trỏ, SPL tương đối/chưa có calibrator, Đã chụp/Chụp tất cả, hiện/ẩn, thông báo cài đặt hỏng.
+- Khung giao diện: giữ bố cục/vị trí/tỉ lệ quen thuộc kiểu Smaart Suite cho quen mắt theo Nguyen yêu cầu; không dùng logo/asset hãng. Bản sạch không đổi vị trí/kích thước điều khiển so với stage1.
+- Ảnh thật mỗi giai đoạn: workflow CI có bước chạy exe, chờ 8 giây, chụp màn hình thật bằng PowerShell/System.Drawing lưu artifact screenshot-stage.png kèm screenshot-status.txt. Nếu runner không chụp được hoặc ảnh gần như một màu, status ghi rõ giới hạn; không dùng ảnh minh họa thay ảnh thật.
+- Kiểm kê nút/ô chọn (không nút giả):
+  - Hoạt động thật: Làm mới thiết bị, Mở thiết bị, Chạy, Dừng, Bật Pink -48, Loopback Pink -24, Phân tích loopback, Golden tự kiểm, Xóa Peak, Tìm độ trễ TF, Chụp TF, Chụp tất cả TF, Xóa trace đã chụp, Xóa trace chọn, Ẩn/Hiện trace, TF bật/tắt, Kiểm tra cực tính; ô chọn backend/rate/buffer/oct/engine/TF/Avg/Trễ/kênh Mea-Ref/màu/tên/Phổ/FFT/trung bình phổ/bộ phát đều nối xử lý thật (input/output/sub dùng khi bấm Mở/SubMap).
+  - Tính gợi ý thật từ dữ liệu đo, nhập tay DSP (kết quả ghi rõ, sao chép clipboard): Giao Thoa/Chống hú, SubMap tính delay (ước lượng hình học), Auto PEQ. Chưa tự áp DSP/đo lại.
+  - Chưa làm/khóa có ghi rõ: ô Thiết bị TF khóa "Thiết bị chung" theo chốt một thiết bị đo chung, không phải nút bấm được. Ngoài ra không nút nào chỉ hiện chữ mà không tính.
+- Giới hạn: chưa CI bản sạch, chưa chạy Windows/UMC204HD/loa thật, chưa có ảnh chụp thật từ runner, DPI/hiệu năng/JUCE tạm 8.0.12 + assertions tắt còn nợ như trước. Settings cũ thiếu schemaVersion sẽ bị coi hỏng và dùng mặc định/.bak theo quy tắc mới.
