@@ -64,3 +64,16 @@ CI chạy exe --selftest schema good/bad/corrupt, log trong artifact. DPI/hiệu
   - Tính gợi ý thật từ dữ liệu đo, nhập tay DSP (kết quả ghi rõ, sao chép clipboard): Giao Thoa/Chống hú, SubMap tính delay (ước lượng hình học), Auto PEQ. Chưa tự áp DSP/đo lại.
   - Chưa làm/khóa có ghi rõ: ô Thiết bị TF khóa "Thiết bị chung" theo chốt một thiết bị đo chung, không phải nút bấm được. Ngoài ra không nút nào chỉ hiện chữ mà không tính.
 - Giới hạn: chưa CI bản sạch, chưa chạy Windows/UMC204HD/loa thật, chưa có ảnh chụp thật từ runner, DPI/hiệu năng/JUCE tạm 8.0.12 + assertions tắt còn nợ như trước. Settings cũ thiếu schemaVersion sẽ bị coi hỏng và dùng mặc định/.bak theo quy tắc mới.
+
+## Khung giao diện chuẩn Suite (2026-12-26)
+- Menu File/Config/Options/View/Command/Window/Help nền #A5A5A5 chữ đen, mọi mục nối chức năng thật; hàng tab Default Tab nền than #202326.
+- Data Bar trái và Ctrl Bar phải mỗi bên 10% bề ngang (tối thiểu 96px), cuộn dọc; mọi điều khiển cũ nằm trong hai thanh này, truy cập thật. Vùng giữa readout cam #FFA300 chữ xanh #009B05 cao 32px + đồ thị đen viền trắng; Spectrum View hiện RTA/Spectrograph, TF View hiện Oscilloscope/TF.
+- Command Bar dưới 10 nút thật đúng thứ tự hồ sơ: Data Bar/Capture/Capture All/Reset Avg/Spectrum View/TF View/Clear All dB/dB +/dB -/Ctrl Bar, nền #646B70. Reset Avg xóa trung bình phổ/Peak; dB +/- lệch trace TF đang chọn 1dB trong phiên, Clear All dB xóa mọi lệch; không nút giả.
+- Màu than #1C2022/#202326, Data #0A0A0A, nút xám #646B70, RTA/readout xanh #009B05; không logo/asset hãng. Kiểm tra tĩnh ngoặc/điều khiển, chưa CI/ảnh thật bản khung này.
+
+## Chuẩn nút/menu/font/phím tắt Suite (2026-12-26)
+- SuiteLookAndFeel: Segoe UI 13 menu/tab/Command/nút/combo/popup, nhãn 12, readout 16 đậm; nút bo 3px, hover sáng/nhấn tối/chọn #92969E, tooltip Command/Chạy/Dừng/Pink/Delay. Font gốc Suite chưa kiểm chứng (hồ sơ mục 9) nên không khẳng định giống hệt.
+- Kích thước theo hồ sơ: menu 22, tab 29, readout 32, Command 38; Data/Ctrl 10% kẹp 160–220. Ô kênh góc phải-trên RTA, Oct góc phải-dưới RTA/TF; tiêu đề Data/Ctrl theo màn Spectrum/Transfer Function.
+- Menu lồng đúng nhà: File lưu/nạp/ASCII/xóa/thoát; Config▸I-O/Measurement/Generator; Options Oct/Weighting/FFT; View thanh/màn/meters/SPL; Command lệnh đo/dB/Auto PEQ/Giao Thoa/SubMap/cực tính/Golden; Window tab/màn; Help phím tắt/giới thiệu. Mọi mục nối xử lý thật, mục đang chọn có tick.
+- Phím tắt Suite cho chức năng đã có: B/O/A/U, S/R, T, Space/Shift+Space, V, L, G, Ctrl+S/Ctrl+T thêm engine, Ctrl+↑/↓ + Y/Ctrl+Y lệch dB, E/Shift+E, K, Alt+A/G/N, F1. Không cướp phím khi gõ ô chữ; Space nhường ô chọn.
+- Sửa kèm: nạp specColor giữ màu Spectrum đã lưu (không ghi đè bằng tfColor), nhãn SPL có dấu. Chưa làm/ẩn: Impulse/SPL Mode, Peak Hold P, Locked Cursor/zoom, Preset 1–9, Skin, Graph Settings ⚙, ☰/tìm Data, + tab, ✕ khung. Lõi đo không đổi; ngoặc cân bằng; chưa CI.
