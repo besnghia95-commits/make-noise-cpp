@@ -269,7 +269,7 @@ void MainComponent::saveSettings(){
   obj->setProperty("tfMeaCh"+juce::String(i),engine.tfSettings[i].meaCh);
   obj->setProperty("tfRefCh"+juce::String(i),engine.tfSettings[i].refCh);
   obj->setProperty("specBands"+juce::String(i),engine.tfSettings[i].specBands);
-  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]); for(int i=0;i<4;++i)obj->setProperty("tfName"+juce::String(i),tfNames[i]); obj->setProperty("tfColor"+juce::String(i),tfColors[i]); obj->setProperty("captureHistorySize",(int)captureHistory.size());
+  obj->setProperty("captureMeta"+juce::String(i),captureMeta[i]); for(int i=0;i<4;++i)obj->setProperty("tfName"+juce::String(i),tfNames[i]); obj->setProperty("tfColor"+juce::String(i),tfColors[i]); obj->setProperty("sessionTraces",(int)captureHistory.size()); obj->setProperty("sessionSavedAt",juce::Time::getCurrentTime().toISO8601(true)); obj->setProperty("captureHistorySize",(int)captureHistory.size());
   for(size_t h=captureHistory.size()>8?captureHistory.size()-8:0,hi=0;h<captureHistory.size();++h,++hi){juce::String hm,hh;
    for(double v:captureHistory[h].magDb)hm+=juce::String(v,2)+",";
    for(double v:captureHistory[h].centerHz)hh+=juce::String(v,1)+",";
