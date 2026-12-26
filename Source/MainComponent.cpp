@@ -320,7 +320,7 @@ void MainComponent::loadSettings(){
    captureTFs[i].valid=!captureTFs[i].magDb.empty()&&captureTFs[i].centerHz.size()==captureTFs[i].magDb.size();
    hasCapture=hasCapture||captureTFs[i].valid;}}
  octBox.setSelectedId((int)v.getProperty("oct",2)); engineCount=juce::jlimit(1,4,(int)v.getProperty("engines",1));
- engineBox.setSelectedId(engineCount); tfDelayMs=(double)v.getProperty("delayMs",0.0);
+ engineBox.setSelectedId(engineCount); tfDelayMs=(double)v.getProperty("delayMs",0.0); tfDelaySlider.setValue(engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].delayMs,juce::dontSendNotification);
  captureHistory.clear();
  for(int h=0;h<8;++h){auto hm=v.getProperty("histMag"+juce::String(h),"").toString();
   auto hh=v.getProperty("histHz"+juce::String(h),"").toString(); if(hm.isEmpty())continue;
