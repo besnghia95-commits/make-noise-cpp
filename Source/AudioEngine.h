@@ -43,6 +43,6 @@ private:
  Generator gen; ScopeRing ring;
  std::atomic<bool> pinkOn{false}; std::atomic<double> polCorr{0};
  std::atomic<double> pinkDb{-48.0};
- LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{"Chưa mở thiết bị"};
+ LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
 };
 }

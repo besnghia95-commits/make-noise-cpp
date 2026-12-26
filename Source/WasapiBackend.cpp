@@ -34,7 +34,7 @@ public:
     LPWSTR id=nullptr; dev->GetId(&id); DeviceInfo d; d.backend=kind();
     d.id=(flow==eCapture?"wasapi-in:":"wasapi-out:")+juce::String(id?id:L""); if(id)CoTaskMemFree(id);
     d.name=deviceName(dev.p); if(flow==eCapture)d.inputChannels=2; else d.outputChannels=2;
-    d.sampleRates={44100,48000,96000}; d.note=exclusive?"Exclusive tự viết":"Shared tự viết"; out.push_back(d);}
+    d.sampleRates={44100,48000,96000}; d.note=exclusive?juce::String::fromUTF8("Exclusive tự viết"):juce::String::fromUTF8("Shared tự viết"); out.push_back(d);}
   }
   return out;
  }
@@ -42,15 +42,15 @@ public:
   close(); config=cfg; callback=std::move(cb);
   auto result=initEndpoint(cfg.input.id,true); if(result.failed()) return result;
   result=initEndpoint(cfg.output.id,false); if(result.failed()){close();return result;}
-  statusText=backendName(kind())+" đã mở "+juce::String(cfg.sampleRate)+" Hz"; return juce::Result::ok();
+  statusText=backendName(kind())+juce::String::fromUTF8(" đã mở ")+juce::String(cfg.sampleRate)+" Hz"; return juce::Result::ok();
  }
  juce::Result start() override{
-  if(!captureClient.p||!renderClient.p) return juce::Result::fail("WASAPI chưa mở");
+  if(!captureClient.p||!renderClient.p) return juce::Result::fail(juce::String::fromUTF8("WASAPI chưa mở"));
   if(running.load()) return juce::Result::ok();
   running=true; thread=std::thread([this]{runLoop();});
   HRESULT hr=renderClient->Start(); if(SUCCEEDED(hr)) hr=captureClient->Start();
   if(FAILED(hr)){running=false; if(captureEvent)SetEvent(captureEvent); if(thread.joinable())thread.join();
-   return juce::Result::fail("WASAPI Start lỗi HRESULT "+juce::String::toHexString((int)hr));}
+   return juce::Result::fail(juce::String::fromUTF8("WASAPI Start lỗi HRESULT ")+juce::String::toHexString((int)hr));}
   return juce::Result::ok();
  }
  void stop() override{ running=false; if(captureEvent)SetEvent(captureEvent); if(renderEvent)SetEvent(renderEvent);
@@ -70,13 +70,13 @@ private:
   juce::String id=fullId.fromFirstOccurrenceOf(":",false,false);
   ComPtr<IMMDeviceEnumerator> en;
   if(FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(en.put()))))
-   return juce::Result::fail("Không tạo được WASAPI enumerator");
+   return juce::Result::fail(juce::String::fromUTF8("Không tạo được WASAPI enumerator"));
   auto& device=capture?captureDevice:renderDevice;
   if(FAILED(en->GetDevice(id.toWideCharPointer(),device.put())))
-   return juce::Result::fail("Không thấy endpoint WASAPI (đã rút?): "+id);
+   return juce::Result::fail(juce::String::fromUTF8("Không thấy endpoint WASAPI (đã rút?): ")+id);
   auto& client=capture?captureClient:renderClient;
   if(FAILED(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)client.put())))
-   return juce::Result::fail("Không kích hoạt được WASAPI client");
+   return juce::Result::fail(juce::String::fromUTF8("Không kích hoạt được WASAPI client"));
   WAVEFORMATEXTENSIBLE fmt{}; fmt.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE; fmt.Format.nChannels=2;
   fmt.Format.nSamplesPerSec=(DWORD)config.sampleRate; fmt.Format.wBitsPerSample=32;
   fmt.Format.nBlockAlign=8; fmt.Format.nAvgBytesPerSec=fmt.Format.nSamplesPerSec*8; fmt.Format.cbSize=22;
@@ -86,7 +86,7 @@ private:
   HRESULT hr=client->IsFormatSupported(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
                                       &fmt.Format,exclusive?nullptr:&closest);
   if(closest) CoTaskMemFree(closest);
-  if(hr!=S_OK) return juce::Result::fail("WASAPI không hỗ trợ float32 2 kênh "+juce::String(config.sampleRate)+" Hz ở chế độ "+(exclusive?"Exclusive":"Shared"));
+  if(hr!=S_OK) return juce::Result::fail(juce::String::fromUTF8("WASAPI không hỗ trợ float32 2 kênh ")+juce::String(config.sampleRate)+juce::String::fromUTF8(" Hz ở chế độ ")+(exclusive?"Exclusive":"Shared"));
   REFERENCE_TIME bufferDuration=exclusive?30000:100000; // 3ms / 10ms in 100ns
   hr=client->Initialize(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
                         AUDCLNT_STREAMFLAGS_EVENTCALLBACK,bufferDuration,0,&fmt.Format,nullptr);
@@ -96,13 +96,13 @@ private:
     hr=client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,alignedDuration,0,&fmt.Format,nullptr);
    }
   }
-  if(FAILED(hr)) return juce::Result::fail("WASAPI Initialize lỗi HRESULT "+juce::String::toHexString((int)hr));
+  if(FAILED(hr)) return juce::Result::fail(juce::String::fromUTF8("WASAPI Initialize lỗi HRESULT ")+juce::String::toHexString((int)hr));
   UINT32 frames=0; client->GetBufferSize(&frames); (capture?captureFrames:renderFrames)=frames;
   REFERENCE_TIME lat=0; if(SUCCEEDED(client->GetStreamLatency(&lat))) (capture?captureLatency:renderLatency)=(int)(lat*config.sampleRate/10000000);
   HANDLE ev=CreateEventW(nullptr,FALSE,FALSE,nullptr); (capture?captureEvent:renderEvent)=ev;
-  if(FAILED(client->SetEventHandle(ev))) return juce::Result::fail("WASAPI SetEventHandle lỗi");
-  if(capture){ if(FAILED(client->GetService(IID_PPV_ARGS(captureService.put())))) return juce::Result::fail("WASAPI capture service lỗi"); }
-  else { if(FAILED(client->GetService(IID_PPV_ARGS(renderService.put())))) return juce::Result::fail("WASAPI render service lỗi"); }
+  if(FAILED(client->SetEventHandle(ev))) return juce::Result::fail(juce::String::fromUTF8("WASAPI SetEventHandle lỗi"));
+  if(capture){ if(FAILED(client->GetService(IID_PPV_ARGS(captureService.put())))) return juce::Result::fail(juce::String::fromUTF8("WASAPI capture service lỗi")); }
+  else { if(FAILED(client->GetService(IID_PPV_ARGS(renderService.put())))) return juce::Result::fail(juce::String::fromUTF8("WASAPI render service lỗi")); }
   return juce::Result::ok();
  }
  void runLoop(){
@@ -134,7 +134,7 @@ private:
   if(task) AvRevertMmThreadCharacteristics(task);
  }
  bool exclusive; StreamConfig config; AudioCallback callback; std::atomic<bool> running{false};
- std::thread thread; UINT32 captureFrames=0,renderFrames=0; int captureLatency=0,renderLatency=0; HANDLE captureEvent=nullptr,renderEvent=nullptr; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false}; std::atomic<int> lostHr{0}; juce::String statusText{"WASAPI chưa mở"};
+ std::thread thread; UINT32 captureFrames=0,renderFrames=0; int captureLatency=0,renderLatency=0; HANDLE captureEvent=nullptr,renderEvent=nullptr; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false}; std::atomic<int> lostHr{0}; juce::String statusText{juce::String::fromUTF8("WASAPI chưa mở")};
  ComPtr<IMMDevice> captureDevice,renderDevice; ComPtr<IAudioClient> captureClient,renderClient;
  ComPtr<IAudioCaptureClient> captureService; ComPtr<IAudioRenderClient> renderService;
 };

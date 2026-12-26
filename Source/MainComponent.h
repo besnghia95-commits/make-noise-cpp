@@ -13,6 +13,7 @@ public:
  explicit MainComponent(int forcedSkinOverride=-1); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
+ void mouseExit(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
@@ -44,6 +45,7 @@ private:
  struct ViewPreset{bool valid=false,tfView=false,showData=true,showCtrl=true,showTab=true,showCommand=true,showMeters=true,light=false;int mode=0;double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;};
  ViewPreset presets[9];
  bool lightSkin=false,peakHoldOn=true,showTfFrame=true,lockedCursor=false; double lockedHz=1000;
+ bool cursorInSpectrum=false; double cursorHz=1000,cursorDb=-120;
  // --darkskin/--lightskin (run105): -1 khong ep, 0 ep toi, 1 ep sang.
  // lightSkin la skin dang hien; persistedLightSkin la lua chon trong
  // settings, giu nguyen khi bi ep de arg chup anh khong ghi de so thich.

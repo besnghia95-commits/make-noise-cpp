@@ -4,14 +4,14 @@ namespace mn::ui {
 CommandBar::CommandBar() {
     const char* names[10] = {"Data Bar","Capture","Capture All","Reset Avg","Spectrum View",
                              "TF View","Clear All dB","dB +","dB -","Ctrl Bar"};
-    const char* tips[10] = {"Ẩn/hiện Data Bar (B)","Chụp trace TF đang chọn (Space)",
-        "Chụp mọi engine TF (Shift+Space)","Xóa trung bình phổ/Peak (V)",
-        "Màn Spectrum RTA/Spectrograph (S)","Màn Transfer Function (T)",
-        "Xóa mọi lệch dB trace (Ctrl+Y)","Dời trace chọn lên 1 dB (Ctrl+↑)",
-        "Dời trace chọn xuống 1 dB (Ctrl+↓)","Ẩn/hiện Ctrl Bar (O)"};
+    juce::String tips[10] = {juce::String::fromUTF8("Ẩn/hiện Data Bar (B)"),juce::String::fromUTF8("Chụp trace TF đang chọn (Space)"),
+        juce::String::fromUTF8("Chụp mọi engine TF (Shift+Space)"),juce::String::fromUTF8("Xóa trung bình phổ/Peak (V)"),
+        juce::String::fromUTF8("Màn Spectrum RTA/Spectrograph (S)"),juce::String::fromUTF8("Màn Transfer Function (T)"),
+        juce::String::fromUTF8("Xóa mọi lệch dB trace (Ctrl+Y)"),juce::String::fromUTF8("Dời trace chọn lên 1 dB (Ctrl+↑)"),
+        juce::String::fromUTF8("Dời trace chọn xuống 1 dB (Ctrl+↓)"),juce::String::fromUTF8("Ẩn/hiện Ctrl Bar (O)")};
     for (int i = 0; i < 10; ++i) {
         buttons[i].setButtonText(names[i]);
-        buttons[i].setTooltip(juce::String::fromUTF8(tips[i]));
+        buttons[i].setTooltip(tips[i]);
         addAndMakeVisible(buttons[i]);
     }
     applySkin(false);

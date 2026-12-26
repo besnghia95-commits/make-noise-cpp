@@ -15,75 +15,181 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  g.setColour(s.lightSkin?juce::Colour(mn::ui::lightCtrlBar):juce::Colour(mn::ui::panelDark));g.fillRect(s.ctrlArea);
  g.setColour(s.lightSkin?juce::Colour(mn::ui::lightPanel):juce::Colour(mn::ui::panelDark));g.fillRect(s.commandArea);
  g.setColour(juce::Colours::white);
- // RTA cot xanh + Peak vàng, thang -12..-96 dBFS, truc log 20Hz-20kHz
- g.setColour(juce::Colours::black); g.fillRect(s.rtaArea); g.fillRect(s.spectroArea); {int si=juce::jlimit(0,s.engineCount-1,s.selectedEngine); g.setColour(juce::Colours::orange); g.drawText(s.tfSettings[si].specName+" FFT"+juce::String(s.tfSettings[si].specFft),s.rtaArea.getX()+40,s.rtaArea.getY()+2,300,18,juce::Justification::centredLeft);}
- g.setColour(juce::Colours::white); if(!s.rtaArea.isEmpty())g.drawRect(s.rtaArea,2); if(!s.spectroArea.isEmpty())g.drawRect(s.spectroArea,1);
- auto dbToY=[&](double db,juce::Rectangle<int> a){double f=juce::jlimit(0.0,1.0,(s.dbTop-db)/juce::jmax(1.0,s.dbTop-s.dbBottom));return a.getY()+(int)(f*a.getHeight());};
- for(double db:{s.dbTop,(s.dbTop+s.dbBottom)/2,s.dbBottom}){g.setColour(juce::Colour(0xff263645));g.drawHorizontalLine(dbToY(db,s.rtaArea),s.rtaArea.getX(),s.rtaArea.getRight());
-  g.setColour(juce::Colours::grey);g.drawText(juce::String((int)db),s.rtaArea.getX()+2,dbToY(db,s.rtaArea)-8,36,14,juce::Justification::centredLeft);}
- if(!s.lastFrame->bandDb.empty()){
-  juce::Colour sc[4]={juce::Colour(0xff009b05),juce::Colours::orange,juce::Colours::magenta,juce::Colours::white};
-  for(int e=0;e<s.engineCount;++e){auto&fr=s.specFrames[e]; if(fr.bandDb.empty())continue;
-   int n=(int)fr.bandDb.size(); float bw=(float)s.rtaArea.getWidth()/n;
-   float colW=juce::jmax(1.0f,bw/s.engineCount);
-   for(int i=0;i<n;++i){int x=s.rtaArea.getX()+(int)(i*bw+e*colW);
-    int top=dbToY(fr.bandDb[i],s.rtaArea);
-    g.setColour(sc[juce::jlimit(0,3,s.tfSettings[e].specColor)].withAlpha(e==s.selectedEngine?1.0f:0.55f));
-    g.fillRect(x,top,juce::jmax(1,(int)colW-1),s.rtaArea.getBottom()-top);
-    if(s.peakHoldOn&&i<(int)fr.peakDb.size()){g.setColour(juce::Colours::yellow);
-     g.fillRect(x,dbToY(fr.peakDb[i],s.rtaArea),juce::jmax(1,(int)colW-1),2);}}}
-  g.setColour(juce::Colours::white);
-  for(double hz:{100.0,1000.0,10000.0}){double f=std::log(hz/20.0)/std::log(1000.0);
-   int x=s.rtaArea.getX()+(int)(f*s.rtaArea.getWidth());
-   g.drawText(hz>=1000?juce::String((int)(hz/1000))+"k":juce::String((int)hz),x-14,s.rtaArea.getBottom()-16,28,14,juce::Justification::centred);}
+ // ===== Spectrum View chuan Suite (ho so do anh 1920x1040) =====
+ // Readout cam la cursorLabel (MainComponent) cao 32px tren khung.
+ // Khung RTA: vien trang, dai nhan Level (dB) trai 46px, dai nhan
+ // Frequency (Hz) duoi 30px, cot xanh #009B05 khe den, luoi mo.
+ // O chon Pho Vao goc phai-tren + Oct goc phai-duoi trong khung ve
+ // (MainComponent dat theo spectrumPlotArea). Spectrograph khung duoi.
+ {
+  const auto plot=spectrumPlotArea(s.rtaArea);
+  const auto splot=spectroPlotArea(s.spectroArea);
+  auto hzX=[&](double hz,juce::Rectangle<int> a){
+   return a.getX()+(int)(spectrumHzToFrac(hz,s.fMin,s.fMax)*a.getWidth());};
+  auto dbToY=[&](double db,juce::Rectangle<int> a){
+   double f=juce::jlimit(0.0,1.0,(s.dbTop-db)/juce::jmax(1.0,s.dbTop-s.dbBottom));
+   return a.getY()+(int)(f*a.getHeight());};
+  const juce::Colour axisTxt=s.lightSkin?juce::Colour(0xff39424a):juce::Colour(0xffc8ccd0);
+  const juce::Colour gridCol(0xff1e2226), gridMajor(0xff2c333a);
+  auto hzLabel=[](double hz){
+   if(hz>=1000)return juce::String(hz/1000.0,hz>=10000?0:1).trimCharactersAtEnd("0")
+                      .trimCharactersAtEnd(".")+"k";
+   return juce::String(hz,hz<100?1:0);};
+  auto drawHzAxis=[&](juce::Rectangle<int> frame,juce::Rectangle<int> a,int labelH){
+   g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::plain));
+   for(double hz:{31.5,63.0,125.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0}){
+    if(hz<s.fMin||hz>s.fMax)continue;
+    int x=hzX(hz,a);
+    g.setColour(gridCol);g.drawVerticalLine(x,a.getY(),a.getBottom());
+    g.setColour(axisTxt);
+    g.drawText(hzLabel(hz),x-22,a.getBottom()+2,44,labelH-2,juce::Justification::centred);}
+   g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+   g.drawText("Hz",frame.getX()+2,a.getBottom()+2,40,labelH-2,juce::Justification::centredLeft);};
+  // --- RTA ---
+  if(!s.rtaArea.isEmpty()){
+   g.setColour(juce::Colours::black);g.fillRect(s.rtaArea);
+   // Luoi ngang + nhan dB buoc 12 nhu anh Suite (-12..-96 mac dinh).
+   g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::plain));
+   double firstDb=std::ceil(s.dbBottom/12.0)*12.0;
+   for(double db=firstDb;db<=s.dbTop+0.01;db+=12.0){
+    int y=dbToY(db,plot);
+    g.setColour(gridMajor);g.drawHorizontalLine(y,plot.getX(),plot.getRight());
+    g.setColour(axisTxt);
+    g.drawText(juce::String((int)db),s.rtaArea.getX()+4,y-8,38,16,
+               juce::Justification::centredRight);}
+   // Luoi doc phu giua cac nhan Hz (octave le).
+   for(double hz=31.5;hz<=16000;hz*=2.0){
+    int x=hzX(hz*std::sqrt(2.0),plot);
+    if(hz*std::sqrt(2.0)>=s.fMin&&hz*std::sqrt(2.0)<=s.fMax){
+     g.setColour(gridCol);g.drawVerticalLine(x,plot.getY(),plot.getBottom());}}
+   drawHzAxis(s.rtaArea,plot,30);
+   // Tieu de engine goc trai-tren trong khung ve.
+   int si=juce::jlimit(0,juce::jmax(0,s.engineCount-1),s.selectedEngine);
+   g.setColour(juce::Colours::orange);
+   g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
+   g.drawText("RTA  "+s.tfSettings[si].specName+"  FFT"+juce::String(s.tfSettings[si].specFft),
+              plot.getX()+8,plot.getY()+4,340,18,juce::Justification::centredLeft);
+   // Cot RTA theo vi tri log that cua tam dai (khong chia deu chi so).
+   bool anyColumn=false;
+   if(s.lastFrame&&!s.lastFrame->bandDb.empty()){
+    juce::Colour sc[4]={juce::Colour(0xff009b05),juce::Colours::orange,
+                        juce::Colours::magenta,juce::Colours::white};
+    for(int e=0;e<s.engineCount;++e){auto&fr=s.specFrames[e];
+     if(fr.bandDb.empty()||fr.centerHz.size()!=fr.bandDb.size())continue;
+     int n=(int)fr.bandDb.size();
+     for(int i=0;i<n;++i){
+      double lo=(i==0)?fr.centerHz[i]/std::sqrt(fr.centerHz[juce::jmin(1,n-1)]/fr.centerHz[0])
+                       :std::sqrt(fr.centerHz[i-1]*fr.centerHz[i]);
+      double hi=(i==n-1)?fr.centerHz[i]*std::sqrt(fr.centerHz[i]/fr.centerHz[juce::jmax(0,n-2)])
+                         :std::sqrt(fr.centerHz[i]*fr.centerHz[i+1]);
+      int x0=hzX(lo,plot),x1=hzX(hi,plot);
+      int w=juce::jmax(1,x1-x0);
+      int subW=juce::jmax(1,w/juce::jmax(1,s.engineCount));
+      int x=x0+e*subW;
+      double db=fr.bandDb[i];
+      if(db<=s.dbBottom+0.01)continue; // san -120: khong ve cot gia
+      anyColumn=true;
+      int top=dbToY(db,plot);
+      g.setColour(sc[juce::jlimit(0,3,s.tfSettings[e].specColor)]
+                      .withAlpha(e==s.selectedEngine?1.0f:0.55f));
+      g.fillRect(x,top,juce::jmax(1,subW-1),plot.getBottom()-top);
+      if(s.peakHoldOn&&i<(int)fr.peakDb.size()&&fr.peakDb[i]>s.dbBottom+0.01){
+       g.setColour(juce::Colours::yellow);
+       g.fillRect(x,dbToY(fr.peakDb[i],plot),juce::jmax(1,subW-1),2);}}}}
+   // Trang thai trong: ghi ro giua khung, khong de den trong kho hieu.
+   if(!anyColumn){
+    g.setColour(juce::Colour(0xffffa300));
+    g.setFont(juce::FontOptions("Segoe UI",16.0f,juce::Font::bold));
+    juce::String hint=s.spectrumHint.isNotEmpty()?s.spectrumHint
+      :juce::String::fromUTF8("Chưa có tín hiệu RTA");
+    g.drawText(hint,plot.reduced(20,0),juce::Justification::centred,true);}
+   g.setColour(juce::Colours::white);g.drawRect(plot,2);
+  }
+  // --- Spectrograph ---
+  if(!s.spectroArea.isEmpty()){
+   g.setColour(juce::Colours::black);g.fillRect(s.spectroArea);
+   g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::plain));
+   for(double db:{s.dbTop,(s.dbTop+s.dbBottom)/2,s.dbBottom}){
+    int y=dbToY(db,splot);
+    g.setColour(gridMajor);g.drawHorizontalLine(y,splot.getX(),splot.getRight());
+    g.setColour(axisTxt);
+    g.drawText(juce::String((int)db),s.spectroArea.getX()+4,y-8,38,16,
+               juce::Justification::centredRight);}
+   drawHzAxis(s.spectroArea,splot,20);
+   g.setColour(juce::Colours::orange);
+   g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
+   g.drawText("Spectrograph",splot.getX()+8,splot.getY()+3,160,16,
+              juce::Justification::centredLeft);
+   bool anyRow=false;
+   if(s.spectroHistory&&!s.spectroHistory->empty()){
+    int rows=(int)s.spectroHistory->size();
+    float rh=(float)splot.getHeight()/120.0f;
+    for(int r=0;r<rows;++r){auto&rowv=(*s.spectroHistory)[r];
+     if(rowv.empty())continue;
+     int y=splot.getBottom()-(int)((rows-r)*rh);
+     if(y+rh<splot.getY())continue;
+     // Tam dai suy tu chi so theo thang log fMin..fMax cua khung.
+     for(size_t i=0;i<rowv.size();++i){
+      if(rowv[i]<=s.dbBottom+0.01)continue;
+      anyRow=true;
+      double f0=(double)i/(double)rowv.size(),f1=(double)(i+1)/(double)rowv.size();
+      int x0=splot.getX()+(int)(f0*splot.getWidth());
+      int x1=splot.getX()+(int)(f1*splot.getWidth());
+      double f=juce::jlimit(0.0,1.0,(rowv[i]-s.dbBottom)
+                                     /juce::jmax(1.0,s.dbTop-s.dbBottom));
+      g.setColour(juce::Colour::fromHSV((float)(0.66-0.66*f),0.9f,
+                                        (float)(0.15+0.85*f),1.0f));
+      g.fillRect(x0,juce::jmax(splot.getY(),y),juce::jmax(1,x1-x0),
+                 juce::jmax(1,(int)rh+1));}}}
+   if(!anyRow){
+    g.setColour(axisTxt);
+    g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
+    g.drawText(s.engineRunning
+      ?juce::String::fromUTF8("Spectrograph: đang chờ tín hiệu trên mức sàn")
+      :juce::String::fromUTF8("Spectrograph: chưa chạy đo"),
+      splot,juce::Justification::centred,true);}
+   g.setColour(juce::Colours::white);g.drawRect(splot,1);
+  }
+  // Dau chong hu tu dong: cot do dung muc + nhan Hz tren RTA,
+  // vach do Spectrograph, duong vang dut hom notch DU DOAN (chua ap DSP).
+  if(s.feedbackMarks&&!s.feedbackMarks->empty()){
+   for(auto&mk:*s.feedbackMarks){
+    if(mk.hz<s.fMin||mk.hz>s.fMax)continue;
+    float alpha=(float)juce::jlimit(0.25,1.0,1.0-mk.sinceSeenSec/6.0);
+    if(!s.rtaArea.isEmpty()){
+     int x=hzX(mk.hz,plot);int top=dbToY(mk.levelDb,plot);
+     g.setColour(juce::Colours::red.withAlpha(alpha));
+     g.fillRect(x-3,top,7,plot.getBottom()-top);
+     g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
+     g.drawText(juce::String(mk.hz,0)+"Hz",x-26,juce::jmax(plot.getY()+22,top-16),
+                52,14,juce::Justification::centred);
+     juce::Path dip;
+     auto dipPt=[&](double hz,double db){
+      return juce::Point<float>((float)hzX(hz,plot),(float)dbToY(db,plot));};
+     dip.startNewSubPath(dipPt(mk.hz/std::sqrt(2.0),mk.levelDb));
+     dip.lineTo(dipPt(mk.hz,mk.levelDb+mk.notchGainDb));
+     dip.lineTo(dipPt(mk.hz*std::sqrt(2.0),mk.levelDb));
+     juce::Path dashed;float dashLens[2]={5.0f,4.0f};
+     juce::PathStrokeType(1.6f).createDashedStroke(dashed,dip,dashLens,2);
+     g.setColour(juce::Colours::yellow.withAlpha(alpha));g.fillPath(dashed);}
+    if(!s.spectroArea.isEmpty()){
+     int x=hzX(mk.hz,splot);
+     g.setColour(juce::Colours::red.withAlpha(alpha));
+     g.drawVerticalLine(x,splot.getY(),splot.getBottom());
+     g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+     g.drawText(juce::String(mk.hz,0)+"Hz",x-26,splot.getY()+20,
+                52,14,juce::Justification::centred);}}}
+  // Crosshair con tro nhu Suite: doc + ngang xam sang, readout cam
+  // (cursorLabel) hien Hz/dB/Peak cung luc.
+  if(s.cursorInSpectrum&&!s.rtaArea.isEmpty()){
+   int x=hzX(s.cursorHz,plot);int y=dbToY(s.cursorDb,plot);
+   g.setColour(juce::Colour(0xffd7dde3).withAlpha(0.75f));
+   g.drawVerticalLine(x,plot.getY(),plot.getBottom());
+   if(s.cursorDb>s.dbBottom)g.drawHorizontalLine(y,plot.getX(),plot.getRight());
+   g.fillEllipse((float)x-3,(float)y-3,6.0f,6.0f);
+   if(!s.spectroArea.isEmpty())
+    g.drawVerticalLine(hzX(s.cursorHz,splot),splot.getY(),splot.getBottom());}
  }
- // Spectrograph: hang moi o duoi, mau theo bien do
- if(!(*s.spectroHistory).empty()){
-  int rows=(int)(*s.spectroHistory).size(); float rh=(float)s.spectroArea.getHeight()/120.0f;
-  for(int r=0;r<rows;++r){auto& rowv=(*s.spectroHistory)[r]; if(rowv.empty()) continue;
-   float bw=(float)s.spectroArea.getWidth()/(int)rowv.size();
-   int y=s.spectroArea.getBottom()-(int)((rows-r)*rh);
-   for(size_t i=0;i<rowv.size();++i){double f=juce::jlimit(0.0,1.0,(rowv[i]+96.0)/84.0);
-    g.setColour(juce::Colour::fromHSV((float)(0.66-0.66*f),0.9f,(float)(0.15+0.85*f),1.0f));
-    g.fillRect(s.spectroArea.getX()+(int)(i*bw),y,juce::jmax(1,(int)bw),juce::jmax(1,(int)rh+1));}}
- }
- // Dau chong hu tu dong (v0626-v0629): cot do dung muc that + nhan Hz
- // tren RTA, vach do tren Spectrograph, duong vang dut hom notch DU DOAN
- // (chua ap DSP, khong tu cat audio).
- if(s.feedbackMarks&&!s.feedbackMarks->empty()){
-  for(auto& mk:*s.feedbackMarks){
-   double f=std::log(mk.hz/20.0)/std::log(1000.0);
-   if(f<0||f>1)continue;
-   float alpha=(float)juce::jlimit(0.25,1.0,1.0-mk.sinceSeenSec/6.0);
-   if(!s.rtaArea.isEmpty()){
-    int x=s.rtaArea.getX()+(int)(f*s.rtaArea.getWidth());
-    int top=dbToY(mk.levelDb,s.rtaArea);
-    g.setColour(juce::Colours::red.withAlpha(alpha));
-    g.fillRect(x-3,top,7,s.rtaArea.getBottom()-top);
-    g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
-    g.drawText(juce::String(mk.hz,0)+"Hz",x-26,juce::jmax(s.rtaArea.getY()+2,top-16),
-               52,14,juce::Justification::centred);
-    // Hom notch du doan: Hz/sqrt2 -> Hz (gain) -> Hz*sqrt2, vang dut.
-    juce::Path dip;
-    auto dipPt=[&](double hz,double db){
-     double ff=std::log(hz/20.0)/std::log(1000.0);
-     return juce::Point<float>(s.rtaArea.getX()+(float)(ff*s.rtaArea.getWidth()),
-                               (float)dbToY(db,s.rtaArea));};
-    dip.startNewSubPath(dipPt(mk.hz/std::sqrt(2.0),mk.levelDb));
-    dip.lineTo(dipPt(mk.hz,mk.levelDb+mk.notchGainDb));
-    dip.lineTo(dipPt(mk.hz*std::sqrt(2.0),mk.levelDb));
-    juce::Path dashed;
-    float dashLens[2]={5.0f,4.0f};
-    juce::PathStrokeType(1.6f).createDashedStroke(dashed,dip,dashLens,2);
-    g.setColour(juce::Colours::yellow.withAlpha(alpha));
-    g.fillPath(dashed);}
-   if(!s.spectroArea.isEmpty()){
-    int x=s.spectroArea.getX()+(int)(f*s.spectroArea.getWidth());
-    g.setColour(juce::Colours::red.withAlpha(alpha));
-    g.drawVerticalLine(x,s.spectroArea.getY(),s.spectroArea.getBottom());
-    g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
-    g.drawText(juce::String(mk.hz,0)+"Hz",x-26,s.spectroArea.getY()+2,
-               52,14,juce::Justification::centred);}}}
  // Oscilloscope Mea xanh / Ref cyan
  g.setColour(juce::Colours::black); g.fillRect(s.scopeArea);
  g.setColour(juce::Colours::grey); g.drawRect(s.scopeArea);
@@ -159,8 +265,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  // Logo MAKE NOISE V song bien ve vector goc phai thanh tab (Giai doan 9).
  if(!s.tabArea.isEmpty()){
   auto geo=mn::logoGeometry();
-  auto box=juce::Rectangle<float>((float)s.tabArea.getRight()-34,
-      (float)s.tabArea.getY()+2,30.0f,(float)s.tabArea.getHeight()-4);
+  // Hop logo lui 10px khoi mep phai + 3px tren/duoi: net ve 2.6px
+  // khong bi cat o mep cua so (anh may Nguyen 2026-12-26).
+  auto box=juce::Rectangle<float>((float)s.tabArea.getRight()-42,
+      (float)s.tabArea.getY()+3,30.0f,(float)s.tabArea.getHeight()-6);
   auto pt=[&](std::pair<double,double> p){
    return juce::Point<float>(box.getX()+(float)p.first*box.getWidth(),
                              box.getY()+(float)p.second*box.getHeight());};
@@ -276,6 +384,49 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         juce::Graphics g(img);
         paintGraphs(g, st);
     };
+    // Spectrum View chuan Suite: khung ve lui dai truc trai 46/duoi
+    // 30 (RTA) va 20 (Spectrograph), o chon trong khung, log Hz dung.
+    {
+        auto plot = spectrumPlotArea(s.rtaArea);
+        auto splot = spectroPlotArea(s.spectroArea);
+        bool layoutOk = plot.getX() - s.rtaArea.getX() == 46
+            && s.rtaArea.getBottom() - plot.getBottom() == 30
+            && s.spectroArea.getBottom() - splot.getBottom() == 20
+            && std::abs(spectrumFracToHz(spectrumHzToFrac(1000, 20, 20000), 20, 20000) - 1000) < 1.0
+            && spectrumHzToFrac(20, 20, 20000) == 0.0
+            && spectrumHzToFrac(20000, 20, 20000) == 1.0;
+        log += juce::String(layoutOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("Spectrum View layout trục 46/30/20 + log Hz") + "\n";
+        if (!layoutOk) return false;
+        // Ve trang thai chua mo thiet bi + crosshair + skin sang: anh
+        // phai co chu hint/cot/truc, khong den trong mot mau.
+        SpectrumFrame empty; empty.valid = false;
+        SpectrumFrame emptyFrames[4];
+        std::vector<std::vector<double>> emptySpectro;
+        GraphPaintState st = s; st.mode = 0; st.scopeArea = {}; st.tfArea = {};
+        st.lastFrame = &empty; st.specFrames = emptyFrames;
+        st.spectroHistory = &emptySpectro; st.engineRunning = false;
+        st.spectrumHint = juce::String::fromUTF8(
+            "Chưa mở thiết bị — bấm Mở thiết bị rồi Chạy ở thanh phải");
+        st.cursorInSpectrum = true; st.cursorHz = 1000; st.cursorDb = -40;
+        juce::Image img2(juce::Image::RGB, 1000, 720, true);
+        { juce::Graphics g(img2); paintGraphs(g, st); }
+        st.lightSkin = true;
+        { juce::Graphics g(img2); paintGraphs(g, st); }
+        int distinct2 = 0; uint32_t seen2[64]{}; int seen2N = 0;
+        juce::Image::BitmapData bd2(img2, juce::Image::BitmapData::readOnly);
+        for (int y = 0; y < 720; y += 8)
+            for (int x = 0; x < 1000; x += 8) {
+                uint32_t px = bd2.getPixelColour(x, y).getARGB();
+                bool found = false;
+                for (int k = 0; k < seen2N; ++k) if (seen2[k] == px) found = true;
+                if (!found && seen2N < 64) { seen2[seen2N++] = px; ++distinct2; }
+            }
+        bool emptyOk = distinct2 > 6;
+        log += juce::String(emptyOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("Spectrum View chưa mở thiết bị có hint + crosshair, Sáng/Tối") + "\n";
+        if (!emptyOk) return false;
+    }
     paintOnce(0, false); // lam nong font/cache
     auto t0 = Clock::now();
     for (int i = 0; i < 20; ++i) paintOnce(0, false);

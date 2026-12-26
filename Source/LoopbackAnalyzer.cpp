@@ -16,7 +16,7 @@ LoopbackResult LoopbackAnalyzer::analyze(){
  LoopbackResult r; std::vector<float> mea,ref; int n=0;
  { std::lock_guard<std::mutex> lock(ringMutex); uint64_t total=writePos.load();
    n=(int)std::min<uint64_t>(total,(uint64_t)sampleRate*5);
-   if(n<sampleRate){r.dropped=dropped.load();r.summary="Chưa đủ dữ liệu: cần phát Pink ít nhất 5 giây rồi bấm Phân tích, dropped "+juce::String((juce::int64)r.dropped)+" mẫu";return r;}
+   if(n<sampleRate){r.dropped=dropped.load();r.summary=juce::String::fromUTF8("Chưa đủ dữ liệu: cần phát Pink ít nhất 5 giây rồi bấm Phân tích, dropped ")+juce::String((juce::int64)r.dropped)+juce::String::fromUTF8(" mẫu");return r;}
    mea.resize((size_t)n); ref.resize((size_t)n); uint64_t start=total-(uint64_t)n;
    for(int i=0;i<n;++i){size_t idx=(size_t)((start+(uint64_t)i)&(ringSize-1));mea[(size_t)i]=meaRing[idx];ref[(size_t)i]=refRing[idx];} }
  r.dropped=dropped.load(); r.meaDbfs=rmsDb(mea); r.refDbfs=rmsDb(ref);
@@ -59,16 +59,16 @@ LoopbackResult LoopbackAnalyzer::analyze(){
  if(bands){r.magnitudeDb=magSum/bands;r.phaseDeg=std::atan2(phaseY,phaseX)*180/juce::MathConstants<double>::pi;
   r.coherence=100*cohSum/bands;r.valid=true;
   bool pass=std::abs(r.magnitudeDb)<=1&&std::abs(r.phaseDeg)<=5&&r.coherence>=95&&r.dropped==0;
-  r.summary=juce::String(pass?"ĐẠT ngưỡng GĐ1: ":"CHƯA ĐẠT ngưỡng GĐ1: ")
+  r.summary=juce::String(pass?juce::String::fromUTF8("ĐẠT ngưỡng GĐ1: "):juce::String::fromUTF8("CHƯA ĐẠT ngưỡng GĐ1: "))
    +"Delay "+juce::String(r.delayMs,2)+" ms, Magnitude "+juce::String(r.magnitudeDb,2)
-   +" dB, Phase sau bù "+juce::String(r.phaseDeg,1)+"°, Coherence "+juce::String(r.coherence,1)
-   +"%, Mea "+juce::String(r.meaDbfs,1)+" dBFS, Ref "+juce::String(r.refDbfs,1)+" dBFS, dropped "+juce::String((juce::int64)r.dropped)+" mẫu (100Hz-10kHz, Avg16, làm mượt 1/6 Oct)";
- } else r.summary="Không đủ tín hiệu Ref để phân tích, dropped "+juce::String((juce::int64)r.dropped)+" mẫu";
+   +juce::String::fromUTF8(" dB, Phase sau bù ")+juce::String(r.phaseDeg,1)+juce::String::fromUTF8("°, Coherence ")+juce::String(r.coherence,1)
+   +"%, Mea "+juce::String(r.meaDbfs,1)+" dBFS, Ref "+juce::String(r.refDbfs,1)+" dBFS, dropped "+juce::String((juce::int64)r.dropped)+juce::String::fromUTF8(" mẫu (100Hz-10kHz, Avg16, làm mượt 1/6 Oct)");
+ } else r.summary=juce::String::fromUTF8("Không đủ tín hiệu Ref để phân tích, dropped ")+juce::String((juce::int64)r.dropped)+juce::String::fromUTF8(" mẫu");
  return r;
 }
 LoopbackResult LoopbackAnalyzer::goldenSelfTest(){ // golden: ref=pink-like noise, mea delayed 240 samples (5ms@48k), gain 1
  LoopbackAnalyzer a; a.prepare(48000); std::vector<float> ref(48000*3),mea(48000*3,0); uint32_t s=12345;
  for(size_t i=0;i<ref.size();++i){s=s*1664525u+1013904223u;ref[i]=(((s>>9)&0x7fffff)/4194304.0f-1.0f)*0.1f; if(i>=240)mea[i]=ref[i-240];}
  a.push(mea.data(),ref.data(),(int)ref.size()); auto r=a.analyze();
- r.summary="Golden delay kỳ vọng 5.00ms, đo "+juce::String(r.delayMs,2)+"ms; "+r.summary; return r;}
+ r.summary=juce::String::fromUTF8("Golden delay kỳ vọng 5.00ms, đo ")+juce::String(r.delayMs,2)+"ms; "+r.summary; return r;}
 }

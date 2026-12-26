@@ -3,6 +3,7 @@
 #include "AudioEngine.h"
 #include "CaptureStore.h"
 #include "Stage8.h"
+#include <cmath>
 #include <utility>
 #include <vector>
 
@@ -42,7 +43,32 @@ struct GraphPaintState {
     const std::vector<double>* mtwHz = nullptr;
     const std::vector<double>* mtwDb = nullptr;
     double pinkDb = -48;
+    // Spectrum View chuan Suite (2026-12-26): trang thai thiet bi de ghi
+    // ro giua do thi khi chua mo/chua chay (khong de khung den trong),
+    // crosshair theo con tro chuot tren RTA/Spectrograph.
+    bool engineRunning = false;
+    juce::String spectrumHint;   // rong = dang co du lieu that
+    bool cursorInSpectrum = false;
+    double cursorHz = 1000, cursorDb = -120;
 };
+// Khung ve ben trong Spectrum View: dai nhan truc trai 46px + dai nhan
+// tan so duoi (RTA 30px, Spectrograph 20px) nhu ho so Suite do anh
+// (49px/33px tren 1920x1040). MainComponent dung chung de dat o chon
+// Phổ Vào/Oct va doc con tro khop pixel ve.
+inline juce::Rectangle<int> spectrumPlotArea(juce::Rectangle<int> frame) {
+    if (frame.isEmpty()) return frame;
+    return frame.withTrimmedLeft(46).withTrimmedBottom(30).withTrimmedTop(2).withTrimmedRight(2);
+}
+inline juce::Rectangle<int> spectroPlotArea(juce::Rectangle<int> frame) {
+    if (frame.isEmpty()) return frame;
+    return frame.withTrimmedLeft(46).withTrimmedBottom(20).withTrimmedTop(2).withTrimmedRight(2);
+}
+inline double spectrumHzToFrac(double hz, double fMin, double fMax) {
+    return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / fMin) / std::log(fMax / fMin));
+}
+inline double spectrumFracToHz(double frac, double fMin, double fMax) {
+    return fMin * std::pow(fMax / fMin, juce::jlimit(0.0, 1.0, frac));
+}
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
 // Selftest hieu nang ve that: paintGraphs vao juce::Image offscreen
 // 1000x720 (du lieu tong hop ghi ro), do ms/FPS paint, tai CPU compute lap

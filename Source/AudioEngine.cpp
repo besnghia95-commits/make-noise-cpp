@@ -27,9 +27,9 @@ std::vector<DeviceInfo> AudioEngine::listAllDevices(){
 }
 juce::Result AudioEngine::open(const StreamConfig& cfg){
  close();
- if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail("Chặn: thu/phát khác backend/clock");
- if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail("Chặn: ASIO thu/phát phải cùng driver/clock");
- if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail("Chặn: thu/phát khác thiết bị, khác clock (loopback GĐ1 yêu cầu cùng soundcard)");
+ if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác backend/clock"));
+ if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail(juce::String::fromUTF8("Chặn: ASIO thu/phát phải cùng driver/clock"));
+ if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback GĐ1 yêu cầu cùng soundcard)"));
  config=cfg; analyzer.prepare(cfg.sampleRate); analyzer.clear(); for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
  switch(cfg.input.backend){
   case BackendKind::WinMM: backend=makeWinMmBackend(); break;
@@ -37,13 +37,13 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   case BackendKind::WasapiExclusive: backend=makeWasapiBackend(true); break;
   case BackendKind::Asio: backend=makeAsioBackend(); break;
  }
- if(!backend) return juce::Result::fail("Backend không khả dụng trên hệ điều hành này");
+ if(!backend) return juce::Result::fail(juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này"));
  auto r=backend->open(cfg,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);});
  lastStatus=r.wasOk()?backend->status():r.getErrorMessage(); return r;
 }
-juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail("Chưa mở thiết bị");
- auto r=backend->start(); meter.running=r.wasOk(); lastStatus=r.wasOk()?"Đang chạy: "+backend->status():r.getErrorMessage(); return r;}
-void AudioEngine::stop(){ if(backend)backend->stop(); meter.running=false; pinkOn=false; lastStatus="Đã dừng (Pink tắt)"; }
+juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
+ auto r=backend->start(); meter.running=r.wasOk(); lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage(); return r;}
+void AudioEngine::stop(){ if(backend)backend->stop(); meter.running=false; pinkOn=false; lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
 void AudioEngine::close(){ stop(); if(backend){backend->close();backend.reset();} }
 void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
  pinkDb=juce::jlimit(-60.0,-6.0,levelDbfs); pinkOn=on;

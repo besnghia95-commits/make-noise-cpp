@@ -16,7 +16,7 @@ public:
    d.inputChannels=(int)c.wChannels; d.sampleRates={44100,48000,96000}; d.note="Thu WinMM"; out.push_back(d);}}
   for(UINT i=0;i<waveOutGetNumDevs();++i){WAVEOUTCAPSW c{}; if(waveOutGetDevCapsW(i,&c,sizeof(c))==MMSYSERR_NOERROR){
    DeviceInfo d; d.backend=kind(); d.id="winmm-out:"+juce::String((int)i)+"|"+juce::String(c.szPname); d.name=juce::String(c.szPname);
-   d.outputChannels=(int)c.wChannels; d.sampleRates={44100,48000,96000}; d.note="Phát WinMM"; out.push_back(d);}}
+   d.outputChannels=(int)c.wChannels; d.sampleRates={44100,48000,96000}; d.note=juce::String::fromUTF8("Phát WinMM"); out.push_back(d);}}
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
@@ -26,25 +26,25 @@ public:
   UINT inId=(UINT)cfg.input.id.fromFirstOccurrenceOf(":",false,false).getIntValue();
   UINT outId=(UINT)cfg.output.id.fromFirstOccurrenceOf(":",false,false).getIntValue();
   inEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr); outEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-  if(!inEvent||!outEvent){close();return juce::Result::fail("WinMM không tạo được event");}
+  if(!inEvent||!outEvent){close();return juce::Result::fail(juce::String::fromUTF8("WinMM không tạo được event"));}
   if(waveInOpen(&inHandle,inId,&fmt,(DWORD_PTR)inEvent,0,CALLBACK_EVENT)!=MMSYSERR_NOERROR)
-   return juce::Result::fail("Không mở được WinMM thu: "+cfg.input.name);
+   return juce::Result::fail(juce::String::fromUTF8("Không mở được WinMM thu: ")+cfg.input.name);
   if(waveOutOpen(&outHandle,outId,&fmt,(DWORD_PTR)outEvent,0,CALLBACK_EVENT)!=MMSYSERR_NOERROR){
-   close(); return juce::Result::fail("Không mở được WinMM phát: "+cfg.output.name);}
+   close(); return juce::Result::fail(juce::String::fromUTF8("Không mở được WinMM phát: ")+cfg.output.name);}
   framesPerBuffer=juce::jmax(256,cfg.bufferFrames); inL.assign(framesPerBuffer,0);inR.assign(framesPerBuffer,0);outL.assign(framesPerBuffer,0);outR.assign(framesPerBuffer,0);
   for(int i=0;i<numBuffers;++i){
    inData[i].assign((size_t)framesPerBuffer*2,0); outData[i].assign((size_t)framesPerBuffer*2,0);
    inHdr[i]={}; inHdr[i].lpData=(LPSTR)inData[i].data(); inHdr[i].dwBufferLength=(DWORD)(inData[i].size()*sizeof(int16_t));
-   if(waveInPrepareHeader(inHandle,&inHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR||waveInAddBuffer(inHandle,&inHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){close();return juce::Result::fail("WinMM chuẩn bị buffer thu lỗi");}
+   if(waveInPrepareHeader(inHandle,&inHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR||waveInAddBuffer(inHandle,&inHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){close();return juce::Result::fail(juce::String::fromUTF8("WinMM chuẩn bị buffer thu lỗi"));}
    outHdr[i]={}; outHdr[i].lpData=(LPSTR)outData[i].data(); outHdr[i].dwBufferLength=(DWORD)(outData[i].size()*sizeof(int16_t));
-   if(waveOutPrepareHeader(outHandle,&outHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){close();return juce::Result::fail("WinMM chuẩn bị buffer phát lỗi");}
+   if(waveOutPrepareHeader(outHandle,&outHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){close();return juce::Result::fail(juce::String::fromUTF8("WinMM chuẩn bị buffer phát lỗi"));}
   }
-  statusText="WinMM đã mở "+juce::String(cfg.sampleRate)+" Hz"; return juce::Result::ok();
+  statusText=juce::String::fromUTF8("WinMM đã mở ")+juce::String(cfg.sampleRate)+" Hz"; return juce::Result::ok();
  }
- juce::Result start() override{ if(!inHandle||!outHandle) return juce::Result::fail("WinMM chưa mở");
+ juce::Result start() override{ if(!inHandle||!outHandle) return juce::Result::fail(juce::String::fromUTF8("WinMM chưa mở"));
   if(running.load()) return juce::Result::ok();
   running=true; thread=std::thread([this]{runLoop();});
-  if(waveInStart(inHandle)!=MMSYSERR_NOERROR){running=false; if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); return juce::Result::fail("WinMM start thu lỗi");}
+  if(waveInStart(inHandle)!=MMSYSERR_NOERROR){running=false; if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); return juce::Result::fail(juce::String::fromUTF8("WinMM start thu lỗi"));}
   return juce::Result::ok(); }
  void stop() override{ bool was=running.exchange(false); if(inHandle) waveInStop(inHandle); if(outHandle) waveOutReset(outHandle);
   if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); (void)was; }
@@ -79,7 +79,7 @@ private:
  StreamConfig config; AudioCallback callback; HWAVEIN inHandle=nullptr; HWAVEOUT outHandle=nullptr; HANDLE inEvent=nullptr,outEvent=nullptr; std::thread thread;
  static constexpr int numBuffers=4; int framesPerBuffer=512; std::atomic<bool> running{false},lost{false}; std::atomic<uint64_t> xruns_{0}; std::vector<float> inL,inR,outL,outR; std::atomic<int> outIndex{0};
  std::vector<int16_t> inData[numBuffers],outData[numBuffers]; WAVEHDR inHdr[numBuffers]{},outHdr[numBuffers]{};
- juce::String statusText{"WinMM chưa mở"};
+ juce::String statusText{juce::String::fromUTF8("WinMM chưa mở")};
 };
 std::unique_ptr<IAudioBackend> makeWinMmBackend(){return std::make_unique<WinMmBackend>();}
 }
