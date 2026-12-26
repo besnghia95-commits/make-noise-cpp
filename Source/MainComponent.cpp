@@ -1,10 +1,12 @@
 #include "MainComponent.h"
 #include <numeric>
 #include <cmath>
+#include <functional>
 static juce::String dbText(float v){return v>1e-6?juce::String(20*std::log10(v),1)+" dBFS":"-inf dBFS";}
 MainComponent::MainComponent(){
+ setLookAndFeel(&suiteLaf); setWantsKeyboardFocus(true);
  title.setText(juce::String::fromUTF8("MAKE NOISE — Giai đoạn 8: Giao Thoa + Chống hú (giữ GĐ1-7)"),juce::dontSendNotification);
- title.setFont(juce::FontOptions(20.0f,juce::Font::bold)); addAndMakeVisible(title);
+ title.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold)); addAndMakeVisible(title);
  for(auto* c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,
               (juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
@@ -122,10 +124,164 @@ MainComponent::MainComponent(){
  goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang chạy golden..."),juce::dontSendNotification);
   juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary+"\n"+engine.spectrumGolden()+"\n"+engine.tfGolden();
    juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
- setSize(1180,860);
+ // Khung chuan Suite: menu/tab, Data 10%, centre, Ctrl 10%, Command 10 nut.
+ for(int i=0;i<7;++i){addAndMakeVisible(menuButtons[i]);menuButtons[i].setColour(juce::TextButton::buttonColourId,juce::Colour(0xffa5a5a5));menuButtons[i].setColour(juce::TextButton::textColourOffId,juce::Colours::black);menuButtons[i].onClick=[this,i]{showMenu(i);};}
+ addAndMakeVisible(tabButton);tabButton.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff202326));tabButton.setColour(juce::TextButton::textColourOffId,juce::Colours::white);
+ tabButton.onClick=[this]{tfView=false;resized();repaint();};
+ for(int i=0;i<10;++i){addAndMakeVisible(commandButtons[i]);commandButtons[i].setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));commandButtons[i].setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
+ commandButtons[0].onClick=[this]{showData=!showData;resized();repaint();};
+ commandButtons[1].onClick=[this]{captureTFButton.triggerClick();};
+ commandButtons[2].onClick=[this]{captureAllButton.triggerClick();};
+ commandButtons[3].onClick=[this]{for(auto&v:specSmooth)v.clear();spectroHistory.clear();engine.resetSpectrumPeak();result.setText(juce::String::fromUTF8("Đã đặt lại trung bình phổ/Peak"),juce::dontSendNotification);repaint();};
+ commandButtons[4].onClick=[this]{tfView=false;resized();repaint();};
+ commandButtons[5].onClick=[this]{tfView=true;resized();repaint();};
+ commandButtons[6].onClick=[this]{for(auto&v:traceDbOffset)v=0;result.setText(juce::String::fromUTF8("Đã xóa mọi độ lệch dB trace (phiên này)"),juce::dontSendNotification);repaint();};
+ commandButtons[7].onClick=[this]{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);traceDbOffset[i]+=1;result.setText(tfNames[i]+juce::String::fromUTF8(" lệch dB ")+juce::String(traceDbOffset[i],1),juce::dontSendNotification);repaint();};
+ commandButtons[8].onClick=[this]{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);traceDbOffset[i]-=1;result.setText(tfNames[i]+juce::String::fromUTF8(" lệch dB ")+juce::String(traceDbOffset[i],1),juce::dontSendNotification);repaint();};
+ commandButtons[9].onClick=[this]{showCtrl=!showCtrl;resized();repaint();};
+ {const char* tips[10]={"Ẩn/hiện Data Bar (B)","Chụp trace TF đang chọn (Space)","Chụp mọi engine TF (Shift+Space)","Xóa trung bình phổ/Peak (V)","Màn Spectrum RTA/Spectrograph (S)","Màn Transfer Function (T)","Xóa mọi lệch dB trace (Ctrl+Y)","Dời trace chọn lên 1 dB (Ctrl+↑)","Dời trace chọn xuống 1 dB (Ctrl+↓)","Ẩn/hiện Ctrl Bar (O)"};
+  for(int i=0;i<10;++i)commandButtons[i].setTooltip(juce::String::fromUTF8(tips[i]));}
+ startButton.setTooltip(juce::String::fromUTF8("Chạy engine đo"));stopButton.setTooltip(juce::String::fromUTF8("Dừng engine đo"));
+ pinkButton.setTooltip(juce::String::fromUTF8("Bật/tắt Pink -48 dBFS (G), không tự phát"));
+ findDelayButton.setTooltip(juce::String::fromUTF8("Tìm độ trễ TF đang chọn (L)"));
+ addAndMakeVisible(dataViewport);addAndMakeVisible(ctrlViewport);
+ dataViewport.setViewedComponent(&dataContent,false);ctrlViewport.setViewedComponent(&ctrlContent,false);
+ dataViewport.setScrollBarsShown(true,false);ctrlViewport.setScrollBarsShown(true,false);
+ dataTitle.setText("Data",juce::dontSendNotification);ctrlTitle.setText("Ctrl",juce::dontSendNotification);
+ for(auto*c:{(juce::Component*)&dataTitle,(juce::Component*)&captureIdxBox,(juce::Component*)&captureHideButton,(juce::Component*)&captureLastButton,(juce::Component*)&captureClearButton,(juce::Component*)&status})dataContent.addAndMakeVisible(c);
+ for(auto*c:{(juce::Component*)&ctrlTitle,(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,(juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&captureAllButton,(juce::Component*)&engineBox,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox,(juce::Component*)&genBox,(juce::Component*)&genLabel,(juce::Component*)&polarityButton,(juce::Component*)&autoPeqButton,(juce::Component*)&subBox,(juce::Component*)&subMapButton,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfLabel,(juce::Component*)&splLabel})ctrlContent.addAndMakeVisible(c);
+ for(auto*parent:{&dataContent,&ctrlContent})for(int i=0;i<parent->getNumChildComponents();++i){auto*c=parent->getChildComponent(i);
+  if(auto*b=dynamic_cast<juce::TextButton*>(c)){b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
+  if(auto*l=dynamic_cast<juce::Label*>(c)){l->setColour(juce::Label::textColourId,juce::Colours::white);l->setJustificationType(juce::Justification::centredLeft);}
+  if(auto*b=dynamic_cast<juce::ComboBox*>(c)){b->setColour(juce::ComboBox::backgroundColourId,juce::Colour(0xff282d31));b->setColour(juce::ComboBox::textColourId,juce::Colours::white);}}
+ title.setColour(juce::Label::textColourId,juce::Colours::white);result.setColour(juce::Label::textColourId,juce::Colours::white);
+ cursorLabel.setColour(juce::Label::backgroundColourId,juce::Colour(0xffffa300));cursorLabel.setColour(juce::Label::textColourId,juce::Colour(0xff009b05));cursorLabel.setJustificationType(juce::Justification::centred);cursorLabel.setFont(juce::FontOptions("Segoe UI",16.0f,juce::Font::bold));
+ std::function<void(juce::Component*)> listen=[&](juce::Component*c){c->addKeyListener(this);for(int i=0;i<c->getNumChildComponents();++i)listen(c->getChildComponent(i));};
+ listen(this); addKeyListener(this);
+ setSize(1180,860); grabKeyboardFocus();
  refreshDevices(); loadSettings(); updateButtons(); startTimerHz(20);
 }
-MainComponent::~MainComponent(){saveSettings(); stopTimer(); engine.close();}
+MainComponent::~MainComponent(){setLookAndFeel(nullptr);saveSettings(); stopTimer(); engine.close();}
+void MainComponent::showMenu(int which){
+ // Menu long dung chuc nang trong tung menu nhu Suite; chi muc chay that.
+ juce::PopupMenu m; auto U=[](const char*s){return juce::String::fromUTF8(s);};
+ int sel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
+ if(which==0){ // File
+  m.addItem(1,U("Lưu cài đặt"));m.addItem(2,U("Nạp lại cài đặt"));m.addSeparator();
+  m.addItem(20,U("Sao chép trace chọn (ASCII)"));m.addItem(21,U("Xóa trace chọn"));m.addSeparator();
+  m.addItem(22,U("Thoát\tAlt+F4"));}
+ else if(which==1){ // Config
+  juce::PopupMenu io,meas,gen;
+  io.addItem(3,U("Làm mới thiết bị"));io.addItem(4,U("Mở thiết bị"));io.addSeparator();
+  for(int i=0;i<4;++i)io.addItem(100+i,backendBox.getItemText(i),true,backendBox.getSelectedId()==i+1);
+  m.addSubMenu(U("I/O Config\tAlt+A"),io);
+  for(int i=1;i<=4;++i)meas.addItem(110+i,juce::String(i)+" engine",true,engineCount==i);
+  meas.addSeparator();meas.addItem(115,U("TF bật/tắt"),true,engine.tfSettings[sel].enabled);
+  meas.addItem(116,U("Thêm engine\tCtrl+S / Ctrl+T"));
+  m.addSubMenu(U("Measurement Config\tAlt+G"),meas);
+  for(int i=0;i<4;++i)gen.addItem(120+i,genBox.getItemText(i),true,genBox.getSelectedId()==i+1);
+  gen.addSeparator();gen.addItem(125,U("Bật/tắt Pink -48 dBFS\tG"),true,engine.pinkEnabled());
+  m.addSubMenu(U("Signal Generator\tAlt+N"),gen);}
+ else if(which==2){ // Options
+  juce::PopupMenu oct,w,fft;
+  for(int i=0;i<3;++i)oct.addItem(130+i,octBox.getItemText(i),true,octBox.getSelectedId()==i+1);
+  m.addSubMenu(U("Spectrum Oct"),oct);
+  for(int i=0;i<3;++i)w.addItem(140+i,specWeightBox.getItemText(i),true,specWeightBox.getSelectedId()==i+1);
+  m.addSubMenu(U("Weighting phổ"),w);
+  for(int i=0;i<2;++i)fft.addItem(150+i,fftBox.getItemText(i),true,fftBox.getSelectedId()==i+1);
+  m.addSubMenu("FFT",fft);m.addSeparator();
+  m.addItem(5,U("Đặt lại trung bình\tV"));m.addItem(6,U("Xóa Peak"));}
+ else if(which==3){ // View
+  m.addItem(7,"Data Bar\tB",true,showData);m.addItem(8,"Ctrl Bar\tO",true,showCtrl);
+  m.addItem(30,"Tab Bar\tA",true,showTab);m.addItem(31,"Command Bar\tU",true,showCommand);m.addSeparator();
+  m.addItem(9,"Spectrum View\tS",true,!tfView);m.addItem(10,"TF View\tT",true,tfView);m.addSeparator();
+  m.addItem(32,U("Input Meters\tShift+E"),true,showMeters);
+  m.addItem(33,U("SPL trên readout\tK"),true,readoutSpl);}
+ else if(which==4){ // Command
+  m.addItem(11,"Capture\tSpace");m.addItem(12,"Capture All\tShift+Space");
+  m.addItem(5,U("Reset Avg\tV"));m.addItem(13,U("Tìm độ trễ (Delay Finder)\tL"));m.addSeparator();
+  m.addItem(40,U("dB + trace chọn\tCtrl+↑"));m.addItem(41,U("dB - trace chọn\tCtrl+↓"));
+  m.addItem(42,U("Xóa lệch dB trace chọn\tY"));m.addItem(43,U("Clear All dB\tCtrl+Y"));m.addSeparator();
+  m.addItem(44,"Auto PEQ");m.addItem(45,U("Giao Thoa / Chống hú"));m.addItem(46,"SubMap");
+  m.addItem(47,U("Kiểm tra cực tính"));m.addItem(48,U("Golden tự kiểm"));}
+ else if(which==5){ // Window
+  m.addItem(14,"Default Tab");m.addItem(9,"Spectrum View\tS",true,!tfView);m.addItem(10,"TF View\tT",true,tfView);}
+ else{ // Help
+  m.addItem(50,U("Phím tắt\tF1"));m.addItem(15,U("Giới thiệu Make Noise"));}
+ m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menuButtons[which]),[this](int id){
+  if(id>=100&&id<104){backendBox.setSelectedId(id-99);return;}
+  if(id>=111&&id<=114){engineBox.setSelectedId(id-110);return;}
+  if(id>=120&&id<124){genBox.setSelectedId(id-119);return;}
+  if(id>=130&&id<133){octBox.setSelectedId(id-129);return;}
+  if(id>=140&&id<143){specWeightBox.setSelectedId(id-139);return;}
+  if(id>=150&&id<152){fftBox.setSelectedId(id-149);return;}
+  switch(id){
+   case 1:saveSettings();break;case 2:loadSettings();break;
+   case 3:refreshDevices();break;case 4:openSelected();break;
+   case 5:commandButtons[3].triggerClick();break;case 6:peakResetButton.triggerClick();break;
+   case 7:commandButtons[0].triggerClick();break;case 8:commandButtons[9].triggerClick();break;
+   case 9:commandButtons[4].triggerClick();break;case 10:commandButtons[5].triggerClick();break;
+   case 11:captureTFButton.triggerClick();break;case 12:captureAllButton.triggerClick();break;
+   case 13:findDelayButton.triggerClick();break;case 14:{tfView=false;resized();repaint();}break;
+   case 15:result.setText(juce::String::fromUTF8("Make Noise: Data trái, đồ thị giữa, Ctrl phải, Command Bar dưới. Không nút giả."),juce::dontSendNotification);break;
+   case 20:{int idx=captureIdxBox.getSelectedId()-1;
+     if(idx>=0&&idx<(int)capture.history.size()){auto&fr=capture.history[(size_t)idx];juce::String txt;
+      for(size_t i=0;i<fr.centerHz.size();++i)txt+=juce::String(fr.centerHz[i],2)+"\t"+juce::String(fr.magDb[i],2)+"\t"+juce::String(fr.phaseDeg[i],2)+"\t"+juce::String(fr.coherence[i],3)+"\n";
+      juce::SystemClipboard::copyTextToClipboard(txt);
+      result.setText(juce::String::fromUTF8("Đã sao chép trace ASCII vào clipboard"),juce::dontSendNotification);}}break;
+   case 21:captureLastButton.triggerClick();break;
+   case 22:juce::JUCEApplication::getInstance()->quit();break;
+   case 30:showTab=!showTab;resized();repaint();break;
+   case 31:showCommand=!showCommand;resized();repaint();break;
+   case 32:showMeters=!showMeters;repaint();break;
+   case 33:readoutSpl=!readoutSpl;break;
+   case 40:commandButtons[7].triggerClick();break;case 41:commandButtons[8].triggerClick();break;
+   case 42:{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);traceDbOffset[i]=0;repaint();}break;
+   case 43:commandButtons[6].triggerClick();break;
+   case 44:autoPeqButton.triggerClick();break;case 45:giaoThoaButton.triggerClick();break;
+   case 46:subMapButton.triggerClick();break;case 47:polarityButton.triggerClick();break;
+   case 48:goldenButton.triggerClick();break;
+   case 50:result.setText(juce::String::fromUTF8("Phím: B Data, O Ctrl, A Tab, U Command, S Spectrum, T TF, Space Capture, Shift+Space Capture All, V Reset Avg, L Tìm độ trễ, G Pink, Ctrl+S/Ctrl+T thêm engine, Ctrl+↑/↓ dB trace, Y/Ctrl+Y xóa lệch dB, E SPL, Shift+E Meters, K readout SPL, F1 trợ giúp"),juce::dontSendNotification);break;
+   case 115:tfEnableButton.triggerClick();break;
+   case 116:if(engineCount<4)engineBox.setSelectedId(engineCount+1);break;
+   case 125:pinkButton.triggerClick();break;
+   default:break;}});
+}
+bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
+ // Phim tat chuan Suite cho chuc nang da co; khong cuop phim khi dang go chu.
+ if(dynamic_cast<juce::TextEditor*>(origin)!=nullptr) return false;
+ auto mods=k.getModifiers(); int code=k.getKeyCode();
+ auto plain=[&]{return !mods.isCtrlDown()&&!mods.isAltDown()&&!mods.isCommandDown();};
+ if(code==juce::KeyPress::F1Key){showMenu(6);return true;}
+ if(mods.isCtrlDown()&&(code=='S'||code=='T')){
+   if(engineCount<4)engineBox.setSelectedId(engineCount+1);
+   if(code=='T')commandButtons[5].triggerClick(); return true;}
+ if(mods.isCtrlDown()&&code==juce::KeyPress::upKey){commandButtons[7].triggerClick();return true;}
+ if(mods.isCtrlDown()&&code==juce::KeyPress::downKey){commandButtons[8].triggerClick();return true;}
+ if(mods.isCtrlDown()&&code=='Y'){commandButtons[6].triggerClick();return true;}
+ if(mods.isAltDown()&&code=='A'){showCtrl=true;resized();backendBox.grabKeyboardFocus();return true;}
+ if(mods.isAltDown()&&code=='G'){showCtrl=true;resized();tfSelBox.grabKeyboardFocus();return true;}
+ if(mods.isAltDown()&&code=='N'){showCtrl=true;resized();genBox.grabKeyboardFocus();return true;}
+ if(!plain())return false;
+ if(code==juce::KeyPress::spaceKey){
+   if(dynamic_cast<juce::ComboBox*>(origin)!=nullptr)return false;
+   if(mods.isShiftDown())captureAllButton.triggerClick();else captureTFButton.triggerClick();return true;}
+ switch(code){
+  case 'B':commandButtons[0].triggerClick();return true;
+  case 'O':commandButtons[9].triggerClick();return true;
+  case 'A':showTab=!showTab;resized();repaint();return true;
+  case 'U':showCommand=!showCommand;resized();repaint();return true;
+  case 'S':case 'R':commandButtons[4].triggerClick();return true;
+  case 'T':commandButtons[5].triggerClick();return true;
+  case 'V':commandButtons[3].triggerClick();return true;
+  case 'L':findDelayButton.triggerClick();return true;
+  case 'G':pinkButton.triggerClick();return true;
+  case 'Y':{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);traceDbOffset[i]=0;repaint();}return true;
+  case 'E':if(mods.isShiftDown()){showMeters=!showMeters;repaint();}
+           else{showCtrl=true;resized();splLabel.grabKeyboardFocus();}return true;
+  case 'K':readoutSpl=!readoutSpl;return true;
+  default:return false;}
+}
 void MainComponent::refreshDevices(){
  devices=engine.listAllDevices(); inputBox.clear(); outputBox.clear();
  auto wanted=(mn::BackendKind)(backendBox.getSelectedId()-1); int inId=1,outId=1;
@@ -173,7 +329,8 @@ void MainComponent::timerCallback(){updateButtons();
  lastTF=lastTFs[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)];
  if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
   if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
- splLabel.setText("SPL tuong doi (A): "+juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+" dBFS (chua calibrator, Cal Offset 0)",juce::dontSendNotification);
+ splLabel.setText(juce::String::fromUTF8("SPL tương đối (A): ")++juce::String(lastFrame.splDbRelative,1)+" dB  RMS "+juce::String(lastFrame.rmsDbfs,1)+juce::String::fromUTF8(" dBFS (chưa calibrator, Cal Offset 0)"),juce::dontSendNotification);
+ if(readoutSpl)cursorLabel.setText(splLabel.getText(),juce::dontSendNotification);
  repaint();}
 void MainComponent::mouseMove(const juce::MouseEvent& e){
  if(!rtaArea.contains(e.getPosition())||lastFrame.centerHz.empty()) return;
@@ -184,43 +341,49 @@ void MainComponent::mouseMove(const juce::MouseEvent& e){
  cursorLabel.setText(engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].specName+juce::String::fromUTF8(" con trỏ: ")+juce::String(lastFrame.centerHz[best],0)+" Hz  "+juce::String(lastFrame.bandDb[best],1)+" dBFS  Peak "+juce::String(lastFrame.peakDb[best],1)+" dBFS",juce::dontSendNotification);
 }
 void MainComponent::resized(){
- auto area=getLocalBounds().reduced(16); title.setBounds(area.removeFromTop(34));
- auto row=area.removeFromTop(36); backendBox.setBounds(row.removeFromLeft(190)); row.removeFromLeft(8);
- rateBox.setBounds(row.removeFromLeft(130)); row.removeFromLeft(8); bufferBox.setBounds(row.removeFromLeft(110));
- row.removeFromLeft(8); refreshButton.setBounds(row.removeFromLeft(170));
- area.removeFromTop(8); inputBox.setBounds(area.removeFromTop(36)); area.removeFromTop(8);
- outputBox.setBounds(area.removeFromTop(36)); area.removeFromTop(10);
- row=area.removeFromTop(40);
- for(auto*b:{&openButton,&startButton,&stopButton,&pinkButton}){b->setBounds(row.removeFromLeft(190));row.removeFromLeft(8);}
- area.removeFromTop(8); row=area.removeFromTop(40);
- pink24Button.setBounds(row.removeFromLeft(340)); row.removeFromLeft(8); analyzeButton.setBounds(row.removeFromLeft(200)); row.removeFromLeft(8); goldenButton.setBounds(row.removeFromLeft(170));
- area.removeFromTop(8); row=area.removeFromTop(36);
- octBox.setBounds(row.removeFromLeft(140)); row.removeFromLeft(8);
- peakResetButton.setBounds(row.removeFromLeft(130)); row.removeFromLeft(8);
- cursorLabel.setBounds(row.removeFromLeft(420)); splLabel.setBounds(row);
- area.removeFromTop(8); status.setBounds(area.removeFromTop(26));
- rtaArea=area.removeFromTop(84); area.removeFromTop(8);
- spectroArea=area.removeFromTop(56); area.removeFromTop(8);
- row=area.removeFromTop(36); genBox.setBounds(row.removeFromLeft(220));row.removeFromLeft(8);
- polarityButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);autoPeqButton.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);subBox.setBounds(row.removeFromLeft(90));row.removeFromLeft(8);subMapButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);giaoThoaButton.setBounds(row.removeFromLeft(190));row.removeFromLeft(8);genLabel.setBounds(row);
- area.removeFromTop(6); scopeArea=area.removeFromTop(56); area.removeFromTop(6);
- row=area.removeFromTop(36); findDelayButton.setBounds(row.removeFromLeft(170));row.removeFromLeft(8);
- captureTFButton.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);engineBox.setBounds(row.removeFromLeft(130));row.removeFromLeft(8);captureAllButton.setBounds(row.removeFromLeft(150));row.removeFromLeft(8);tfSelBox.setBounds(row.removeFromLeft(110));row.removeFromLeft(8);tfAvgBox.setBounds(row.removeFromLeft(90));row.removeFromLeft(8);tfEnableButton.setBounds(row.removeFromLeft(90));row.removeFromLeft(8);tfLabel.setBounds(row);
- area.removeFromTop(6); row=area.removeFromTop(36);
- tfDelayBox.setBounds(row.removeFromLeft(90)); tfDelaySlider.setBounds(row.removeFromLeft(110)); tfNameEditor.setBounds(row.removeFromLeft(60)); specNameEditor.setBounds(row.removeFromLeft(70)); tfColorBox.setBounds(row.removeFromLeft(70)); captureClearButton.setBounds(row.removeFromLeft(80)); captureLastButton.setBounds(row.removeFromLeft(90)); captureIdxBox.setBounds(row.removeFromLeft(50)); captureHideButton.setBounds(row.removeFromLeft(80)); specWeightBox.setBounds(row.removeFromLeft(70)); tfOctBox.setBounds(row.removeFromLeft(60)); specChanBox.setBounds(row.removeFromLeft(80)); specAvgBox.setBounds(row.removeFromLeft(70)); fftBox.setBounds(row.removeFromLeft(70)); tfChanBox.setBounds(row.removeFromLeft(90)); tfDeviceBox.setBounds(row);
- area.removeFromTop(8); tfArea=area.removeFromTop(84); area.removeFromTop(8);
- result.setBounds(area.removeFromBottom(28));
+ auto area=getLocalBounds();
+ menuArea=area.removeFromTop(22);tabArea=showTab?area.removeFromTop(29):juce::Rectangle<int>();commandArea=showCommand?area.removeFromBottom(38):juce::Rectangle<int>();
+ int barW=juce::jlimit(160,220,getWidth()/10);int dataW=showData?barW:0,ctrlW=showCtrl?barW:0;
+ dataArea=area.removeFromLeft(dataW);ctrlArea=area.removeFromRight(ctrlW);centreArea=area;
+ auto menu=menuArea;for(auto&b:menuButtons)b.setBounds(menu.removeFromLeft(juce::jmin(110,menuArea.getWidth()/7)));
+ auto tab=tabArea;tabButton.setBounds(tab.removeFromLeft(150));title.setBounds(tab.reduced(8,2));
+ auto cmd=commandArea.reduced(4,4);int bw=cmd.getWidth()/10;
+ for(int i=0;i<10;++i)commandButtons[i].setBounds(cmd.removeFromLeft(i==9?cmd.getWidth():bw).reduced(3,0));
+ dataViewport.setBounds(dataArea);ctrlViewport.setBounds(ctrlArea);
+ dataViewport.setVisible(showData);ctrlViewport.setVisible(showCtrl);
+ auto stack=[](juce::Component&content,int width,std::initializer_list<std::pair<juce::Component*,int>> items){
+  int y=4;for(auto [c,h]:items){c->setBounds(4,y,juce::jmax(40,width-18),h);y+=h+5;}content.setSize(width,y+4);};
+ stack(dataContent,dataW,{{&dataTitle,26},{&captureIdxBox,34},{&captureHideButton,40},{&captureLastButton,40},{&captureClearButton,44},{&status,150}});
+ stack(ctrlContent,ctrlW,{{&ctrlTitle,26},{&backendBox,34},{&inputBox,44},{&outputBox,44},{&rateBox,34},{&bufferBox,34},{&refreshButton,40},{&openButton,36},{&startButton,36},{&stopButton,36},{&pinkButton,44},{&pink24Button,54},{&analyzeButton,44},{&goldenButton,40},{&peakResetButton,36},{&genBox,34},{&genLabel,54},{&polarityButton,44},{&autoPeqButton,36},{&subBox,34},{&subMapButton,44},{&giaoThoaButton,48},{&findDelayButton,40},{&captureTFButton,36},{&captureAllButton,40},{&engineBox,34},{&tfSelBox,34},{&tfAvgBox,34},{&tfEnableButton,36},{&tfDelayBox,34},{&tfDelaySlider,34},{&tfNameEditor,34},{&specNameEditor,34},{&tfColorBox,34},{&tfDeviceBox,34},{&specWeightBox,34},{&specAvgBox,40},{&fftBox,34},{&tfChanBox,34},{&tfLabel,70},{&splLabel,70}});
+ tabButton.setVisible(showTab);title.setVisible(showTab);
+ for(auto&b:commandButtons)b.setVisible(showCommand);
+ dataTitle.setText(tfView?"Transfer Function":"Spectrum",juce::dontSendNotification);
+ ctrlTitle.setText(tfView?"Transfer Function":"Spectrum",juce::dontSendNotification);
+ auto centre=centreArea.reduced(5,4);readoutArea=centre.removeFromTop(32);cursorLabel.setBounds(readoutArea);
+ result.setBounds(centre.removeFromBottom(30));centre.removeFromBottom(26);
+ if(!tfView){int h=centre.getHeight();rtaArea=centre.removeFromTop(h*68/100);centre.removeFromTop(6);spectroArea=centre;scopeArea={};tfArea={};}
+ else{int h=centre.getHeight();scopeArea=centre.removeFromTop(h*28/100);centre.removeFromTop(6);tfArea=centre;rtaArea={};spectroArea={};}
+ // O chon goc khung nhu Suite: kenh phai-tren, Oct phai-duoi trong khung.
+ octBox.setVisible(!tfView);specChanBox.setVisible(!tfView);tfOctBox.setVisible(tfView);
+ if(!tfView&&!rtaArea.isEmpty()){specChanBox.setBounds(rtaArea.getRight()-118,rtaArea.getY()+4,112,26);
+  octBox.setBounds(rtaArea.getRight()-118,rtaArea.getBottom()-30,112,26);}
+ if(tfView&&!tfArea.isEmpty())tfOctBox.setBounds(tfArea.getRight()-118,tfArea.getBottom()-30,112,26);
 }
 void MainComponent::paint(juce::Graphics& g){
- g.fillAll(juce::Colour(0xff101820)); g.setColour(juce::Colours::white);
+ g.fillAll(juce::Colour(0xff1c2022));
+ g.setColour(juce::Colour(0xffa5a5a5));g.fillRect(menuArea);
+ g.setColour(juce::Colour(0xff202326));g.fillRect(tabArea);
+ g.setColour(juce::Colour(0xff0a0a0a));g.fillRect(dataArea);
+ g.setColour(juce::Colour(0xff1c2022));g.fillRect(ctrlArea);g.fillRect(commandArea);
+ g.setColour(juce::Colours::white);
  // RTA cot xanh + Peak vàng, thang -12..-96 dBFS, truc log 20Hz-20kHz
- g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(rtaArea); g.fillRect(spectroArea); {int si=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); g.setColour(juce::Colours::orange); g.drawText(engine.tfSettings[si].specName+" FFT"+juce::String(engine.tfSettings[si].specFft),rtaArea.getX()+40,rtaArea.getY()+2,300,18,juce::Justification::centredLeft);}
- g.setColour(juce::Colours::grey); g.drawRect(rtaArea); g.drawRect(spectroArea);
+ g.setColour(juce::Colours::black); g.fillRect(rtaArea); g.fillRect(spectroArea); {int si=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); g.setColour(juce::Colours::orange); g.drawText(engine.tfSettings[si].specName+" FFT"+juce::String(engine.tfSettings[si].specFft),rtaArea.getX()+40,rtaArea.getY()+2,300,18,juce::Justification::centredLeft);}
+ g.setColour(juce::Colours::white); if(!rtaArea.isEmpty())g.drawRect(rtaArea,2); if(!spectroArea.isEmpty())g.drawRect(spectroArea,1);
  auto dbToY=[&](double db,juce::Rectangle<int> a){double f=juce::jlimit(0.0,1.0,(-12.0-db)/84.0);return a.getY()+(int)(f*a.getHeight());};
  for(double db:{-12.0,-36.0,-60.0,-96.0}){g.setColour(juce::Colour(0xff263645));g.drawHorizontalLine(dbToY(db,rtaArea),rtaArea.getX(),rtaArea.getRight());
   g.setColour(juce::Colours::grey);g.drawText(juce::String((int)db),rtaArea.getX()+2,dbToY(db,rtaArea)-8,36,14,juce::Justification::centredLeft);}
  if(!lastFrame.bandDb.empty()){
-  juce::Colour sc[4]={juce::Colours::limegreen,juce::Colours::orange,juce::Colours::magenta,juce::Colours::white};
+  juce::Colour sc[4]={juce::Colour(0xff009b05),juce::Colours::orange,juce::Colours::magenta,juce::Colours::white};
   for(int e=0;e<engineCount;++e){auto&fr=specFrames[e]; if(fr.bandDb.empty())continue;
    int n=(int)fr.bandDb.size(); float bw=(float)rtaArea.getWidth()/n;
    float colW=juce::jmax(1.0f,bw/engineCount);
@@ -246,7 +409,7 @@ void MainComponent::paint(juce::Graphics& g){
     g.fillRect(spectroArea.getX()+(int)(i*bw),y,juce::jmax(1,(int)bw),juce::jmax(1,(int)rh+1));}}
  }
  // Oscilloscope Mea xanh / Ref cyan
- g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(scopeArea);
+ g.setColour(juce::Colours::black); g.fillRect(scopeArea);
  g.setColour(juce::Colours::grey); g.drawRect(scopeArea);
  auto drawScope=[&](std::vector<float> v,juce::Colour c){if(v.size()<2)return;juce::Path path;
   for(size_t i=0;i<v.size();++i){int x=scopeArea.getX()+(int)(i*scopeArea.getWidth()/v.size());
@@ -254,15 +417,15 @@ void MainComponent::paint(juce::Graphics& g){
    if(i==0)path.startNewSubPath((float)x,(float)y);else path.lineTo((float)x,(float)y);}
   g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.2f));};
  auto sp=engine.scopePair(); drawScope(sp.first,juce::Colours::limegreen); drawScope(sp.second,juce::Colours::cyan);
- g.setColour(juce::Colours::white); g.drawText("Oscilloscope Mea/Ref",scopeArea.getX()+6,scopeArea.getY()+4,260,16,juce::Justification::centredLeft);
+ g.setColour(juce::Colours::white); if(!scopeArea.isEmpty())g.drawText("Oscilloscope Mea/Ref",scopeArea.getX()+6,scopeArea.getY()+4,260,16,juce::Justification::centredLeft);
  // TF Magnitude (xanh, -24..+12dB) + Phase (cyan) + Coherence (do) + Capture (vàng)
- g.setColour(juce::Colour(0xff0a0f14)); g.fillRect(tfArea);
+ g.setColour(juce::Colours::black); g.fillRect(tfArea);
  g.setColour(juce::Colours::grey); g.drawRect(tfArea);
  auto drawTF=[&](const mn::TFFrame& fr,juce::Colour magCol,bool phase){
   if(!fr.valid||fr.centerHz.empty()) return; juce::Path path; bool started=false;
   for(size_t i=0;i<fr.centerHz.size();++i){double f=std::log(fr.centerHz[i]/20.0)/std::log(1000.0);
    int x=tfArea.getX()+(int)(f*tfArea.getWidth());
-   double v=phase?fr.phaseDeg[i]/180.0:juce::jlimit(-24.0,12.0,fr.magDb[i]);
+   double v=phase?fr.phaseDeg[i]/180.0:juce::jlimit(-24.0,12.0,fr.magDb[i]+traceDbOffset[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)]);
    int y=phase?tfArea.getCentreY()-(int)(v*tfArea.getHeight()/2)
               :tfArea.getY()+(int)((12.0-v)/36.0*tfArea.getHeight());
    if(!started){path.startNewSubPath((float)x,(float)y);started=true;}else path.lineTo((float)x,(float)y);}
@@ -272,10 +435,10 @@ void MainComponent::paint(juce::Graphics& g){
   for(int i=1;i<engineCount;++i)drawTF(lastTFs[i],cols[i],false);
     for(size_t h=0;h<capture.history.size();++h)if(h>=capture.histVisible.size()||capture.histVisible[h])drawTF(capture.history[h],juce::Colours::yellow.withAlpha(0.35f),false);}
  g.setColour(juce::Colours::white);
- g.drawText(juce::String::fromUTF8("TF Magnitude xanh / Phase cyan / Trace đã chụp vàng"),tfArea.getX()+6,tfArea.getY()+4,420,18,juce::Justification::centredLeft);
- auto& m=engine.meters(); int y=tfArea.getBottom()+6;
+ if(!tfArea.isEmpty())g.drawText(juce::String::fromUTF8("TF Magnitude xanh / Phase cyan / Trace đã chụp vàng"),tfArea.getX()+6,tfArea.getY()+4,420,18,juce::Justification::centredLeft);
+ auto& m=engine.meters(); int y=result.getY()-22; if(showMeters){
  g.setColour(juce::Colours::white);
- g.drawText("In1 RMS "+dbText(m.inRmsL.load())+" Peak "+dbText(m.inPeakL.load())+" | In2 RMS "+dbText(m.inRmsR.load())+" Peak "+dbText(m.inPeakR.load())+" | Out Peak L "+dbText(m.outPeakL.load())+" R "+dbText(m.outPeakR.load())+" | Frames "+juce::String((juce::int64)m.frames.load())+" Xrun "+juce::String((juce::int64)m.xruns.load())+(engine.pinkEnabled()?" Pink "+juce::String(engine.pinkLevelDbfs(),0)+" dBFS":juce::String::fromUTF8(" Pink tắt")),16,y,1140,20,juce::Justification::centredLeft);
+ g.drawText("In1 RMS "+dbText(m.inRmsL.load())+" Peak "+dbText(m.inPeakL.load())+" | In2 RMS "+dbText(m.inRmsR.load())+" Peak "+dbText(m.inPeakR.load())+" | Out Peak L "+dbText(m.outPeakL.load())+" R "+dbText(m.outPeakR.load())+" | Frames "+juce::String((juce::int64)m.frames.load())+" Xrun "+juce::String((juce::int64)m.xruns.load())+(engine.pinkEnabled()?" Pink "+juce::String(engine.pinkLevelDbfs(),0)+" dBFS":juce::String::fromUTF8(" Pink tắt")),centreArea.getX()+6,y,juce::jmax(100,centreArea.getWidth()-12),20,juce::Justification::centredLeft);}
 }
 
 void MainComponent::saveSettings(){ if(loadingSettings)return;
@@ -332,7 +495,7 @@ void MainComponent::loadSettings(){ loadingSettings=true;
   engine.tfSettings[i].specName=v.getProperty("specName"+juce::String(i),"").toString();
   tfNames[i]=v.getProperty("tfName"+juce::String(i),tfNames[i]).toString();
   tfColors[i]=(int)v.getProperty("tfColor"+juce::String(i),0);
-  engine.tfSettings[i].specColor=tfColors[i];
+  engine.tfSettings[i].specColor=(int)v.getProperty("specColor"+juce::String(i),tfColors[i]);
   if(engine.tfSettings[i].specName.isEmpty())engine.tfSettings[i].specName=tfNames[i]+" Spectrum";}
  capture.readFrom(v);
  engineCount=(int)v.getProperty("engines",1);

@@ -4,11 +4,26 @@
 #include "CaptureStore.h"
 #include "SettingsStore.h"
 #include <atomic>
-class MainComponent final:public juce::Component,private juce::Timer{
+// Font chuan Windows (ho so chua xac minh font goc Suite): Segoe UI,
+// menu/tab/command 13, nut/ctrl 13, nhan 12, readout 16 dam.
+struct SuiteLookAndFeel final:juce::LookAndFeel_V4{
+ juce::Font getTextButtonFont(juce::TextButton&,int) override{return juce::FontOptions("Segoe UI",13.0f,juce::Font::plain);}
+ juce::Font getComboBoxFont(juce::ComboBox&) override{return juce::FontOptions("Segoe UI",13.0f,juce::Font::plain);}
+ juce::Font getLabelFont(juce::Label&) override{return juce::FontOptions("Segoe UI",12.0f,juce::Font::plain);}
+ juce::Font getPopupMenuFont() override{return juce::FontOptions("Segoe UI",13.0f,juce::Font::plain);}
+ void drawButtonBackground(juce::Graphics&g,juce::Button&b,const juce::Colour&bg,bool over,bool down) override{
+  auto c=b.getToggleState()?juce::Colour(0xff92969e):bg;
+  if(down)c=c.darker(0.25f);else if(over)c=c.brighter(0.12f); // hover sang nhu anh ho so
+  g.setColour(c);g.fillRoundedRectangle(b.getLocalBounds().toFloat().reduced(0.5f),3.0f);
+  g.setColour(juce::Colour(0xff11151a));g.drawRoundedRectangle(b.getLocalBounds().toFloat().reduced(0.5f),3.0f,1.0f);}
+};
+class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
  MainComponent(); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override;
+ void showMenu(int);
+ bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
  void timerCallback() override; void saveSettings(); void loadSettings(); void refreshDevices(); void openSelected(); void updateButtons();
  mn::AudioEngine engine; std::vector<mn::DeviceInfo> devices;
@@ -21,5 +36,12 @@ private:
   stopButton{"Dừng"},pinkButton{"Bật Pink -48 dBFS"},pink24Button{"Loopback Pink -24 dBFS (ngắt loa!)"},
   analyzeButton{"Phân tích loopback"},goldenButton{"Golden tự kiểm"};
  std::atomic<bool> analyzing{false}; bool loadingSettings=false,settingsCorrupt=false; juce::String loadNotice; std::vector<double> specSmooth[4]; juce::ComboBox specWeightBox,tfOctBox,specChanBox,specAvgBox,fftBox;
+ juce::TextButton menuButtons[7]{{"File"},{"Config"},{"Options"},{"View"},{"Command"},{"Window"},{"Help"}};
+ juce::TextButton tabButton{"Default Tab"},commandButtons[10]{{"Data Bar"},{"Capture"},{"Capture All"},{"Reset Avg"},{"Spectrum View"},{"TF View"},{"Clear All dB"},{"dB +"},{"dB -"},{"Ctrl Bar"}};
+ juce::Label dataTitle{juce::String(),"Data"},ctrlTitle{juce::String(),"Ctrl"};
+ juce::Component dataContent,ctrlContent; juce::Viewport dataViewport,ctrlViewport;
+ juce::Rectangle<int> menuArea,tabArea,dataArea,centreArea,ctrlArea,commandArea,readoutArea;
+ bool showData=true,showCtrl=true,tfView=false,showTab=true,showCommand=true,showMeters=true,readoutSpl=false;
+ SuiteLookAndFeel suiteLaf; juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };
