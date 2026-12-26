@@ -285,7 +285,7 @@ static bool allSchema(juce::var v){ if(!v.isObject())return false;
  for(int i=0;i<4;++i){ if(!v.getProperty("tfDelay"+juce::String(i),juce::var()).isDouble()&&!v.getProperty("tfDelay"+juce::String(i),juce::var()).isInt())return false;
   if(!v.getProperty("tfName"+juce::String(i),juce::var()).isString())return false; }
  for(auto k:{"captureHistorySize","tfSel","genLevel"}){auto p=v.getProperty(k,juce::var()); if(!p.isVoid()&&!p.isInt()&&!p.isDouble())return false;}
- for(int i=0;i<4;++i)for(auto pre:{"specFft","specAvg","specColor","specChan","specWeight","tfOct","tfAvg"}){auto p=v.getProperty(juce::String(pre)+juce::String(i),juce::var()); if(!p.isVoid()&&!p.isInt())return false;}
+ for(int i=0;i<4;++i)for(auto pre:{"specFft","specAvg","specColor","specChan","specWeight","tfOct","tfAvg"}){auto p=v.getProperty(juce::String(pre)+juce::String(i),juce::var()); if(!p.isInt())return false; int pv=(int)p; if(pv<-1||pv>20000)return false;}
  return true; }
 void MainComponent::saveSettings(){ if(loadingSettings)return;
  auto* obj=new juce::DynamicObject();
