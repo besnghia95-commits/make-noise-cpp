@@ -1136,7 +1136,7 @@ MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
   trackButton.setButtonText(U("Delay Tracking"));
   trackButton.setClickingTogglesState(true);
   trackButton.setTooltip(U("Bám độ trễ TF liên tục (cổng Coherence), chỉnh delay từng bước nhỏ"));
-  trackButton.onClick=[this]{delayTracking=trackButton.getToggleState();
+  trackButton.onClick=[this,U]{delayTracking=trackButton.getToggleState();
    delayTracker.reset();trackTick=0;
    result.setText(delayTracking
     ?U("Delay Tracking bật: bám khi Coherence đủ, nhảy đơn lẻ bị giữ")
@@ -1147,7 +1147,7 @@ MainComponent::MainComponent(int skinOverride):forcedSkinOverride(skinOverride){
   mtwLenEditor.setTextToShowWhenEmpty(U("MTW dài ms"),juce::Colours::grey);
   mtwButton.setButtonText(U("Tính MTW từ TF"));
   mtwButton.setTooltip(U("Cửa sổ thời gian trên IR suy từ TF, vẽ magenta trên khung TF"));
-  mtwButton.onClick=[this]{
+  mtwButton.onClick=[this,U]{
    if(!lastTF.valid||lastTF.centerHz.empty()){
     result.setText(U("MTW: chưa có TF hợp lệ, chạy đo TF trước"),
      juce::dontSendNotification);return;}
