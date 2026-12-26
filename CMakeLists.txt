@@ -17,7 +17,7 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_gui_app(MakeNoiseStage1 PRODUCT_NAME "Make Noise Stage 8" COMPANY_NAME "Make Noise")
 juce_generate_juce_header(MakeNoiseStage1)
 target_sources(MakeNoiseStage1 PRIVATE
-  Source/Main.cpp Source/MainComponent.cpp Source/CommandBar.cpp Source/UiTheme.cpp Source/MenuBuilder.cpp Source/GraphPaint.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
+  Source/Main.cpp Source/MainComponent.cpp Source/CommandBar.cpp Source/UiTheme.cpp Source/MenuBuilder.cpp Source/GraphPaint.cpp Source/Stage5.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
   Source/WinMmBackend.cpp Source/WasapiBackend.cpp Source/AsioBackend.cpp
   Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp Source/TFEngine.cpp) # PinkNoise header-only
 # ASIO SDK (Steinberg, downloaded separately - not redistributed in this repo).
