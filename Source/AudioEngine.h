@@ -22,12 +22,12 @@ public:
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
- struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=6;};
+ struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=6; juce::String deviceId;};
  TFSettings tfSettings[4];
- TFFrame tf(double delayMs,int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,delayMs+st.delayMs,st.avgDepth);}
+ TFFrame tf(int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  SpectrumFrame spectrum(int bandsPerOctave,int idx=0){return spectrumEngines[idx&3].compute(bandsPerOctave);}
- void resetSpectrumPeak(){for(auto&e:spectrumEngines)e.resetPeak();}
+ void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
 private:
