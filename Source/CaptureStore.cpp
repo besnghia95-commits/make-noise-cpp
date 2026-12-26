@@ -61,17 +61,17 @@ bool CaptureStore::validateFrameStrings(const juce::String& mag, const juce::Str
     auto fail = [&](const char* why) { if (error) *error = why; return false; };
     std::vector<double> m, h, p, c;
     if (!parseStrict(mag, m) || !parseStrict(hz, h) || !parseStrict(phase, p) || !parseStrict(coh, c))
-        return fail("chuỗi Capture không phải CSV số hợp lệ");
+        return fail(juce::String::fromUTF8("chuỗi Capture không phải CSV số hợp lệ"));
     if (m.empty() && h.empty() && p.empty() && c.empty())
-        return allowEmpty ? true : fail("Capture rỗng");
+        return allowEmpty ? true : fail(juce::String::fromUTF8("Capture rỗng"));
     if (m.size() != h.size() || m.size() != p.size() || m.size() != c.size() || m.empty())
-        return fail("Capture Mag/Hz/Phase/Coh lệch số phần tử");
+        return fail(juce::String::fromUTF8("Capture Mag/Hz/Phase/Coh lệch số phần tử"));
     for (size_t i = 0; i < m.size(); ++i) {
-        if (m[i] < -200.0 || m[i] > 50.0) return fail("Magnitude Capture ngoài khoảng -200..50 dB");
-        if (h[i] <= 0.0 || h[i] > 100000.0) return fail("Tần số Capture ngoài khoảng 0..100000 Hz");
-        if (i > 0 && h[i] <= h[i - 1]) return fail("Tần số Capture không tăng dần");
-        if (p[i] < -360.0 || p[i] > 360.0) return fail("Phase Capture ngoài khoảng -360..360 độ");
-        if (c[i] < 0.0 || c[i] > 1.0) return fail("Coherence Capture ngoài khoảng 0..1");
+        if (m[i] < -200.0 || m[i] > 50.0) return fail(juce::String::fromUTF8("Magnitude Capture ngoài khoảng -200..50 dB"));
+        if (h[i] <= 0.0 || h[i] > 100000.0) return fail(juce::String::fromUTF8("Tần số Capture ngoài khoảng 0..100000 Hz"));
+        if (i > 0 && h[i] <= h[i - 1]) return fail(juce::String::fromUTF8("Tần số Capture không tăng dần"));
+        if (p[i] < -360.0 || p[i] > 360.0) return fail(juce::String::fromUTF8("Phase Capture ngoài khoảng -360..360 độ"));
+        if (c[i] < 0.0 || c[i] > 1.0) return fail(juce::String::fromUTF8("Coherence Capture ngoài khoảng 0..1"));
     }
     return true;
 }

@@ -18,7 +18,7 @@ static bool intIn(const juce::var& root, const juce::String& key, int lo, int hi
                   juce::String* error) {
     auto p = root.getProperty(key, juce::var());
     if (!p.isInt() || (int)p < lo || (int)p > hi) {
-        if (error) *error = "Trường " + key + " phải là số nguyên " + juce::String(lo)
+        if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là số nguyên ") + juce::String(lo)
                           + ".." + juce::String(hi);
         return false;
     }
@@ -29,7 +29,7 @@ static bool intOneOf(const juce::var& root, const juce::String& key,
                      std::initializer_list<int> allowed, juce::String* error) {
     auto p = root.getProperty(key, juce::var());
     if (p.isInt()) for (int a : allowed) if ((int)p == a) return true;
-    if (error) *error = "Trường " + key + " có giá trị không được phép";
+    if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" có giá trị không được phép");
     return false;
 }
 
@@ -38,8 +38,8 @@ static bool stringIn(const juce::var& root, const juce::String& key, int maxLen,
     auto p = root.getProperty(key, juce::var());
     if (!p.isString() || p.toString().length() > maxLen
         || (!allowEmpty && p.toString().trim().isEmpty())) {
-        if (error) *error = "Trường " + key + " phải là chuỗi tối đa "
-                          + juce::String(maxLen) + " ký tự";
+        if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là chuỗi tối đa ")
+                          + juce::String(maxLen) + juce::String::fromUTF8(" ký tự");
         return false;
     }
     return true;
@@ -47,9 +47,9 @@ static bool stringIn(const juce::var& root, const juce::String& key, int maxLen,
 
 bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     auto fail = [&](const juce::String& why) { if (error) *error = why; return false; };
-    if (!root.isObject()) return fail("Settings không phải object JSON");
+    if (!root.isObject()) return fail(juce::String::fromUTF8("Settings không phải object JSON"));
     auto* obj = root.getDynamicObject();
-    if (obj == nullptr) return fail("Settings không phải object JSON");
+    if (obj == nullptr) return fail(juce::String::fromUTF8("Settings không phải object JSON"));
 
     if (!intOneOf(root, "schemaVersion", {schemaVersion}, error)) return false;
     if (!intIn(root, "engines", 1, 4, error)) return false;
@@ -61,7 +61,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!intIn(root, "captureHistorySize", 0, CaptureStore::maxHistory, error)) return false;
     if ((int)root.getProperty("sessionTraces", -1)
         != (int)root.getProperty("captureHistorySize", -2))
-        return fail("sessionTraces và captureHistorySize không khớp");
+        return fail(juce::String::fromUTF8("sessionTraces và captureHistorySize không khớp"));
     if (!stringIn(root, "sessionSavedAt", 64, false, error)) return false;
     if (!stringIn(root, "inputDeviceId", 512, true, error)) return false;
     if (!stringIn(root, "outputDeviceId", 512, true, error)) return false;
@@ -71,11 +71,11 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         auto delay = root.getProperty("tfDelay" + s, juce::var());
         if ((!delay.isDouble() && !delay.isInt()) || !std::isfinite((double)delay)
             || (double)delay < -5.0 || (double)delay > 15.0)
-            return fail("Trường tfDelay" + s + " phải là số -5..15 ms");
+            return fail(juce::String::fromUTF8("Trường tfDelay") + s + juce::String::fromUTF8(" phải là số -5..15 ms"));
         if (!intIn(root, "tfAvg" + s, 1, 64, error)) return false;
         if (!intOneOf(root, "tfOct" + s, {3, 6, 12}, error)) return false;
         if (!root.getProperty("tfOn" + s, juce::var()).isBool())
-            return fail("Trường tfOn" + s + " phải là true/false");
+            return fail(juce::String::fromUTF8("Trường tfOn") + s + juce::String::fromUTF8(" phải là true/false"));
         if (!intIn(root, "tfMeaCh" + s, 0, 7, error)) return false;
         if (!intIn(root, "tfRefCh" + s, 0, 7, error)) return false;
         if (!intOneOf(root, "specBands" + s, {3, 6, 12}, error)) return false;
@@ -106,28 +106,28 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (h >= hist) {
             for (auto* key : {"histMag", "histHz", "histPhase", "histCoh", "histMeta", "histVisible"})
                 if (root.hasProperty(juce::String(key) + s))
-                    return fail("Trường lịch sử thừa " + juce::String(key) + s);
+                    return fail(juce::String::fromUTF8("Trường lịch sử thừa ") + juce::String(key) + s);
             continue;
         }
         for (auto* key : {"histMag", "histHz", "histPhase", "histCoh"})
             if (!stringIn(root, juce::String(key) + s, 16384, false, error)) return false;
         if (!stringIn(root, "histMeta" + s, 1024, true, error)) return false;
         if (!root.getProperty("histVisible" + s, juce::var()).isBool())
-            return fail("Trường histVisible" + s + " phải là true/false");
+            return fail(juce::String::fromUTF8("Trường histVisible") + s + juce::String::fromUTF8(" phải là true/false"));
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
                 root.getProperty("histMag" + s, "").toString(),
                 root.getProperty("histHz" + s, "").toString(),
                 root.getProperty("histPhase" + s, "").toString(),
                 root.getProperty("histCoh" + s, "").toString(), false, &capError))
-            return fail("Lịch sử Capture " + s + ": " + capError);
+            return fail(juce::String::fromUTF8("Lịch sử Capture ") + s + ": " + capError);
     }
 
     // Không thừa trường lạ: 11 trường gốc + 21 trường/engine + 6 trường/trace lịch sử.
     int expected = 11 + 21 * 4 + 6 * hist;
     if (obj->getProperties().size() != expected)
-        return fail("Settings có " + juce::String(obj->getProperties().size())
-                    + " trường, schema yêu cầu đúng " + juce::String(expected));
+        return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
+                    + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
     return true;
 }
 
@@ -148,9 +148,9 @@ SettingsDocument SettingsStore::load() const {
             doc.usedBackup = true;
             return doc;
         }
-        doc.error += "; bản dự phòng cũng hỏng: " + bakError;
+        doc.error += juce::String::fromUTF8("; bản dự phòng cũng hỏng: ") + bakError;
     } else {
-        doc.error += "; không có bản dự phòng";
+        doc.error += juce::String::fromUTF8("; không có bản dự phòng");
     }
     doc.corrupt = true;
     return doc;
@@ -194,7 +194,7 @@ static juce::var makeGoodSettings(int engines) {
     capture.perEngine[0].phaseDeg = {0.0, -45.0};
     capture.perEngine[0].coherence = {0.99, 0.95};
     capture.perEngine[0].valid = true;
-    capture.meta[0] = "TF1 kiểm tra";
+    capture.meta[0] = juce::String::fromUTF8("TF1 kiểm tra");
     capture.addToHistory(capture.perEngine[0], capture.meta[0]);
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
@@ -234,34 +234,34 @@ bool settingsSelfTest(juce::String& log) {
 
     auto good = makeGoodSettings(2);
     juce::String error;
-    check("schema tốt được chấp nhận", SettingsStore::validate(good, &error));
-    check("thiếu trường bị từ chối",
+    check(juce::String::fromUTF8("schema tốt được chấp nhận"), SettingsStore::validate(good, &error));
+    check(juce::String::fromUTF8("thiếu trường bị từ chối"),
           !SettingsStore::validate(juce::JSON::parse("{\"engines\":2}")));
-    check("JSON hỏng bị từ chối", !SettingsStore::validate(juce::JSON::parse("hong")));
+    check(juce::String::fromUTF8("JSON hỏng bị từ chối"), !SettingsStore::validate(juce::JSON::parse("hong")));
     auto outOfRange = makeGoodSettings(2);
     outOfRange.getDynamicObject()->setProperty("specFft0", 4096);
-    check("giá trị ngoài khoảng bị từ chối", !SettingsStore::validate(outOfRange));
+    check(juce::String::fromUTF8("giá trị ngoài khoảng bị từ chối"), !SettingsStore::validate(outOfRange));
     auto extra = makeGoodSettings(2);
     extra.getDynamicObject()->setProperty("truongLa", 1);
-    check("trường lạ bị từ chối", !SettingsStore::validate(extra));
+    check(juce::String::fromUTF8("trường lạ bị từ chối"), !SettingsStore::validate(extra));
 
-    check("lưu settings tốt", store.save(good, false));
+    check(juce::String::fromUTF8("lưu settings tốt"), store.save(good, false));
     auto loaded = store.load();
-    check("nạp lại settings tốt",
+    check(juce::String::fromUTF8("nạp lại settings tốt"),
           loaded.exists && !loaded.usedBackup && !loaded.corrupt
               && (int)loaded.root.getProperty("engines", 0) == 2);
 
     // Lưu lần hai: bản tốt trước đó thành .bak.
-    check("lưu lần hai tạo bản dự phòng", store.save(makeGoodSettings(3), false) && bak.existsAsFile());
+    check(juce::String::fromUTF8("lưu lần hai tạo bản dự phòng"), store.save(makeGoodSettings(3), false) && bak.existsAsFile());
     auto bakText = bak.loadFileAsString();
 
     // settings hỏng, .bak tốt: nạp .bak; lưu tiếp không ghi đè .bak tốt bằng file hỏng.
     file.replaceWithText("{hong");
     auto fromBak = store.load();
-    check("settings hỏng nạp bản dự phòng tốt",
+    check(juce::String::fromUTF8("settings hỏng nạp bản dự phòng tốt"),
           fromBak.usedBackup && !fromBak.corrupt
               && (int)fromBak.root.getProperty("engines", 0) == 2);
-    check("lưu sau khi hỏng không ghi đè bản dự phòng tốt",
+    check(juce::String::fromUTF8("lưu sau khi hỏng không ghi đè bản dự phòng tốt"),
           store.save(makeGoodSettings(4), true) && bak.loadFileAsString() == bakText
               && dir.getChildFile("settings.corrupt.json").existsAsFile());
 
@@ -269,16 +269,16 @@ bool settingsSelfTest(juce::String& log) {
     file.replaceWithText("hong-1");
     bak.replaceWithText("hong-2");
     auto bothBad = store.load();
-    check("cả settings và bản dự phòng hỏng thì báo corrupt",
+    check(juce::String::fromUTF8("cả settings và bản dự phòng hỏng thì báo corrupt"),
           bothBad.corrupt && !bothBad.usedBackup);
-    check("lưu sau cả hai hỏng giữ file .corrupt.json",
+    check(juce::String::fromUTF8("lưu sau cả hai hỏng giữ file .corrupt.json"),
           store.save(makeGoodSettings(1), true)
               && dir.getChildFile("settings.corrupt.json").loadFileAsString() == "hong-1"
               && dir.getChildFile("settings.bak.corrupt.json").loadFileAsString() == "hong-2");
 
     // Root sai schema: từ chối lưu, file hiện tại giữ nguyên.
     auto before = file.loadFileAsString();
-    check("root sai schema bị từ chối, không ghi đè file hiện tại",
+    check(juce::String::fromUTF8("root sai schema bị từ chối, không ghi đè file hiện tại"),
           !store.save(juce::JSON::parse("{\"engines\":9}"), false)
               && file.loadFileAsString() == before);
 
