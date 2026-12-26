@@ -22,11 +22,11 @@ public:
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
- struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=6; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4;};
+ struct TFSettings{double delayMs=0; int bandsPerOctave=6; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=6; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4,specFft=8192;};
  TFSettings tfSettings[4];
  TFFrame tf(int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
- SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size())fr.peakDb[i]+=w==1?a:c;}return fr;}
+ SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size())fr.peakDb[i]+=w==1?a:c;}return fr;}
  void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;

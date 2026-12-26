@@ -18,7 +18,7 @@ class SpectrumEngine{
 public:
  void prepare(int sampleRate);
  void push(const float* mono,int frames); // audio thread
- SpectrumFrame compute(int bandsPerOctave); // 3,6,12 ; UI thread
+ SpectrumFrame compute(int bandsPerOctave,int fft=8192); // 3,6,12 ; UI thread
  void resetPeak();
  std::string goldenSelfTest(); // sine 1kHz -20dBFS peak
  int sampleRate() const {return sr;}

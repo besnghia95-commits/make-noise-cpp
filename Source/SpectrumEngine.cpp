@@ -29,7 +29,7 @@ static void fft(std::vector<std::complex<double>>& a){
   for(int i=0;i<n;i+=len){std::complex<double> w(1,0);
    for(int j=0;j<len/2;++j){auto u=a[i+j],v=a[i+j+len/2]*w;a[i+j]=u+v;a[i+j+len/2]=u-v;w*=wl;}}}
 }
-SpectrumFrame SpectrumEngine::compute(int bandsPerOctave){
+SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSize=(fftReq==16384?16384:8192);
  SpectrumFrame fr;
  if(bandsPerOctave!=3&&bandsPerOctave!=6&&bandsPerOctave!=12) bandsPerOctave=6;
  // Lay fftSize mau moi nhat
