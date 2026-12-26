@@ -278,7 +278,7 @@ void MainComponent::saveSettings(){
    juce::String hp,hc; for(double v:captureHistory[h].phaseDeg)hp+=juce::String(v,1)+",";
    for(double v:captureHistory[h].coherence)hc+=juce::String(v,3)+",";
    obj->setProperty("histPhase"+juce::String((int)hi),hp);
-   obj->setProperty("histCoh"+juce::String((int)hi),hc);}}
+   obj->setProperty("histCoh"+juce::String((int)hi),hc); obj->setProperty("histMeta"+juce::String((int)hi),captureMeta[hi%4]);}}
  int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
  obj->setProperty("inputDeviceId",ii>=0&&ii<(int)devices.size()?devices[(size_t)ii].id:juce::String());
  obj->setProperty("outputDeviceId",oo>=0&&oo<(int)devices.size()?devices[(size_t)oo].id:juce::String());
