@@ -22,8 +22,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  // O chon Pho Vao goc phai-tren + Oct goc phai-duoi trong khung ve
  // (MainComponent dat theo spectrumPlotArea). Spectrograph khung duoi.
  {
-  const auto plot=spectrumPlotArea(s.rtaArea);
-  const auto splot=spectroPlotArea(s.spectroArea);
+  juce::Rectangle<int> specSlots[2]={s.rtaArea,s.spectroArea};
   auto hzX=[&](double hz,juce::Rectangle<int> a){
    return a.getX()+(int)(spectrumHzToFrac(hz,s.fMin,s.fMax)*a.getWidth());};
   auto dbToY=[&](double db,juce::Rectangle<int> a){
@@ -46,8 +45,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
    g.drawText("Hz",frame.getX()+2,a.getBottom()+2,40,labelH-2,juce::Justification::centredLeft);};
   // --- RTA ---
-  if(!s.rtaArea.isEmpty()){
-   g.setColour(juce::Colours::black);g.fillRect(s.rtaArea);
+  auto drawRta=[&](juce::Rectangle<int> rtaFrame){
+   if(rtaFrame.isEmpty())return;
+   const auto plot=spectrumPlotArea(rtaFrame);
+   g.setColour(juce::Colours::black);g.fillRect(rtaFrame);
    // Luoi ngang + nhan dB buoc 12 nhu anh Suite (-12..-96 mac dinh).
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
    double firstDb=std::ceil(s.dbBottom/12.0)*12.0;
@@ -55,20 +56,20 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     int y=dbToY(db,plot);
     g.setColour(gridMajor);g.drawHorizontalLine(y,plot.getX(),plot.getRight());
     g.setColour(axisTxt);
-    g.drawText(juce::String((int)db),s.rtaArea.getX()+4,y-8,38,16,
+    g.drawText(juce::String((int)db),rtaFrame.getX()+4,y-8,38,16,
                juce::Justification::centredRight);}
    // Luoi doc phu giua cac nhan Hz (octave le).
    for(double hz=31.5;hz<=16000;hz*=2.0){
     int x=hzX(hz*std::sqrt(2.0),plot);
     if(hz*std::sqrt(2.0)>=s.fMin&&hz*std::sqrt(2.0)<=s.fMax){
      g.setColour(gridCol);g.drawVerticalLine(x,plot.getY(),plot.getBottom());}}
-   drawHzAxis(s.rtaArea,plot,30);
+   drawHzAxis(rtaFrame,plot,30);
    // Tieu de engine goc trai-tren trong khung ve.
    int si=juce::jlimit(0,juce::jmax(0,s.engineCount-1),s.selectedEngine);
    g.setColour(juce::Colours::orange);
    g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
    g.drawText("RTA  "+s.tfSettings[si].specName+"  FFT"+juce::String(s.tfSettings[si].specFft),
-              plot.getX()+8,plot.getY()+4,340,18,juce::Justification::centredLeft);
+              plot.getX()+150,plot.getY()+4,300,18,juce::Justification::centredLeft);
    // Cot RTA theo vi tri log that cua tam dai (khong chia deu chi so).
    bool anyColumn=false;
    if(s.lastFrame&&!s.lastFrame->bandDb.empty()){
@@ -104,21 +105,23 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
       :juce::String::fromUTF8("Chưa có tín hiệu RTA");
     g.drawText(hint,plot.reduced(20,0),juce::Justification::centred,true);}
    g.setColour(juce::Colours::white);g.drawRect(plot,2);
-  }
+  };
   // --- Spectrograph ---
-  if(!s.spectroArea.isEmpty()){
-   g.setColour(juce::Colours::black);g.fillRect(s.spectroArea);
+  auto drawSpectro=[&](juce::Rectangle<int> spectroFrame){
+   if(spectroFrame.isEmpty())return;
+   const auto splot=spectroPlotArea(spectroFrame);
+   g.setColour(juce::Colours::black);g.fillRect(spectroFrame);
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
    for(double db:{s.dbTop,(s.dbTop+s.dbBottom)/2,s.dbBottom}){
     int y=dbToY(db,splot);
     g.setColour(gridMajor);g.drawHorizontalLine(y,splot.getX(),splot.getRight());
     g.setColour(axisTxt);
-    g.drawText(juce::String((int)db),s.spectroArea.getX()+4,y-8,38,16,
+    g.drawText(juce::String((int)db),spectroFrame.getX()+4,y-8,38,16,
                juce::Justification::centredRight);}
-   drawHzAxis(s.spectroArea,splot,20);
+   drawHzAxis(spectroFrame,splot,20);
    g.setColour(juce::Colours::orange);
    g.setFont(juce::FontOptions("Segoe UI",13.5f,juce::Font::bold));
-   g.drawText("Spectrograph",splot.getX()+8,splot.getY()+3,160,16,
+   g.drawText("Spectrograph",splot.getX()+150,splot.getY()+3,160,16,
               juce::Justification::centredLeft);
    bool anyRow=false;
    if(s.spectroHistory&&!s.spectroHistory->empty()){
@@ -149,14 +152,19 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
       :juce::String::fromUTF8("Spectrograph: chưa chạy đo"),
       splot,juce::Justification::centred,true);}
    g.setColour(juce::Colours::white);g.drawRect(splot,1);
-  }
+  };
+  for(int i=0;i<2;++i)
+   if(s.spectrumFrameType[i]==0)drawRta(specSlots[i]);else drawSpectro(specSlots[i]);
   // Dau chong hu tu dong: cot do dung muc + nhan Hz tren RTA,
   // vach do Spectrograph, duong vang dut hom notch DU DOAN (chua ap DSP).
   if(s.feedbackMarks&&!s.feedbackMarks->empty()){
    for(auto&mk:*s.feedbackMarks){
     if(mk.hz<s.fMin||mk.hz>s.fMax)continue;
     float alpha=(float)juce::jlimit(0.25,1.0,1.0-mk.sinceSeenSec/6.0);
-    if(!s.rtaArea.isEmpty()){
+    for(int slot=0;slot<2;++slot){
+     const auto plot=spectrumPlotArea(specSlots[slot]);
+     const auto splot=spectroPlotArea(specSlots[slot]);
+    if(s.spectrumFrameType[slot]==0&&!specSlots[slot].isEmpty()){
      int x=hzX(mk.hz,plot);int top=dbToY(mk.levelDb,plot);
      g.setColour(juce::Colours::red.withAlpha(alpha));
      g.fillRect(x-3,top,7,plot.getBottom()-top);
@@ -172,22 +180,24 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      juce::Path dashed;float dashLens[2]={5.0f,4.0f};
      juce::PathStrokeType(1.6f).createDashedStroke(dashed,dip,dashLens,2);
      g.setColour(juce::Colours::yellow.withAlpha(alpha));g.fillPath(dashed);}
-    if(!s.spectroArea.isEmpty()){
+    if(s.spectrumFrameType[slot]==1&&!specSlots[slot].isEmpty()){
      int x=hzX(mk.hz,splot);
      g.setColour(juce::Colours::red.withAlpha(alpha));
      g.drawVerticalLine(x,splot.getY(),splot.getBottom());
      g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
      g.drawText(juce::String(mk.hz,0)+"Hz",x-26,splot.getY()+20,
-                52,14,juce::Justification::centred);}}}
+                52,14,juce::Justification::centred);}}}}
   // Crosshair con tro nhu Suite: doc + ngang xam sang, readout cam
   // (cursorLabel) hien Hz/dB/Peak cung luc.
-  if(s.cursorInSpectrum&&!s.rtaArea.isEmpty()){
+  for(int slot=0;slot<2;++slot)if(s.cursorInSpectrum&&!specSlots[slot].isEmpty()){
+   const auto plot=spectrumPlotArea(specSlots[slot]);
+   const auto splot=spectroPlotArea(specSlots[slot]);
    int x=hzX(s.cursorHz,plot);int y=dbToY(s.cursorDb,plot);
    g.setColour(juce::Colour(0xffd7dde3).withAlpha(0.75f));
    g.drawVerticalLine(x,plot.getY(),plot.getBottom());
    if(s.cursorDb>s.dbBottom)g.drawHorizontalLine(y,plot.getX(),plot.getRight());
    g.fillEllipse((float)x-3,(float)y-3,6.0f,6.0f);
-   if(!s.spectroArea.isEmpty())
+   if(s.spectrumFrameType[slot]==1)
     g.drawVerticalLine(hzX(s.cursorHz,splot),splot.getY(),splot.getBottom());}
  }
  // ===== Oscilloscope (lua chon rieng) + TF View 3 khung chuan Suite =====
@@ -215,7 +225,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   g.setColour(juce::Colours::black);g.fillRect(frame);
   g.setColour(juce::Colours::white);
   g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
-  g.drawText(title,plot.getX()+8,plot.getY()+4,300,20,juce::Justification::centredLeft);
+  g.drawText(title,plot.getX()+150,plot.getY()+4,260,20,juce::Justification::centredLeft);
   g.setColour(juce::Colours::white);g.drawRect(plot,2);};
  auto tfEmptyHint=[&](juce::Rectangle<int> plot){
   if(s.lastTF&&s.lastTF->valid&&!s.lastTF->centerHz.empty())return;
@@ -261,18 +271,17 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  }
  if(!s.tfArea.isEmpty()){
   auto fr=tfFrameAreas(s.tfArea);
-  auto linPlot=tfPlotArea(fr.lin,false);
-  auto phPlot=tfPlotArea(fr.phase,false);
-  auto magPlot=tfPlotArea(fr.mag,true);
+  juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
   // --- Khung Lin: IR suy tu TF, Level (%) / Time (ms) ---
-  {
+  auto drawLin=[&](juce::Rectangle<int> frame){
+   auto linPlot=tfPlotArea(frame,false);
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
    for(double pct:{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0}){
     int y=linPlot.getCentreY()-(int)(pct/100.0*linPlot.getHeight()/2);
     g.setColour(pct==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,linPlot.getX(),linPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)pct),fr.lin.getX()+4,y-8,42,16,
+    g.drawText(juce::String((int)pct),frame.getX()+4,y-8,42,16,
                juce::Justification::centredRight);}
    for(double ms:{-40.0,-30.0,-20.0,-10.0,0.0,10.0,20.0,30.0,40.0}){
     int x=linPlot.getX()+(int)((ms+43.0)/86.0*linPlot.getWidth());
@@ -282,9 +291,9 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.drawText((ms>0?"+":"")+juce::String((int)ms),x-20,linPlot.getBottom()+2,40,16,
                juce::Justification::centred);}
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-   g.drawText("Time (ms)",fr.lin.getX()+52,linPlot.getBottom()+14,
+   g.drawText("Time (ms)",frame.getX()+52,linPlot.getBottom()+14,
               linPlot.getWidth(),14,juce::Justification::centred);
-   g.drawText("Level (%)",fr.lin.getX()+2,linPlot.getY()+2,48,16,
+   g.drawText("Level (%)",frame.getX()+2,linPlot.getY()+2,48,16,
               juce::Justification::centredLeft);
    if(s.irCache&&!s.irCache->empty()){
     double mx=0.001;for(double v:*s.irCache)mx=juce::jmax(mx,std::abs(v));
@@ -298,11 +307,12 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      else path.lineTo((float)x,(float)y);}
     g.setColour(juce::Colour(0xff009b05));
     g.strokePath(path,juce::PathStrokeType(1.6f));}
-   tfFrameShell(fr.lin,linPlot,"Lin");
+   tfFrameShell(frame,linPlot,"Lin");
    tfEmptyHint(linPlot);
-  }
+  };
   // --- Khung Phase: -180..180 do (unwrap thang tu dong) ---
-  {
+  auto drawPhaseFrame=[&](juce::Rectangle<int> frame){
+   auto phPlot=tfPlotArea(frame,false);
    auto unw=(s.showUnwrap&&s.lastTF&&s.lastTF->valid)
             ?mn::unwrapPhaseDeg(*s.lastTF):std::vector<double>();
    double lo=-180,hi=180;
@@ -317,11 +327,11 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setColour(v==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,phPlot.getX(),phPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)std::round(v)),fr.phase.getX()+2,y-8,44,16,
+    g.drawText(juce::String((int)std::round(v)),frame.getX()+2,y-8,44,16,
                juce::Justification::centredRight);}
-   drawTfHzAxis(fr.phase,phPlot);
+   drawTfHzAxis(frame,phPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-   g.drawText(juce::String::fromUTF8("Phase (độ)"),fr.phase.getX()+2,phPlot.getY()+2,
+   g.drawText(juce::String::fromUTF8("Phase (độ)"),frame.getX()+2,phPlot.getY()+2,
               50,16,juce::Justification::centredLeft);
    auto drawPhase=[&](const mn::TFFrame& tf,juce::Colour c){
     if(!tf.valid||tf.centerHz.empty())return;
@@ -338,27 +348,28 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      else path.lineTo((float)x,(float)y);}
     g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.8f));};
    if(s.lastTF)drawPhase(*s.lastTF,juce::Colours::cyan);
-   tfFrameShell(fr.phase,phPlot,s.showUnwrap?"Phase Unwrap":"Phase");
+   tfFrameShell(frame,phPlot,s.showUnwrap?"Phase Unwrap":"Phase");
    tfEmptyHint(phPlot);
-  }
+  };
   // --- Khung Magnitude: Level dB trai, Coherence % phai ---
-  {
+  auto drawMagFrame=[&](juce::Rectangle<int> frame){
+   auto magPlot=tfPlotArea(frame,true);
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
    for(double db=-18;db<=18;db+=3){
     int y=magPlot.getY()+(int)((18.0-db)/36.0*magPlot.getHeight());
     g.setColour(db==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,magPlot.getX(),magPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)db),fr.mag.getX()+4,y-8,42,16,
+    g.drawText(juce::String((int)db),frame.getX()+4,y-8,42,16,
                juce::Justification::centredRight);}
    for(double coh:{0.0,20.0,40.0,60.0,80.0,100.0}){
     int y=magPlot.getBottom()-(int)(coh/100.0*magPlot.getHeight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String((int)coh),magPlot.getRight()+4,y-8,28,16,
                juce::Justification::centredLeft);}
-   drawTfHzAxis(fr.mag,magPlot);
+   drawTfHzAxis(frame,magPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-   g.drawText("Level (dB)",fr.mag.getX()+2,magPlot.getY()+2,50,16,
+   g.drawText("Level (dB)",frame.getX()+2,magPlot.getY()+2,50,16,
               juce::Justification::centredLeft);
    g.drawText("Coh %",magPlot.getRight()+2,magPlot.getY()+2,32,16,
               juce::Justification::centredLeft);
@@ -429,9 +440,13 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      +juce::String(s.cohBlankThr*100,0)+"%",
      magPlot.getRight()-230,magPlot.getY()+4,224,18,
      juce::Justification::centredRight);}
-   tfFrameShell(fr.mag,magPlot,"Magnitude");
+   tfFrameShell(frame,magPlot,"Magnitude");
    tfEmptyHint(magPlot);
-  }
+  };
+  for(int i=0;i<3;++i){
+   if(s.tfFrameType[i]==0)drawLin(slots[i]);
+   else if(s.tfFrameType[i]==1)drawPhaseFrame(slots[i]);
+   else drawMagFrame(slots[i]);}
  }
  // Logo MAKE NOISE V song bien ve vector goc phai thanh tab (Giai doan 9).
  if(!s.tabArea.isEmpty()){
@@ -596,6 +611,10 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                 for (int k = 0; k < seen2N; ++k) if (seen2[k] == px) found = true;
                 if (!found && seen2N < 64) { seen2[seen2N++] = px; ++distinct2; }
             }
+        st.spectrumFrameType[0] = 1; st.spectrumFrameType[1] = 0;
+        { juce::Graphics g(img2); paintGraphs(g, st); }
+        st.spectrumFrameType[0] = 0; st.spectrumFrameType[1] = 0;
+        { juce::Graphics g(img2); paintGraphs(g, st); }
         bool emptyOk = distinct2 > 6;
         log += juce::String(emptyOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Spectrum View chưa mở thiết bị có hint + crosshair, Sáng/Tối") + "\n";
@@ -607,7 +626,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
             && fr.mag.getHeight() > fr.lin.getHeight()
             && fr.lin.getBottom() < fr.phase.getY()
             && fr.phase.getBottom() < fr.mag.getY()
-            && tfPlotArea(fr.mag, true).getX() - fr.mag.getX() == 52
+            && tfPlotArea(fr.mag, true).getX() - frame.getX() == 52
             && fr.mag.getBottom() - tfPlotArea(fr.mag, true).getBottom() == 28
             && std::abs(tfHzToFrac(1000) - std::log(50.0) / std::log(1000.0)) < 1e-9;
         // Ve TF chua co du lieu ca 2 skin: 3 khung truc/luoi/hint,
@@ -630,6 +649,8 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                 for (int k = 0; k < seen3N; ++k) if (seen3[k] == px) found = true;
                 if (!found && seen3N < 64) { seen3[seen3N++] = px; ++distinct3; }
             }
+        st.tfFrameType[0] = 2; st.tfFrameType[1] = 0; st.tfFrameType[2] = 1;
+        { juce::Graphics g(img3); paintGraphs(g, st); }
         tfOk = tfOk && distinct3 > 6;
         log += juce::String(tfOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("TF View 3 khung Lin/Phase/Magnitude trục 52/28 + hint Sáng/Tối") + "\n";

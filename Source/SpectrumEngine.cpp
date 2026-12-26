@@ -85,6 +85,6 @@ std::string SpectrumEngine::goldenSelfTest(){
  std::snprintf(out,sizeof(out),
   "Tự kiểm Spectrum: sine 1000Hz peak -20dBFS -> dai dinh %.0fHz %.1fdBFS, RMS %.1fdBFS, SPL tuong doi(A) %.1fdB",
   fr.centerHz[best],fr.bandDb[best],fr.rmsDbfs,fr.splDbRelative);
- return juce::String::fromUTF8(out);
+ return std::string(out);
 }
 }

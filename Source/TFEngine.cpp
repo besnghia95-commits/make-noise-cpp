@@ -23,7 +23,7 @@ void TFEngine::push(const float* mea,const float* ref,int frames){
 TFFrame TFEngine::compute(int bandsPerOctave,double delayMs,int avgDepth){
  TFFrame out; out.delayMs=delayMs;
  uint64_t pos=writePos.load(std::memory_order_acquire);
- if(pos<(uint64_t)fftSize) return juce::String::fromUTF8(out);
+ if(pos<(uint64_t)fftSize) return out;
  std::vector<std::complex<double>> mea(fftSize),ref(fftSize);
  uint64_t start=pos-fftSize;
  for(int i=0;i<fftSize;++i){double w=0.5-0.5*std::cos(2*PI*i/(fftSize-1));
@@ -50,7 +50,7 @@ TFFrame TFEngine::compute(int bandsPerOctave,double delayMs,int avgDepth){
    out.coherence.push_back(std::min(1.0,std::norm(sxy)/std::max(1e-30,sxx*syy)));}
   else{out.magDb.push_back(-60);out.phaseDeg.push_back(0);out.coherence.push_back(0);}
  }
- out.valid=true; return juce::String::fromUTF8(out);
+ out.valid=true; return out;
 }
 std::string TFEngine::goldenSelfTest(){
  TFEngine e; e.prepare(48000);
@@ -63,6 +63,6 @@ std::string TFEngine::goldenSelfTest(){
  double magSum=0,cohSum=0;int cnt=0;
  for(size_t i=0;i<fr.centerHz.size();++i) if(fr.centerHz[i]>100&&fr.centerHz[i]<10000){magSum+=fr.magDb[i];cohSum+=fr.coherence[i];cnt++;}
  char buf[160]; snprintf(buf,sizeof(buf),"Tự kiểm TF: delay 5.00 ms, Mag %.2f dB (expect -6.02), Coh %.1f%%",cnt?magSum/cnt:0,cnt?100*cohSum/cnt:0);
- return juce::String::fromUTF8(buf);
+ return std::string(buf);
 }
 }

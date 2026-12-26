@@ -13,7 +13,7 @@ public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
- void mouseExit(const juce::MouseEvent&) override;
+ void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
@@ -66,6 +66,11 @@ private:
  juce::TextButton micCorrButton,micCorrClearButton,importCsvButton;
  juce::TextButton scopeButton; bool showScope=false; juce::String initialView;
  juce::Label groupLabels[8];
+ juce::ComboBox specFrameBox[2],tfFrameBox[3];
+ int spectrumFrameType[2]{0,1},tfFrameType[3]{0,1,2};
+ juce::Label ctrlReadout,sessionLabel,traceTreeLabel;
+ juce::TextButton closeSpecButton{"X"};
+ bool showSpectroFrame=true,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
  juce::TextButton gdButton,unwrapButton,trackButton,mtwButton;
  juce::ComboBox cohBlankBox;
  juce::TextEditor mtwStartEditor,mtwLenEditor;

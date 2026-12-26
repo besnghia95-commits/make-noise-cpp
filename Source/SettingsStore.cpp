@@ -167,6 +167,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!doubleIn(root, "uiFMax", 20.0, 40000.0, error)) return false;
     if ((double)root.getProperty("uiFMax", 0) <= (double)root.getProperty("uiFMin", 0) * 2.0)
         return fail(juce::String::fromUTF8("uiFMax phải lớn hơn 2 lần uiFMin"));
+    for (int i = 0; i < 2; ++i)
+        if (!intIn(root, "specFrameType" + juce::String(i), 0, 1, error)) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!intIn(root, "tfFrameType" + juce::String(i), 0, 2, error)) return false;
     if (!intIn(root, "uiTabCount", 1, 9, error)) return false;
     if (!intIn(root, "uiActiveTab", 0, 8, error)) return false;
     if ((int)root.getProperty("uiActiveTab", 0) >= (int)root.getProperty("uiTabCount", 1))
@@ -220,7 +224,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
 
     // Không thừa trường lạ: 11 gốc + 14 UI + 9 tab x5 + 9 preset x13
     // + 21 trường/engine + 6 trường/trace lịch sử.
-    int expected = 11 + 14 + 45 + 117 + 21 * 4 + 6 * hist;
+    int expected = 11 + 19 + 45 + 117 + 21 * 4 + 6 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -252,6 +256,8 @@ static juce::var defaultSettings() {
     obj->setProperty("uiDbBottom", -96.0);
     obj->setProperty("uiFMin", 20.0);
     obj->setProperty("uiFMax", 20000.0);
+    obj->setProperty("specFrameType0", 0); obj->setProperty("specFrameType1", 1);
+    obj->setProperty("tfFrameType0", 0); obj->setProperty("tfFrameType1", 1); obj->setProperty("tfFrameType2", 2);
     obj->setProperty("uiTabCount", 1);
     obj->setProperty("uiActiveTab", 0);
     for (int i = 0; i < 9; ++i) {

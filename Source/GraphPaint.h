@@ -50,6 +50,8 @@ struct GraphPaintState {
     juce::String tfHint;         // trang thai TF tieng Viet khi chua co du lieu
     juce::String spectrumHint;   // rong = dang co du lieu that
     bool cursorInSpectrum = false;
+    int spectrumFrameType[2]{0,1}; // 0 RTA, 1 Spectrograph
+    int tfFrameType[3]{0,1,2}; // 0 Lin, 1 Phase, 2 Magnitude
     double cursorHz = 1000, cursorDb = -120;
 };
 // Khung ve ben trong Spectrum View: dai nhan truc trai 46px + dai nhan
