@@ -1,0 +1,26 @@
+#pragma once
+#include <JuceHeader.h>
+// Theme giao dien tach khoi MainComponent (run93): font/mau/nut chuan Suite.
+// Font goc Suite chua xac minh tren may that: dung Segoe UI Windows,
+// menu/tab/command/nut/o chon 13, nhan 12, readout 16 dam.
+namespace mn::ui {
+inline constexpr juce::uint32 panelDark = 0xff1c2022;
+inline constexpr juce::uint32 panelTab = 0xff202326;
+inline constexpr juce::uint32 dataBar = 0xff0a0a0a;
+inline constexpr juce::uint32 buttonGrey = 0xff646b70;
+inline constexpr juce::uint32 buttonSelected = 0xff92969e;
+inline constexpr juce::uint32 menuGrey = 0xffa5a5a5;
+inline constexpr juce::uint32 readoutOrange = 0xffffa300;
+inline constexpr juce::uint32 dataGreen = 0xff009b05;
+inline constexpr juce::uint32 lightPanel = 0xffe8eaec;
+inline constexpr juce::uint32 lightBackground = 0xffdfe3e6;
+} // namespace mn::ui
+
+struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
+    juce::Font getTextButtonFont(juce::TextButton&, int) override;
+    juce::Font getComboBoxFont(juce::ComboBox&) override;
+    juce::Font getLabelFont(juce::Label&) override;
+    juce::Font getPopupMenuFont() override;
+    void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
+                              bool over, bool down) override;
+};

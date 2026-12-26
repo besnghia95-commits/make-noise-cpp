@@ -20,6 +20,11 @@ public:
 
     void addToHistory(const TFFrame& frame, const juce::String& frameMeta);
     void eraseHistory(int index);
+    // Logic chon/an-hien trace tach khoi UI de selftest duoc khong can cua so.
+    bool isValidIndex(int index) const { return index >= 0 && index < (int)history.size(); }
+    bool toggleVisible(int index);          // false neu index sai
+    bool setVisible(int index, bool visible);
+    int visibleCount() const;
     void clearAll();
 
     // Ghi captureMeta/captureMag/.../histMag/... vào object settings.

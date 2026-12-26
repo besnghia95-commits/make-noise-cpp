@@ -18,7 +18,7 @@ private:
  public:
   explicit MainWindow(juce::String name):DocumentWindow(name,juce::Colour(0xff101820),DocumentWindow::allButtons){
    setUsingNativeTitleBar(true); setContentOwned(new MainComponent(),true);
-   setResizable(true,true); centreWithSize(getWidth(),getHeight()); setVisible(true);}
+   setResizable(true,true); setResizeLimits(760,540,10000,10000); centreWithSize(juce::jmin(getWidth(),1000),juce::jmin(getHeight(),720)); setVisible(true);} // vua 1024x768
   void closeButtonPressed() override{JUCEApplication::getInstance()->systemRequestedQuit();}
  };
  std::unique_ptr<MainWindow> mainWindow;

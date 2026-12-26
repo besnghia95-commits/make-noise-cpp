@@ -17,6 +17,24 @@ void CaptureStore::eraseHistory(int index) {
     if (index < (int)histVisible.size()) histVisible.erase(histVisible.begin() + index);
 }
 
+bool CaptureStore::toggleVisible(int index) {
+    if (!isValidIndex(index)) return false;
+    if ((int)histVisible.size() <= index) histVisible.resize(history.size(), true);
+    histVisible[(size_t)index] = !histVisible[(size_t)index];
+    return true;
+}
+bool CaptureStore::setVisible(int index, bool visible) {
+    if (!isValidIndex(index)) return false;
+    if ((int)histVisible.size() <= index) histVisible.resize(history.size(), true);
+    histVisible[(size_t)index] = visible;
+    return true;
+}
+int CaptureStore::visibleCount() const {
+    int n = 0;
+    for (size_t i = 0; i < history.size(); ++i)
+        if (i >= histVisible.size() || histVisible[i]) ++n;
+    return n;
+}
 void CaptureStore::clearAll() {
     current = TFFrame();
     for (int i = 0; i < 4; ++i) { perEngine[i] = TFFrame(); meta[i].clear(); }

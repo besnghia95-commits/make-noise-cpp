@@ -1,5 +1,8 @@
 #include "SettingsStore.h"
 #include "CaptureStore.h"
+#include "SpectrumEngine.h"
+#include "TFEngine.h"
+#include <chrono>
 #include <cmath>
 #include <initializer_list>
 
@@ -40,6 +43,26 @@ static bool stringIn(const juce::var& root, const juce::String& key, int maxLen,
         || (!allowEmpty && p.toString().trim().isEmpty())) {
         if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là chuỗi tối đa ")
                           + juce::String(maxLen) + juce::String::fromUTF8(" ký tự");
+        return false;
+    }
+    return true;
+}
+
+static bool boolIn(const juce::var& root, const juce::String& key, juce::String* error) {
+    if (!root.getProperty(key, juce::var()).isBool()) {
+        if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là true/false");
+        return false;
+    }
+    return true;
+}
+
+static bool doubleIn(const juce::var& root, const juce::String& key, double lo, double hi,
+                     juce::String* error) {
+    auto v = root.getProperty(key, juce::var());
+    if ((!v.isDouble() && !v.isInt()) || !std::isfinite((double)v)
+        || (double)v < lo || (double)v > hi) {
+        if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là số ")
+                          + juce::String(lo) + ".." + juce::String(hi);
         return false;
     }
     return true;
@@ -100,6 +123,47 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return fail("Capture engine " + s + ": " + capError);
     }
 
+    // UI/preset/tab (run93): trang thai giao dien luu cung settings.
+    if (!intIn(root, "uiMode", 0, 2, error)) return false;
+    for (auto* key : {"uiTfView", "uiShowData", "uiShowCtrl", "uiShowTab",
+                      "uiShowCommand", "uiShowMeters", "uiLightSkin"})
+        if (!boolIn(root, key, error)) return false;
+    if (!doubleIn(root, "uiDbTop", -140.0, 30.0, error)) return false;
+    if (!doubleIn(root, "uiDbBottom", -140.0, 30.0, error)) return false;
+    if ((double)root.getProperty("uiDbTop", 0) <= (double)root.getProperty("uiDbBottom", 0))
+        return fail(juce::String::fromUTF8("uiDbTop phải lớn hơn uiDbBottom"));
+    if (!doubleIn(root, "uiFMin", 10.0, 20000.0, error)) return false;
+    if (!doubleIn(root, "uiFMax", 20.0, 40000.0, error)) return false;
+    if ((double)root.getProperty("uiFMax", 0) <= (double)root.getProperty("uiFMin", 0) * 2.0)
+        return fail(juce::String::fromUTF8("uiFMax phải lớn hơn 2 lần uiFMin"));
+    if (!intIn(root, "uiTabCount", 1, 9, error)) return false;
+    if (!intIn(root, "uiActiveTab", 0, 8, error)) return false;
+    if ((int)root.getProperty("uiActiveTab", 0) >= (int)root.getProperty("uiTabCount", 1))
+        return fail(juce::String::fromUTF8("uiActiveTab vượt số tab"));
+    for (int i = 0; i < 9; ++i) {
+        juce::String s(i);
+        if (!stringIn(root, "tabName" + s, 64, false, error)) return false;
+        for (auto* key : {"tabTfView", "tabShowData", "tabShowCtrl"})
+            if (!boolIn(root, juce::String(key) + s, error)) return false;
+        if (!intIn(root, "tabMode" + s, 0, 2, error)) return false;
+        for (auto* key : {"presetValid", "presetTfView", "presetShowData", "presetShowCtrl",
+                          "presetShowTab", "presetShowCommand", "presetShowMeters", "presetLight"})
+            if (!boolIn(root, juce::String(key) + s, error)) return false;
+        if (!intIn(root, "presetMode" + s, 0, 2, error)) return false;
+        if (!doubleIn(root, "presetDbTop" + s, -140.0, 30.0, error)) return false;
+        if (!doubleIn(root, "presetDbBottom" + s, -140.0, 30.0, error)) return false;
+        if ((double)root.getProperty("presetDbTop" + s, 0)
+            <= (double)root.getProperty("presetDbBottom" + s, 0))
+            return fail(juce::String::fromUTF8("presetDbTop") + s
+                        + juce::String::fromUTF8(" phải lớn hơn presetDbBottom") + s);
+        if (!doubleIn(root, "presetFMin" + s, 10.0, 20000.0, error)) return false;
+        if (!doubleIn(root, "presetFMax" + s, 20.0, 40000.0, error)) return false;
+        if ((double)root.getProperty("presetFMax" + s, 0)
+            <= (double)root.getProperty("presetFMin" + s, 0) * 2.0)
+            return fail(juce::String::fromUTF8("presetFMax") + s
+                        + juce::String::fromUTF8(" phải lớn hơn 2 lần presetFMin") + s);
+    }
+
     int hist = (int)root.getProperty("captureHistorySize", 0);
     for (int h = 0; h < CaptureStore::maxHistory; ++h) {
         juce::String s(h);
@@ -123,82 +187,67 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return fail(juce::String::fromUTF8("Lịch sử Capture ") + s + ": " + capError);
     }
 
-    // Không thừa trường lạ: 11 trường gốc + 21 trường/engine + 6 trường/trace lịch sử.
-    int expected = 11 + 21 * 4 + 6 * hist;
+    // Không thừa trường lạ: 11 gốc + 14 UI + 9 tab x5 + 9 preset x13
+    // + 21 trường/engine + 6 trường/trace lịch sử.
+    int expected = 11 + 14 + 45 + 117 + 21 * 4 + 6 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
     return true;
 }
 
-SettingsDocument SettingsStore::load() const {
-    SettingsDocument doc;
-    doc.exists = file_.existsAsFile();
-    if (!doc.exists) return doc;
-    juce::String error;
-    auto root = juce::JSON::parse(file_.loadFileAsString());
-    if (validate(root, &error)) { doc.root = root; return doc; }
-    doc.error = error;
-    auto bak = backupFile();
-    if (bak.existsAsFile()) {
-        auto bakRoot = juce::JSON::parse(bak.loadFileAsString());
-        juce::String bakError;
-        if (validate(bakRoot, &bakError)) {
-            doc.root = bakRoot;
-            doc.usedBackup = true;
-            return doc;
-        }
-        doc.error += juce::String::fromUTF8("; bản dự phòng cũng hỏng: ") + bakError;
-    } else {
-        doc.error += juce::String::fromUTF8("; không có bản dự phòng");
-    }
-    doc.corrupt = true;
-    return doc;
-}
 
-bool SettingsStore::save(const juce::var& root, bool preserveCorrupt) const {
-    if (!validate(root)) return false; // root sai schema: không đụng file hiện tại
-    file_.getParentDirectory().createDirectory();
-    auto bak = backupFile();
-    if (preserveCorrupt) {
-        if (file_.existsAsFile() && !validate(juce::JSON::parse(file_.loadFileAsString())))
-            file_.copyFileTo(file_.getSiblingFile("settings.corrupt.json"));
-        if (bak.existsAsFile() && !validate(juce::JSON::parse(bak.loadFileAsString())))
-            bak.copyFileTo(file_.getSiblingFile("settings.bak.corrupt.json"));
-    }
-    // Chỉ file chính còn hợp lệ mới được thành bản dự phòng mới.
-    if (file_.existsAsFile() && validate(juce::JSON::parse(file_.loadFileAsString())))
-        file_.copyFileTo(bak);
-    auto tmp = file_.getSiblingFile("settings.tmp.json");
-    if (!tmp.replaceWithText(juce::JSON::toString(root))) return false;
-    if (!validate(juce::JSON::parse(tmp.loadFileAsString()))) { tmp.deleteFile(); return false; }
-    return tmp.moveFileTo(file_);
-}
-
-// ---- Tự kiểm tra ----
-
-static juce::var makeGoodSettings(int engines) {
+// Settings mặc định đầy đủ schema: nền cho chuyển đổi settings cũ và selftest.
+static juce::var defaultSettings() {
     auto* obj = new juce::DynamicObject();
     obj->setProperty("schemaVersion", SettingsStore::schemaVersion);
-    obj->setProperty("engines", engines);
+    obj->setProperty("engines", 1);
     obj->setProperty("oct", 2);
     obj->setProperty("backend", 4);
     obj->setProperty("rate", 2);
     obj->setProperty("buffer", 3);
-    obj->setProperty("sessionSavedAt", "2026-12-26T15:58:00+07:00");
-    obj->setProperty("inputDeviceId", "thiet-bi-vao");
-    obj->setProperty("outputDeviceId", "thiet-bi-ra");
-    CaptureStore capture;
-    capture.perEngine[0].magDb = {-6.0, -12.0};
-    capture.perEngine[0].centerHz = {100.0, 1000.0};
-    capture.perEngine[0].phaseDeg = {0.0, -45.0};
-    capture.perEngine[0].coherence = {0.99, 0.95};
-    capture.perEngine[0].valid = true;
-    capture.meta[0] = juce::String::fromUTF8("TF1 kiểm tra");
-    capture.addToHistory(capture.perEngine[0], capture.meta[0]);
+    obj->setProperty("sessionSavedAt", "1970-01-01T00:00:00+07:00");
+    obj->setProperty("inputDeviceId", "");
+    obj->setProperty("outputDeviceId", "");
+    obj->setProperty("uiMode", 0);
+    obj->setProperty("uiTfView", false);
+    obj->setProperty("uiShowData", true);
+    obj->setProperty("uiShowCtrl", true);
+    obj->setProperty("uiShowTab", true);
+    obj->setProperty("uiShowCommand", true);
+    obj->setProperty("uiShowMeters", true);
+    obj->setProperty("uiLightSkin", false);
+    obj->setProperty("uiDbTop", -12.0);
+    obj->setProperty("uiDbBottom", -96.0);
+    obj->setProperty("uiFMin", 20.0);
+    obj->setProperty("uiFMax", 20000.0);
+    obj->setProperty("uiTabCount", 1);
+    obj->setProperty("uiActiveTab", 0);
+    for (int i = 0; i < 9; ++i) {
+        juce::String s(i);
+        obj->setProperty("tabName" + s, i == 0 ? juce::String("Default Tab")
+                                               : "Tab " + juce::String(i + 1));
+        obj->setProperty("tabTfView" + s, false);
+        obj->setProperty("tabShowData" + s, true);
+        obj->setProperty("tabShowCtrl" + s, true);
+        obj->setProperty("tabMode" + s, 0);
+        obj->setProperty("presetValid" + s, false);
+        obj->setProperty("presetTfView" + s, false);
+        obj->setProperty("presetShowData" + s, true);
+        obj->setProperty("presetShowCtrl" + s, true);
+        obj->setProperty("presetShowTab" + s, true);
+        obj->setProperty("presetShowCommand" + s, true);
+        obj->setProperty("presetShowMeters" + s, true);
+        obj->setProperty("presetLight" + s, false);
+        obj->setProperty("presetMode" + s, 0);
+        obj->setProperty("presetDbTop" + s, -12.0);
+        obj->setProperty("presetDbBottom" + s, -96.0);
+        obj->setProperty("presetFMin" + s, 20.0);
+        obj->setProperty("presetFMax" + s, 20000.0);
+    }
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
-        obj->setProperty("tfDelay" + s, 1.25);
+        obj->setProperty("tfDelay" + s, 0.0);
         obj->setProperty("tfAvg" + s, 16);
         obj->setProperty("tfOct" + s, 6);
         obj->setProperty("tfOn" + s, true);
@@ -215,8 +264,142 @@ static juce::var makeGoodSettings(int engines) {
         obj->setProperty("specName" + s, "TF" + juce::String(i + 1) + " Spectrum");
         obj->setProperty("specColor" + s, i);
     }
-    capture.writeTo(*obj);
+    CaptureStore empty;
+    empty.writeTo(*obj); // capture rỗng + sessionTraces/captureHistorySize = 0
     return juce::var(obj);
+}
+
+bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::String* error) {
+    if (!root.isObject() || root.getDynamicObject() == nullptr) {
+        if (error) *error = juce::String::fromUTF8("Settings cũ không phải object JSON");
+        return false;
+    }
+    auto version = root.getProperty("schemaVersion", juce::var());
+    if (!version.isVoid() && (!version.isInt() || (int)version != schemaVersion)) {
+        if (error) *error = juce::String::fromUTF8("schemaVersion không hỗ trợ chuyển đổi");
+        return false;
+    }
+    // Giữ nguyên mọi giá trị cũ, chỉ điền mặc định cho trường còn thiếu.
+    auto* obj = new juce::DynamicObject();
+    auto& props = root.getDynamicObject()->getProperties();
+    for (int i = 0; i < props.size(); ++i)
+        obj->setProperty(props.getName(i), props.getValueAt(i));
+    auto defaults = defaultSettings();
+    auto& defProps = defaults.getDynamicObject()->getProperties();
+    for (int i = 0; i < defProps.size(); ++i)
+        if (!obj->hasProperty(defProps.getName(i)))
+            obj->setProperty(defProps.getName(i), defProps.getValueAt(i));
+    out = juce::var(obj);
+    return validate(out, error);
+}
+
+// Hợp lệ trực tiếp hoặc chuyển đổi được từ settings cũ.
+static bool usableSettings(const juce::var& root, juce::var* usable = nullptr) {
+    if (SettingsStore::validate(root)) { if (usable) *usable = root; return true; }
+    juce::var migrated;
+    if (SettingsStore::migrateLegacy(root, migrated)) {
+        if (usable) *usable = migrated;
+        return true;
+    }
+    return false;
+}
+
+SettingsDocument SettingsStore::load() const {
+    SettingsDocument doc;
+    doc.exists = file_.existsAsFile();
+    if (!doc.exists) return doc;
+    juce::String error;
+    auto root = juce::JSON::parse(file_.loadFileAsString());
+    if (validate(root, &error)) { doc.root = root; return doc; }
+    juce::var migrated;
+    if (migrateLegacy(root, migrated)) {
+        doc.root = migrated; doc.migrated = true; return doc;
+    }
+    doc.error = error;
+    auto bak = backupFile();
+    if (bak.existsAsFile()) {
+        auto bakRoot = juce::JSON::parse(bak.loadFileAsString());
+        juce::String bakError;
+        if (validate(bakRoot, &bakError)) {
+            doc.root = bakRoot;
+            doc.usedBackup = true;
+            return doc;
+        }
+        juce::var bakMigrated;
+        if (migrateLegacy(bakRoot, bakMigrated)) {
+            doc.root = bakMigrated;
+            doc.usedBackup = true;
+            doc.migrated = true;
+            return doc;
+        }
+        doc.error += juce::String::fromUTF8("; bản dự phòng cũng hỏng: ") + bakError;
+    } else {
+        doc.error += juce::String::fromUTF8("; không có bản dự phòng");
+    }
+    doc.corrupt = true;
+    return doc;
+}
+
+bool SettingsStore::save(const juce::var& root, bool preserveCorrupt) const {
+    if (!validate(root)) return false; // root sai schema: không đụng file hiện tại
+    file_.getParentDirectory().createDirectory();
+    auto bak = backupFile();
+    if (preserveCorrupt) {
+        if (file_.existsAsFile() && !usableSettings(juce::JSON::parse(file_.loadFileAsString())))
+            file_.copyFileTo(file_.getSiblingFile("settings.corrupt.json"));
+        if (bak.existsAsFile() && !usableSettings(juce::JSON::parse(bak.loadFileAsString())))
+            bak.copyFileTo(file_.getSiblingFile("settings.bak.corrupt.json"));
+    }
+    // Chỉ file chính còn hợp lệ mới được thành bản dự phòng mới.
+    if (file_.existsAsFile() && usableSettings(juce::JSON::parse(file_.loadFileAsString())))
+        file_.copyFileTo(bak);
+    auto tmp = file_.getSiblingFile("settings.tmp.json");
+    if (!tmp.replaceWithText(juce::JSON::toString(root))) return false;
+    if (!validate(juce::JSON::parse(tmp.loadFileAsString()))) { tmp.deleteFile(); return false; }
+    return tmp.moveFileTo(file_);
+}
+
+// ---- Tự kiểm tra ----
+
+static juce::var makeGoodSettings(int engines) {
+    auto root = defaultSettings();
+    auto* obj = root.getDynamicObject();
+    obj->setProperty("engines", engines);
+    obj->setProperty("sessionSavedAt", "2026-12-26T15:58:00+07:00");
+    obj->setProperty("inputDeviceId", "thiet-bi-vao");
+    obj->setProperty("outputDeviceId", "thiet-bi-ra");
+    // Trang thai UI/preset/tab mau de selftest kiem tra dong bo luu-nap.
+    obj->setProperty("uiMode", 2);
+    obj->setProperty("uiTfView", true);
+    obj->setProperty("uiLightSkin", true);
+    obj->setProperty("uiDbTop", -6.0);
+    obj->setProperty("uiDbBottom", -84.0);
+    obj->setProperty("uiTabCount", 2);
+    obj->setProperty("uiActiveTab", 1);
+    obj->setProperty("tabName1", juce::String::fromUTF8("Tab đo sub"));
+    obj->setProperty("tabTfView1", true);
+    obj->setProperty("tabMode1", 1);
+    obj->setProperty("presetValid0", true);
+    obj->setProperty("presetTfView0", true);
+    obj->setProperty("presetLight0", true);
+    obj->setProperty("presetMode0", 2);
+    obj->setProperty("presetDbTop0", -3.0);
+    CaptureStore capture;
+    capture.perEngine[0].magDb = {-6.0, -12.0};
+    capture.perEngine[0].centerHz = {100.0, 1000.0};
+    capture.perEngine[0].phaseDeg = {0.0, -45.0};
+    capture.perEngine[0].coherence = {0.99, 0.95};
+    capture.perEngine[0].valid = true;
+    capture.meta[0] = juce::String::fromUTF8("TF1 kiểm tra");
+    capture.addToHistory(capture.perEngine[0], capture.meta[0]);
+    auto second = capture.perEngine[0];
+    second.magDb = {-3.0, -9.0};
+    capture.addToHistory(second, juce::String::fromUTF8("TF1 kiểm tra 2"));
+    capture.setVisible(1, false);
+    for (int i = 0; i < 4; ++i)
+        obj->setProperty("tfDelay" + juce::String(i), 1.25);
+    capture.writeTo(*obj);
+    return root;
 }
 
 bool settingsSelfTest(juce::String& log) {
@@ -282,8 +465,153 @@ bool settingsSelfTest(juce::String& log) {
           !store.save(juce::JSON::parse("{\"engines\":9}"), false)
               && file.loadFileAsString() == before);
 
+
+    // ---- Capture/session: luu-nap, chon/xoa/an-hien trace (khong can cua so) ----
+    {
+        CaptureStore cap;
+        TFFrame fr; fr.magDb = {-6.0, -12.0}; fr.centerHz = {100.0, 1000.0};
+        fr.phaseDeg = {0.0, -45.0}; fr.coherence = {0.99, 0.95}; fr.valid = true;
+        cap.perEngine[0] = fr; cap.meta[0] = juce::String::fromUTF8("Trace A");
+        cap.addToHistory(fr, juce::String::fromUTF8("Trace A"));
+        auto fr2 = fr; fr2.magDb = {-3.0, -9.0};
+        cap.addToHistory(fr2, juce::String::fromUTF8("Trace B"));
+        cap.addToHistory(fr, juce::String::fromUTF8("Trace C"));
+        check(juce::String::fromUTF8("Capture thêm 3 trace lịch sử"),
+              cap.history.size() == 3 && cap.visibleCount() == 3);
+        check(juce::String::fromUTF8("Capture chọn trace hợp lệ/không hợp lệ"),
+              cap.isValidIndex(1) && !cap.isValidIndex(3) && !cap.isValidIndex(-1));
+        check(juce::String::fromUTF8("Capture ẩn trace chọn"),
+              cap.toggleVisible(1) && cap.visibleCount() == 2 && !cap.histVisible[1]);
+        check(juce::String::fromUTF8("Capture hiện lại trace chọn"),
+              cap.toggleVisible(1) && cap.visibleCount() == 3);
+        check(juce::String::fromUTF8("Capture ẩn trace index sai bị từ chối"),
+              !cap.toggleVisible(99) && cap.visibleCount() == 3);
+        cap.setVisible(2, false);
+        auto* capObj = new juce::DynamicObject();
+        cap.writeTo(*capObj);
+        CaptureStore capBack;
+        capBack.readFrom(juce::var(capObj));
+        check(juce::String::fromUTF8("Capture lưu-nạp giữ trace/meta/ẩn-hiện"),
+              capBack.history.size() == 3 && capBack.histMeta[1].contains("Trace B")
+                  && capBack.visibleCount() == 2 && capBack.perEngine[0].valid
+                  && std::abs(capBack.history[1].magDb[0] + 3.0) < 0.01);
+        capBack.eraseHistory(0);
+        check(juce::String::fromUTF8("Capture xóa trace chọn"),
+              capBack.history.size() == 2 && capBack.histMeta[0].contains("Trace B"));
+        capBack.eraseHistory(99);
+        check(juce::String::fromUTF8("Capture xóa index sai không đổi dữ liệu"),
+              capBack.history.size() == 2);
+        CaptureStore capCap;
+        for (int i = 0; i < CaptureStore::maxHistory + 5; ++i)
+            capCap.addToHistory(fr, "Trace " + juce::String(i));
+        check(juce::String::fromUTF8("Capture lịch sử tối đa 32 trace"),
+              (int)capCap.history.size() == CaptureStore::maxHistory
+                  && capCap.histMeta[0].contains("Trace 5"));
+        capCap.clearAll();
+        check(juce::String::fromUTF8("Capture xóa tất cả"),
+              capCap.history.empty() && !capCap.hasCapture && capCap.visibleCount() == 0);
+    }
+
+    // ---- UI/preset/tab dong bo qua luu-nap settings ----
+    {
+        check(juce::String::fromUTF8("lưu settings có UI/preset/tab"), store.save(good, false));
+        auto uiLoaded = store.load();
+        auto& r = uiLoaded.root;
+        check(juce::String::fromUTF8("nạp UI mode/skin/thang dB đồng bộ"),
+              (int)r.getProperty("uiMode", -1) == 2 && (bool)r.getProperty("uiTfView", false)
+                  && (bool)r.getProperty("uiLightSkin", false)
+                  && (double)r.getProperty("uiDbTop", 0) == -6.0);
+        check(juce::String::fromUTF8("nạp tab đang chọn/tên tab đồng bộ"),
+              (int)r.getProperty("uiTabCount", 0) == 2
+                  && (int)r.getProperty("uiActiveTab", -1) == 1
+                  && r.getProperty("tabName1", "").toString().contains("sub"));
+        check(juce::String::fromUTF8("nạp View Preset 1 đồng bộ"),
+              (bool)r.getProperty("presetValid0", false)
+                  && (int)r.getProperty("presetMode0", -1) == 2
+                  && (double)r.getProperty("presetDbTop0", 0) == -3.0);
+        check(juce::String::fromUTF8("nạp session Capture 2 trace, 1 ẩn"),
+              (int)r.getProperty("sessionTraces", 0) == 2
+                  && !(bool)r.getProperty("histVisible1", true));
+        auto badUi = makeGoodSettings(2);
+        badUi.getDynamicObject()->setProperty("uiMode", 9);
+        check(juce::String::fromUTF8("UI mode ngoài khoảng bị từ chối"),
+              !SettingsStore::validate(badUi));
+        auto badPreset = makeGoodSettings(2);
+        badPreset.getDynamicObject()->setProperty("presetDbTop0", -90.0);
+        check(juce::String::fromUTF8("preset thang dB ngược bị từ chối"),
+              !SettingsStore::validate(badPreset));
+    }
+
+    // ---- Settings cu thieu schemaVersion/truong moi: chuyen doi giu du lieu ----
+    {
+        auto legacy = makeGoodSettings(3);
+        auto* lo = legacy.getDynamicObject();
+        lo->removeProperty("schemaVersion");
+        for (auto* key : {"uiMode", "uiTfView", "uiShowData", "uiShowCtrl", "uiShowTab",
+                          "uiShowCommand", "uiShowMeters", "uiLightSkin", "uiDbTop",
+                          "uiDbBottom", "uiFMin", "uiFMax", "uiTabCount", "uiActiveTab"})
+            lo->removeProperty(key);
+        for (int i = 0; i < 9; ++i) {
+            juce::String s(i);
+            for (auto* key : {"tabName", "tabTfView", "tabShowData", "tabShowCtrl", "tabMode",
+                              "presetValid", "presetTfView", "presetShowData", "presetShowCtrl",
+                              "presetShowTab", "presetShowCommand", "presetShowMeters",
+                              "presetLight", "presetMode", "presetDbTop", "presetDbBottom",
+                              "presetFMin", "presetFMax"})
+                lo->removeProperty(juce::String(key) + s);
+        }
+        check(juce::String::fromUTF8("settings cũ thiếu schemaVersion không qua schema thẳng"),
+              !SettingsStore::validate(legacy));
+        file.replaceWithText(juce::JSON::toString(legacy));
+        auto migrated = store.load();
+        check(juce::String::fromUTF8("settings cũ chuyển đổi mặc định, giữ engines/Capture"),
+              migrated.migrated && !migrated.corrupt
+                  && (int)migrated.root.getProperty("engines", 0) == 3
+                  && (int)migrated.root.getProperty("sessionTraces", 0) == 2
+                  && (int)migrated.root.getProperty("uiMode", -1) == 0
+                  && migrated.root.getProperty("tabName0", "").toString() == "Default Tab");
+        auto legacyBad = makeGoodSettings(2);
+        legacyBad.getDynamicObject()->removeProperty("schemaVersion");
+        legacyBad.getDynamicObject()->setProperty("engines", 99);
+        juce::var migOut;
+        check(juce::String::fromUTF8("settings cũ giá trị sai khoảng vẫn bị từ chối chuyển đổi"),
+              !SettingsStore::migrateLegacy(legacyBad, migOut));
+    }
+
+    // ---- Hieu nang compute don gian (so do tren may chay selftest) ----
+    {
+        using Clock = std::chrono::steady_clock;
+        SpectrumEngine spec; spec.prepare(48000);
+        std::vector<float> sine(48000);
+        for (int i = 0; i < 48000; ++i)
+            sine[(size_t)i] = 0.1f * (float)std::sin(2.0 * juce::MathConstants<double>::pi * 1000.0 * i / 48000.0);
+        spec.push(sine.data(), 48000);
+        auto t0 = Clock::now();
+        SpectrumFrame sf;
+        for (int i = 0; i < 10; ++i) sf = spec.compute(6, 8192);
+        double specMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / 10.0;
+        log += "PERF Spectrum compute 1/6 Oct FFT8192: " + juce::String(specMs, 2) + " ms/lan\n";
+        check(juce::String::fromUTF8("hiệu năng Spectrum compute hợp lệ"),
+              sf.valid && std::isfinite(specMs) && specMs < 1000.0);
+        TFEngine tf; tf.prepare(48000);
+        tf.push(sine.data(), sine.data(), 48000);
+        t0 = Clock::now();
+        TFFrame tfr;
+        for (int i = 0; i < 10; ++i) tfr = tf.compute(6, 0.0, 16);
+        double tfMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / 10.0;
+        log += "PERF TF compute 1/6 Oct Avg16: " + juce::String(tfMs, 2) + " ms/lan\n";
+        check(juce::String::fromUTF8("hiệu năng TF compute hợp lệ"),
+              tfr.valid && std::isfinite(tfMs) && tfMs < 1000.0);
+        t0 = Clock::now();
+        for (int i = 0; i < 100; ++i) (void)SettingsStore::validate(good);
+        double valMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count() / 100.0;
+        log += "PERF Settings validate: " + juce::String(valMs, 3) + " ms/lan\n";
+        check(juce::String::fromUTF8("hiệu năng validate settings hợp lệ"),
+              std::isfinite(valMs) && valMs < 1000.0);
+    }
+
     dir.deleteRecursively();
-    log += allOk ? "SELFTEST PASS settings schema/backup/corrupt/no-overwrite\n"
+    log += allOk ? "SELFTEST PASS settings/capture/session/ui-preset-tab/migration/perf\n"
                  : "SELFTEST FAIL settings\n";
     return allOk;
 }
