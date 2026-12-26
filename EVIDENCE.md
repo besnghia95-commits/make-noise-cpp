@@ -22,3 +22,6 @@ Oct TF/Spectrum tách riêng; specChan/specAvg UI, specName/specColor dùng th�
 
 ## Gộp sửa lần 4 theo run61
 tfAvg không phá Oct TF; specName độc lập, màu load đồng bộ, EMA reset đổi cấu hình; metadata Capture đủ kênh/Oct/Delay/Avg/màu/thiết bị; hàng TF rút gọn vừa 1148, result 28px; scope sequence-lock. Đa stream/JUCE/DPI/hiệu năng/máy thật còn điều kiện.
+
+## Gộp sửa lần 5 theo run63
+specName UI sửa riêng; EMA reset Oct/Weighting; meta Capture thêm Coh trung bình + tên màu; .bak kiểm schema engines; slider phím lưu; scopeRef sequence-lock + scopePair cùng buffer. Đa stream/JUCE/DPI/hiệu năng/máy thật còn điều kiện.
