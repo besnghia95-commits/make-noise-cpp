@@ -54,15 +54,46 @@ private:
             setUsingNativeTitleBar(true);
             setContentOwned(new MainComponent(skinOverride, view), true);
             setResizable(true, true);
-            // Kich thuoc logic chia theo scale de anh chup CI 1024x768 khong cat
-            // o 125/150% mo phong; tren man lon nguoi dung keo rong binh thuong.
-            setResizeLimits(juce::jmax(480, (int)(760 / scale)),
-                            juce::jmax(360, (int)(540 / scale)), 10000, 10000);
-            centreWithSize(juce::jmin(getWidth(), (int)(1280 / scale)),
-                           juce::jmin(getHeight(), (int)(800 / scale)));
+            dpiScale = scale;
+            // Kep trong WorkingArea (tru taskbar) o moi DPI: userArea la
+            // pixel vat ly, kich thuoc component la logic nen chia scale.
+            auto wa = workingAreaLogical();
+            setResizeLimits(juce::jmin(620, wa.getWidth()),
+                            juce::jmin(440, wa.getHeight()), 10000, 10000);
+            int w = juce::jmin(1280, wa.getWidth() - 8);
+            int h = juce::jmin(800, wa.getHeight() - 8);
+            setBounds(wa.getX() + (wa.getWidth() - w) / 2,
+                      wa.getY() + (wa.getHeight() - h) / 2, w, h);
             setVisible(true);
         }
         void closeButtonPressed() override { JUCEApplication::getInstance()->systemRequestedQuit(); }
+        void moved() override { clampToWorkingArea(); }
+        void resized() override { DocumentWindow::resized(); clampToWorkingArea(); }
+    private:
+        double dpiScale = 1.0;
+        bool clamping = false;
+        juce::Rectangle<int> workingAreaLogical() const {
+            auto& displays = juce::Desktop::getInstance().getDisplays();
+            auto* d = displays.getPrimaryDisplay();
+            juce::Rectangle<int> wa = d != nullptr ? d->userArea
+                                                   : juce::Rectangle<int>(0, 0, 1280, 800);
+            double sc = juce::jmax(0.5, dpiScale);
+            return { (int)std::floor(wa.getX() / sc), (int)std::floor(wa.getY() / sc),
+                     (int)std::floor(wa.getWidth() / sc),
+                     (int)std::floor(wa.getHeight() / sc) };
+        }
+        void clampToWorkingArea() {
+            if (clamping) return;
+            auto wa = workingAreaLogical();
+            auto b = getBounds();
+            b.setSize(juce::jmin(b.getWidth(), wa.getWidth()),
+                      juce::jmin(b.getHeight(), wa.getHeight()));
+            b.setPosition(juce::jlimit(wa.getX(), wa.getRight() - b.getWidth(), b.getX()),
+                          juce::jlimit(wa.getY(), wa.getBottom() - b.getHeight(), b.getY()));
+            if (b != getBounds()) {
+                clamping = true; setBounds(b); clamping = false;
+            }
+        }
     };
     std::unique_ptr<MainWindow> mainWindow;
 };

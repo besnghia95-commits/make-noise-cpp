@@ -13,6 +13,27 @@
 // before/after du doan, sua/bat-tat tung diem, xuat text/CSV. Chi de xuat
 // nhap tay DSP, khong tu ghi DSP. ---
 namespace {
+// Kep hop thoai trong WorkingArea (tru taskbar) o moi DPI: userArea
+// pixel vat ly / global scale = kich thuoc logic toi da, tru le + title.
+inline juce::Point<int> fitDialogSize(int wantW,int wantH){
+ double sc=juce::jmax(0.5,(double)juce::Desktop::getInstance().getGlobalScaleFactor());
+ auto* d=juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
+ juce::Rectangle<int> wa=d!=nullptr?d->userArea:juce::Rectangle<int>(0,0,1280,800);
+ int maxW=juce::jmax(320,(int)(wa.getWidth()/sc)-16);
+ int maxH=juce::jmax(280,(int)(wa.getHeight()/sc)-72);
+ return {juce::jmin(wantW,maxW),juce::jmin(wantH,maxH)};
+}
+// Chia hang theo ti le: moi nut/oo luon thay du, khong tran khi hop hep.
+inline void layoutRow(juce::Rectangle<int> row,
+    std::initializer_list<std::pair<juce::Component*,int>> items){
+ int total=0;for(auto&it:items)total+=it.second;
+ int x=row.getX();int idx=0;
+ for(auto&it:items){
+  int w=(++idx==(int)items.size()) ? row.getRight()-x
+        : row.getWidth()*it.second/juce::jmax(1,total);
+  it.first->setBounds(juce::Rectangle<int>(x,row.getY(),juce::jmax(24,w),row.getHeight()).reduced(2));
+  x+=w;}
+}
 struct PeqGraph final:juce::Component{
  mn::PeqResult* r=nullptr;
  void paint(juce::Graphics& g)override{
@@ -112,7 +133,7 @@ struct AutoPeqDialog final:juce::Component{
     d->exitModalState(0);};
   info.setText(U("Chọn 1-8 trace Capture (vị trí mic khác nhau), chọn target, bấm Tính. Chỉ đề xuất nhập tay DSP, không tự ghi DSP."),
    juce::dontSendNotification);
-  setSize(1100,720);
+  {auto fs=fitDialogSize(1100,720);setSize(fs.x,fs.y);}
  }
  void run(){
   chosen.clear();
@@ -189,26 +210,27 @@ struct AutoPeqDialog final:juce::Component{
  }
  void resized()override{
   auto a=getLocalBounds().reduced(8);
-  auto top=a.removeFromTop(168);
-  for(size_t i=0;i<all.size()&&i<8;++i)
-   traceToggles[i].setBounds(top.removeFromTop(20));
-  auto row=a.removeFromTop(40);
-  targetBox.setBounds(row.removeFromLeft(190).reduced(2));
-  houseDbEd.setBounds(row.removeFromLeft(64).reduced(2));
-  houseCornerEd.setBounds(row.removeFromLeft(64).reduced(2));
-  loadTargetButton.setBounds(row.removeFromLeft(120).reduced(2));
-  runButton.setBounds(row.removeFromLeft(150).reduced(2));
-  applyButton.setBounds(row.removeFromLeft(170).reduced(2));
-  exportTextButton.setBounds(row.removeFromLeft(110).reduced(2));
-  exportCsvButton.setBounds(row.removeFromLeft(110).reduced(2));
-  closeButton.setBounds(row.reduced(2));
-  graph.setBounds(a.removeFromTop(190));
+  int nTog=juce::jmin(8,(int)all.size());
+  bool twoCol=a.getWidth()<760;
+  int togRows=twoCol?(nTog+1)/2:juce::jmax(1,nTog);
+  auto top=a.removeFromTop(togRows*24);
+  for(int i=0;i<nTog;++i){
+   int col=twoCol?i%2:0,row=twoCol?i/2:i;
+   int cw=twoCol?top.getWidth()/2:top.getWidth();
+   traceToggles[i].setBounds(top.getX()+col*cw,top.getY()+row*24,cw-4,22);}
+  if(a.getWidth()<760){
+   layoutRow(a.removeFromTop(38),{{&targetBox,3},{&houseDbEd,1},{&houseCornerEd,1},{&loadTargetButton,2}});
+   layoutRow(a.removeFromTop(38),{{&runButton,2},{&applyButton,2},{&exportTextButton,1},{&exportCsvButton,1},{&closeButton,1}});
+  }else{
+   layoutRow(a.removeFromTop(40),{{&targetBox,19},{&houseDbEd,7},{&houseCornerEd,7},
+    {&loadTargetButton,12},{&runButton,14},{&applyButton,16},
+    {&exportTextButton,10},{&exportCsvButton,10},{&closeButton,9}});
+  }
+  int graphH=juce::jlimit(70,190,a.getHeight()-8*28-44);
+  graph.setBounds(a.removeFromTop(graphH));
   for(int i=0;i<8;++i){
-   auto r=a.removeFromTop(32);
-   pointEnable[i].setBounds(r.removeFromLeft(90));
-   hzEd[i].setBounds(r.removeFromLeft(140).reduced(2));
-   gainEd[i].setBounds(r.removeFromLeft(140).reduced(2));
-   qEd[i].setBounds(r.removeFromLeft(140).reduced(2));}
+   auto r=a.removeFromTop(28);
+   layoutRow(r,{{&pointEnable[i],2},{&hzEd[i],3},{&gainEd[i],3},{&qEd[i],3}});}
   info.setBounds(a);
  }
 };
@@ -412,7 +434,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   pngBtn.onClick=[this]{exportPng();};
   closeBtn.onClick=[this]{
    if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
-  refreshRows();refreshInfo();setSize(1100,760);startTimer(80);
+  refreshRows();refreshInfo();{auto fs=fitDialogSize(1100,760);setSize(fs.x,fs.y);}startTimer(80);
  }
  ~SubMapDialog()override{stopTimer();}
  void timerCallback()override{
@@ -509,44 +531,33 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    juce::dontSendNotification);}
  void resized()override{
   auto a=getLocalBounds().reduced(8);
-  auto row1=a.removeFromTop(40);
-  countBox.setBounds(row1.removeFromLeft(90).reduced(2));
-  layoutBox.setBounds(row1.removeFromLeft(150).reduced(2));
-  for(auto*e:{&spacingEd,&freqEd,&tempEd,&audWEd,&audDEd,&audDistEd})
-   e->setBounds(row1.removeFromLeft(105).reduced(2));
-  layoutBtn.setBounds(row1.reduced(2));
-  auto row2=a.removeFromTop(40);
-  arcBtn.setBounds(row2.removeFromLeft(110).reduced(2));
-  objectiveBox.setBounds(row2.removeFromLeft(170).reduced(2));
-  optBtn.setBounds(row2.removeFromLeft(140).reduced(2));
-  heatBtn.setBounds(row2.removeFromLeft(100).reduced(2));
-  polarBtn.setBounds(row2.removeFromLeft(80).reduced(2));
-  view3dBtn.setBounds(row2.removeFromLeft(60).reduced(2));
-  savePresetBtn.setBounds(row2.removeFromLeft(105).reduced(2));
-  loadPresetBtn.setBounds(row2.removeFromLeft(105).reduced(2));
-  compareBtn.setBounds(row2.reduced(2));
-  auto row3=a.removeFromTop(40);
-  csvBtn.setBounds(row3.removeFromLeft(110).reduced(2));
-  reportBtn.setBounds(row3.removeFromLeft(130).reduced(2));
-  pngBtn.setBounds(row3.removeFromLeft(110).reduced(2));
-  closeBtn.setBounds(row3.removeFromLeft(90).reduced(2));
+  if(a.getWidth()<760){
+   layoutRow(a.removeFromTop(38),{{&countBox,1},{&layoutBox,2},{&spacingEd,1},{&freqEd,1},{&tempEd,1}});
+   layoutRow(a.removeFromTop(38),{{&audWEd,1},{&audDEd,1},{&audDistEd,1},{&layoutBtn,2}});
+  }else{
+   layoutRow(a.removeFromTop(40),{{&countBox,9},{&layoutBox,15},{&spacingEd,10},
+    {&freqEd,10},{&tempEd,10},{&audWEd,10},{&audDEd,10},{&audDistEd,10},{&layoutBtn,14}});
+  }
+  if(a.getWidth()<760){
+   layoutRow(a.removeFromTop(38),{{&arcBtn,2},{&objectiveBox,3},{&optBtn,2},{&heatBtn,2},{&polarBtn,1},{&view3dBtn,1}});
+   layoutRow(a.removeFromTop(38),{{&savePresetBtn,2},{&loadPresetBtn,2},{&compareBtn,2},{&csvBtn,2},{&reportBtn,2},{&pngBtn,2},{&closeBtn,2}});
+  }else{
+   layoutRow(a.removeFromTop(40),{{&arcBtn,11},{&objectiveBox,17},{&optBtn,14},
+    {&heatBtn,10},{&polarBtn,8},{&view3dBtn,6},{&savePresetBtn,11},
+    {&loadPresetBtn,11},{&compareBtn,12}});
+   layoutRow(a.removeFromTop(40),{{&csvBtn,11},{&reportBtn,13},{&pngBtn,11},{&closeBtn,10}});
+  }
   auto body=a;
-  canvas.setBounds(body.removeFromLeft(560));
+  int canvasW=juce::jlimit(220,560,body.getWidth()*48/100);
+  canvas.setBounds(body.removeFromLeft(canvasW));
   auto right=body;
   for(int i=0;i<8;++i){
-   auto r=right.removeFromTop(30);
-   xEd[i].setBounds(r.removeFromLeft(52).reduced(1));
-   yEd[i].setBounds(r.removeFromLeft(52).reduced(1));
-   zEd[i].setBounds(r.removeFromLeft(46).reduced(1));
-   delayEd[i].setBounds(r.removeFromLeft(58).reduced(1));
-   gainEd[i].setBounds(r.removeFromLeft(52).reduced(1));
-   polTgl[i].setBounds(r.removeFromLeft(58));
-   stackTgl[i].setBounds(r.reduced(1));}
+   auto r=right.removeFromTop(28);
+   layoutRow(r,{{&xEd[i],1},{&yEd[i],1},{&zEd[i],1},{&delayEd[i],1},
+                {&gainEd[i],1},{&polTgl[i],1},{&stackTgl[i],1}});}
   for(int i=0;i<2;++i){
-   auto r=right.removeFromTop(32);
-   stackDelayEd[i].setBounds(r.removeFromLeft(110).reduced(2));
-   stackGainEd[i].setBounds(r.removeFromLeft(110).reduced(2));
-   stackPolTgl[i].setBounds(r.reduced(2));}
+   auto r=right.removeFromTop(30);
+   layoutRow(r,{{&stackDelayEd[i],2},{&stackGainEd[i],2},{&stackPolTgl[i],2}});}
   info.setBounds(right);
  }
 };
@@ -723,7 +734,7 @@ struct GiaoThoaDialog final:juce::Component{
                  "Chống hú tự chạy khi cột RTA nhảy, dấu Hz đỏ trên RTA/Spectrograph, không cần bật/tắt. "
                  "Mọi đề xuất chỉ nhập tay DSP."),
     juce::dontSendNotification);
-  setSize(1060,740);
+  {auto fs=fitDialogSize(1060,740);setSize(fs.x,fs.y);}
  }
  void readCfg(){
   cfg.tempC=juce::jlimit(-10.0,50.0,tempEd.getText().getDoubleValue());
@@ -775,31 +786,28 @@ struct GiaoThoaDialog final:juce::Component{
   analyze();}
  void resized()override{
   auto a=getLocalBounds().reduced(8);
-  auto row=a.removeFromTop(40);
-  posBox.setBounds(row.removeFromLeft(150).reduced(2));
-  tempEd.setBounds(row.removeFromLeft(110).reduced(2));
-  slopeBox.setBounds(row.removeFromLeft(170).reduced(2));
-  analyzeBtn.setBounds(row.removeFromLeft(190).reduced(2));
-  xoverBtn.setBounds(row.removeFromLeft(130).reduced(2));
-  closeBtn.setBounds(row.reduced(2));
-  auto row2=a.removeFromTop(40);
-  fullBox.setBounds(row2.removeFromLeft(230).reduced(2));
-  subBox.setBounds(row2.removeFromLeft(230).reduced(2));
-  totalBox.setBounds(row2.removeFromLeft(250).reduced(2));
-  holdFullBtn.setBounds(row2.reduced(2));
-  auto row3=a.removeFromTop(40);
-  holdSubBtn.setBounds(row3.removeFromLeft(230).reduced(2));
-  holdTotalBtn.setBounds(row3.removeFromLeft(230).reduced(2));
-  applyOptBtn.setBounds(row3.removeFromLeft(210).reduced(2));
-  invertTgl.setBounds(row3.reduced(2));
-  auto row4=a.removeFromTop(40);
-  saveBtn.setBounds(row4.removeFromLeft(130).reduced(2));
-  loadBtn.setBounds(row4.removeFromLeft(130).reduced(2));
-  reportBtn.setBounds(row4.removeFromLeft(150).reduced(2));
-  notchBtn.setBounds(row4.removeFromLeft(190).reduced(2));
-  delaySlider.setBounds(row4.reduced(2));
-  graph.setBounds(a.removeFromTop(250));
+  if(a.getWidth()<760){
+   layoutRow(a.removeFromTop(38),{{&posBox,2},{&tempEd,1},{&slopeBox,2},{&closeBtn,1}});
+   layoutRow(a.removeFromTop(38),{{&analyzeBtn,3},{&xoverBtn,2}});
+   layoutRow(a.removeFromTop(38),{{&fullBox,1},{&subBox,1}});
+   layoutRow(a.removeFromTop(38),{{&totalBox,1},{&holdFullBtn,1}});
+   layoutRow(a.removeFromTop(38),{{&holdSubBtn,1},{&holdTotalBtn,1}});
+   layoutRow(a.removeFromTop(38),{{&applyOptBtn,2},{&invertTgl,1}});
+   layoutRow(a.removeFromTop(38),{{&saveBtn,1},{&loadBtn,1},{&reportBtn,1},{&notchBtn,2}});
+   delaySlider.setBounds(a.removeFromTop(34).reduced(2));
+  }else{
+   layoutRow(a.removeFromTop(40),{{&posBox,15},{&tempEd,11},{&slopeBox,17},
+    {&analyzeBtn,19},{&xoverBtn,13},{&closeBtn,12}});
+   layoutRow(a.removeFromTop(40),{{&fullBox,23},{&subBox,23},{&totalBox,25},{&holdFullBtn,25}});
+   layoutRow(a.removeFromTop(40),{{&holdSubBtn,23},{&holdTotalBtn,23},
+    {&applyOptBtn,21},{&invertTgl,25}});
+   layoutRow(a.removeFromTop(40),{{&saveBtn,13},{&loadBtn,13},{&reportBtn,15},
+    {&notchBtn,19},{&delaySlider,36}});
+  }
+  int graphH=juce::jlimit(80,250,a.getHeight()-52);
+  graph.setBounds(a.removeFromTop(graphH));
   info.setBounds(a);}
+
 };
 
 struct SettingsDialog final:juce::Component{
@@ -826,7 +834,7 @@ struct SettingsDialog final:juce::Component{
   okBtn.setButtonText("OK");cancelBtn.setButtonText(U("Hủy"));
   okBtn.onClick=[this]{if(onOk)onOk();if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(1);};
   cancelBtn.onClick=[this]{if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
-  addAndMakeVisible(okBtn);addAndMakeVisible(cancelBtn);setSize(520,360);}
+  addAndMakeVisible(okBtn);addAndMakeVisible(cancelBtn);{auto fs=fitDialogSize(520,360);setSize(fs.x,fs.y);} }
  void resized()override{auto a=getLocalBounds().reduced(8);auto row=a.removeFromBottom(42);
   okBtn.setBounds(row.removeFromRight(110).reduced(3));cancelBtn.setBounds(row.removeFromRight(110).reduced(3));
   tabs.setBounds(a);
@@ -845,7 +853,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  {auto U=[](const char*s){return juce::String::fromUTF8(s);};
   peakResetButton.setButtonText(U("Xóa Peak"));
   captureClearButton.setButtonText(U("Xóa trace đã chụp"));
-  captureLastButton.setButtonText(U("Xóa trace chọn"));
+  captureLastButton.setButtonText(U("Xóa trace"));captureLastButton.setTooltip(U("Xóa trace đang chọn"));
   captureHideButton.setButtonText(U("Ẩn/Hiện trace"));
   tfEnableButton.setButtonText(U("TF bật/tắt"));
   giaoThoaButton.setButtonText(U("Giao Thoa / Chống hú (Alt+X)"));
@@ -994,7 +1002,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   opts.escapeKeyTriggersCloseButton=true;
   opts.useNativeTitleBar=true;
   opts.resizable=true;
-  opts.launchAsync();};
+  opts.componentToCentreAround=this;opts.launchAsync();};
  for(int n=2;n<=8;++n)subBox.addItem(juce::String(n)+" sub",n); subBox.setSelectedId(4);
  subMapButton.setButtonText(juce::String::fromUTF8("SubMap 2D/3D (Alt+M)"));
  subMapButton.onClick=[this]{
@@ -1005,7 +1013,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   opts.escapeKeyTriggersCloseButton=true;
   opts.useNativeTitleBar=true;
   opts.resizable=true;
-  opts.launchAsync();};
+  opts.componentToCentreAround=this;opts.launchAsync();};
  autoPeqButton.setButtonText(juce::String::fromUTF8("Auto PEQ (Alt+P)"));
  autoPeqButton.onClick=[this]{
   if(capture.history.empty())
@@ -1024,7 +1032,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   opts.escapeKeyTriggersCloseButton=true;
   opts.useNativeTitleBar=true;
   opts.resizable=true;
-  opts.launchAsync();};
+  opts.componentToCentreAround=this;opts.launchAsync();};
  polarityButton.onClick=[this]{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
   auto w=engine.scopeRing().window(8192,0.0,false);
   auto pr=mn::polarityCheck(w.first,w.second,engine.tfSettings[i].delayMs,48000);
@@ -1048,6 +1056,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  status.setText(juce::String::fromUTF8("Chưa mở thiết bị. Pink không tự phát."),juce::dontSendNotification);
  result.setText(juce::String::fromUTF8("Loopback: Out L -> In1 Mea, Out R -> In2 Ref. Ngắt loa trước Pink -24 dBFS."),juce::dontSendNotification);
  result.setJustificationType(juce::Justification::centredLeft);
+ result.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::bold));
+ status.setJustificationType(juce::Justification::topLeft);
+ status.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::bold));
  refreshButton.onClick=[this]{refreshDevices();};
  backendBox.onChange=[this]{refreshDevices(); saveSettings();}; octBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); int b=octBox.getSelectedId()==1?3:(octBox.getSelectedId()==2?6:12); engine.tfSettings[i].specBands=b; specSmooth[i].clear(); saveSettings();};
  tfOctBox.addItemList({"TF 1/3","TF 1/6","TF 1/12"},1); tfOctBox.setSelectedId(2,juce::dontSendNotification);
@@ -1102,7 +1113,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   if(auto*l=dynamic_cast<juce::Label*>(c)){l->setColour(juce::Label::textColourId,juce::Colours::white);l->setJustificationType(juce::Justification::centredLeft);}
   if(auto*b=dynamic_cast<juce::ComboBox*>(c)){b->setColour(juce::ComboBox::backgroundColourId,juce::Colour(0xff282d31));b->setColour(juce::ComboBox::textColourId,juce::Colours::white);}}
  title.setColour(juce::Label::textColourId,juce::Colours::white);result.setColour(juce::Label::textColourId,juce::Colours::white);
- cursorLabel.setColour(juce::Label::backgroundColourId,juce::Colour(0xffffa300));cursorLabel.setColour(juce::Label::textColourId,juce::Colour(0xff006400));cursorLabel.setJustificationType(juce::Justification::centred);cursorLabel.setFont(juce::FontOptions("Segoe UI",22.0f,juce::Font::bold));
+ cursorLabel.setColour(juce::Label::backgroundColourId,juce::Colour(0xffffa300));cursorLabel.setColour(juce::Label::textColourId,juce::Colours::black);cursorLabel.setJustificationType(juce::Justification::centred);cursorLabel.setFont(juce::FontOptions("Segoe UI",22.0f,juce::Font::bold));
  // --- Chuc nang bo sung ---
  gearButton.setButtonText(juce::String::fromUTF8("\u2699")); dataMenuButton.setButtonText(juce::String::fromUTF8("\u2630"));
  gearButton.setTooltip(juce::String::fromUTF8("Graph Settings: thang dB/tần số (Alt+S)"));
@@ -1368,7 +1379,7 @@ void MainComponent::showGraphSettings(){
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
  o.dialogTitle=juce::String::fromUTF8("Cài đặt Đồ thị / Đo lường / SPL");
  o.dialogBackgroundColour=juce::Colours::darkgrey;o.escapeKeyTriggersCloseButton=true;
- o.useNativeTitleBar=true;o.resizable=false;o.launchAsync();}
+ o.useNativeTitleBar=true;o.resizable=true;o.componentToCentreAround=this;o.launchAsync();}
 void MainComponent::applyPreset(int n,bool save){
  if(n<0||n>8)return;auto&p=presets[n];
  if(save){p={true,tfView,showData,showCtrl,showTab,showCommand,showMeters,skinToPersist(),mode,dbTop,dbBottom,fMin,fMax};
@@ -1710,7 +1721,10 @@ void MainComponent::mouseExit(const juce::MouseEvent&){
 void MainComponent::resized(){
  auto area=getLocalBounds();
  menuArea=area.removeFromTop(26);tabArea=showTab?area.removeFromTop(32):juce::Rectangle<int>();commandArea=showCommand?area.removeFromBottom(42):juce::Rectangle<int>();
- int barW=juce::jlimit(176,248,getWidth()/8); if(getWidth()<900)barW=juce::jmin(barW,180);int dataW=showData?barW:0,ctrlW=showCtrl?barW:0;
+ int dataW=showData?(getWidth()<900?juce::jlimit(120,180,getWidth()*18/100)
+                                   :juce::jlimit(176,248,getWidth()/8)):0;
+ int ctrlW=showCtrl?(getWidth()<900?juce::jlimit(186,220,getWidth()*28/100)
+                                   :juce::jlimit(176,248,getWidth()/8)):0;
  dataArea=area.removeFromLeft(dataW);ctrlArea=area.removeFromRight(ctrlW);centreArea=area;
  auto menu=menuArea;for(auto&b:menuButtons)b.setBounds(menu.removeFromLeft(juce::jmin(96,menuArea.getWidth()/7)));
  auto tab=tabArea;tabButton.setBounds(tab.removeFromLeft(juce::jmin(100,tab.getWidth()/4)));tabBox.setBounds(tab.removeFromLeft(juce::jmin(130,tab.getWidth()/3)).reduced(2,3));addTabButton.setBounds(tab.removeFromLeft(34).reduced(2,3));title.setBounds(tab.withTrimmedRight(48).reduced(8,2));
@@ -1732,12 +1746,19 @@ void MainComponent::resized(){
   int iy=startButton.getY();
   startButton.setBounds(4,iy,bw-3,40);stopButton.setBounds(4+bw,iy,bw-3,40);
   peakResetButton.setBounds(4+2*bw,iy,bw-3,40);
-  findDelayButton.setBounds(4,iy,w/4-3,40);startButton.setBounds(4+w/4,iy,w/4-3,40);stopButton.setBounds(4+w/2,iy,w/4-3,40);peakResetButton.setBounds(4+3*w/4,iy,w/4-3,40);}
+  bool narrow=ctrlW<230;
+  findDelayButton.setButtonText(narrow?juce::String::fromUTF8("Delay"):juce::String::fromUTF8("\u23f1 Delay"));
+  startButton.setButtonText(narrow?juce::String::fromUTF8("Chạy"):juce::String::fromUTF8("\u25b6 Chạy"));
+  stopButton.setButtonText(narrow?juce::String::fromUTF8("Dừng"):juce::String::fromUTF8("\u25a0 Dừng"));
+  peakResetButton.setButtonText(narrow?juce::String::fromUTF8("Peak"):juce::String::fromUTF8("\u21ba Peak"));
+  int qw=w/4;findDelayButton.setBounds(4,iy,qw-3,40);startButton.setBounds(4+qw,iy,qw-3,40);
+  stopButton.setBounds(4+2*qw,iy,qw-3,40);peakResetButton.setBounds(4+3*qw,iy,w-3*qw-3,40);}
  tabButton.setVisible(showTab);title.setVisible(showTab);tabBox.setVisible(showTab);addTabButton.setVisible(showTab);
  dataTitle.setText(tfView?"Transfer Function":"Spectrum",juce::dontSendNotification);
  ctrlTitle.setText(tfView?"Transfer Function":"Spectrum",juce::dontSendNotification);
  auto centre=centreArea.reduced(5,4);readoutArea=centre.removeFromTop(36);cursorLabel.setBounds(readoutArea);
- result.setBounds(centre.removeFromBottom(34));centre.removeFromBottom(showMeters?42:6);
+ result.setBounds(centre.removeFromBottom(42));
+ centre.removeFromBottom(showMeters?(centreArea.getWidth()<560?62:44):6);
  if(!tfView){int h=centre.getHeight();if(showSpectroFrame){rtaArea=centre.removeFromTop(h*68/100);centre.removeFromTop(6);spectroArea=centre;}else{rtaArea=centre;spectroArea={};}scopeArea={};tfArea={};}
  else{int h=centre.getHeight();
   if(!showTfFrame){tfArea={};scopeArea=centre;}
@@ -1753,11 +1774,11 @@ void MainComponent::resized(){
   juce::Rectangle<int> slots[2]={rtaArea,spectroArea};
   for(int i=0;i<2;++i)if(!slots[i].isEmpty()){
    auto plot=spectrumFrameType[i]==0?mn::ui::spectrumPlotArea(slots[i]):mn::ui::spectroPlotArea(slots[i]);
-   specFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,138,28);}
+   specFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(124,juce::jmax(86,plot.getWidth()/3)),28);}
   int rtaSlot=spectrumFrameType[0]==0?0:1;
   auto plot=mn::ui::spectrumPlotArea(slots[rtaSlot]);
-  specChanBox.setBounds(plot.getRight()-118,plot.getY()+4,112,26);
-  octBox.setBounds(plot.getRight()-118,plot.getBottom()-30,112,26);
+  specChanBox.setBounds(plot.getRight()-106,plot.getY()+4,100,26);
+  octBox.setBounds(plot.getRight()-106,plot.getBottom()-30,100,26);
   closeSpecButton.setBounds(spectroArea.isEmpty()?rtaArea.getX()+4:spectroArea.getX()+4,
    spectroArea.isEmpty()?rtaArea.getY()+4:spectroArea.getY()+4,28,26);
   closeSpecButton.setButtonText(showSpectroFrame?"X":"+");}
@@ -1765,10 +1786,10 @@ void MainComponent::resized(){
   auto fr=mn::ui::tfFrameAreas(tfArea);
   juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
   int magSlot=2;for(int i=0;i<3;++i){auto plot=mn::ui::tfPlotArea(slots[i],tfFrameType[i]==2);
-   tfFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,138,28);
+   tfFrameBox[i].setBounds(plot.getX()+6,plot.getY()+4,juce::jmin(124,juce::jmax(86,plot.getWidth()/3)),28);
    if(tfFrameType[i]==2)magSlot=i;}
   auto plot=mn::ui::tfPlotArea(slots[magSlot],true);
-  tfOctBox.setBounds(plot.getRight()-118,plot.getBottom()-32,112,28);}
+  tfOctBox.setBounds(plot.getRight()-106,plot.getBottom()-32,100,28);}
  gearButton.setBounds(centreArea.getRight()-36,centreArea.getBottom()-36,32,32);
  closeTfButton.setVisible(tfView);
  if(tfView&&!tfArea.isEmpty())closeTfButton.setBounds(tfArea.getX()+4,tfArea.getY()+4,30,26);
@@ -1812,14 +1833,14 @@ void MainComponent::paint(juce::Graphics& g){
  if(!m.running.load())
   s.tfHint=m.frames.load()>0
    ?juce::String::fromUTF8("Đang dừng đo — bấm Chạy ở thanh phải")
-   :juce::String::fromUTF8("Chưa mở thiết bị — chọn soundcard, bấm Mở thiết bị rồi Chạy");
+   :juce::String::fromUTF8("Chưa mở thiết bị — bấm Mở thiết bị, rồi Chạy");
  else if(!lastTF.valid)
   s.tfHint=juce::String::fromUTF8("Đang chạy — phát Pink, chờ TF hợp lệ");
  s.cursorInSpectrum=cursorInSpectrum; s.cursorHz=cursorHz; s.cursorDb=cursorDb;
  if(!m.running.load())
   s.spectrumHint=m.frames.load()>0
    ?juce::String::fromUTF8("Đang dừng đo — bấm Chạy ở thanh phải")
-   :juce::String::fromUTF8("Chưa mở thiết bị — chọn soundcard, bấm Mở thiết bị rồi Chạy ở thanh phải");
+   :juce::String::fromUTF8("Chưa mở thiết bị — bấm Mở thiết bị, rồi Chạy");
  else if(lastFrame.bandDb.empty())
   s.spectrumHint=juce::String::fromUTF8("Đang chạy — chờ dữ liệu phổ đầu tiên");
  mn::ui::paintGraphs(g,s);

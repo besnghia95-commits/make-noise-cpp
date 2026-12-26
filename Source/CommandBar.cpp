@@ -17,6 +17,13 @@ CommandBar::CommandBar() {
     applySkin(false);
 }
 void CommandBar::resized() {
+    const char* full[10] = {"Data Bar","Capture","Capture All","Reset Avg","Spectrum View",
+                            "TF View","Clear All dB","dB +","dB -","Ctrl Bar"};
+    const char* shortNames[10] = {"Data","Capture","Cap All","Reset","Spectrum",
+                                  "TF","Clear dB","dB +","dB -","Ctrl"};
+    bool narrow = getWidth() < 900;
+    for (int i = 0; i < 10; ++i)
+        buttons[i].setButtonText(narrow ? shortNames[i] : full[i]);
     auto cmd = getLocalBounds().reduced(4, 4);
     int bw = cmd.getWidth() / 10;
     for (int i = 0; i < 10; ++i)
