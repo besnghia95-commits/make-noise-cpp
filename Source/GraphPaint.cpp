@@ -1,6 +1,8 @@
 #include "GraphPaint.h"
 #include "UiTheme.h"
+#include "Stage9.h"
 #include <chrono>
+#include <algorithm>
 #include <cmath>
 
 namespace mn::ui {
@@ -97,10 +99,23 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  g.setColour(juce::Colours::grey); g.drawRect(s.tfArea);
  auto drawTF=[&](const mn::TFFrame& fr,juce::Colour magCol,bool phase){
   if(!fr.valid||fr.centerHz.empty()) return; juce::Path path; bool started=false;
-  for(size_t i=0;i<fr.centerHz.size();++i){double f=std::log(fr.centerHz[i]/20.0)/std::log(1000.0);
+  // Giai doan 9: Coherence blanking an diem duoi nguong (dut doan),
+  // Phase unwrap thang tu dong theo min/max unwrap.
+  auto blank=mn::coherenceBlankMask(fr,s.cohBlankThr);
+  std::vector<double> unw;
+  double unwLo=0,unwHi=1;
+  if(phase&&s.showUnwrap){unw=mn::unwrapPhaseDeg(fr);
+   if(!unw.empty()){unwLo=*std::min_element(unw.begin(),unw.end());
+    unwHi=*std::max_element(unw.begin(),unw.end());
+    if(unwHi-unwLo<90){unwHi+=45;unwLo-=45;}}}
+  for(size_t i=0;i<fr.centerHz.size();++i){
+   if(i<blank.size()&&blank[i]){started=false;continue;}
+   double f=std::log(fr.centerHz[i]/20.0)/std::log(1000.0);
    int x=s.tfArea.getX()+(int)(f*s.tfArea.getWidth());
    double v=phase?fr.phaseDeg[i]/180.0:juce::jlimit(-24.0,12.0,fr.magDb[i]+s.traceDbOffset[juce::jlimit(0,3,s.selectedEngine)]);
-   int y=phase?s.tfArea.getCentreY()-(int)(v*s.tfArea.getHeight()/2)
+   int y=phase?(s.showUnwrap&&i<unw.size()
+        ?s.tfArea.getY()+(int)((unwHi-unw[i])/(unwHi-unwLo)*s.tfArea.getHeight())
+        :s.tfArea.getCentreY()-(int)(v*s.tfArea.getHeight()/2))
               :s.tfArea.getY()+(int)((12.0-v)/36.0*s.tfArea.getHeight());
    if(!started){path.startNewSubPath((float)x,(float)y);started=true;}else path.lineTo((float)x,(float)y);}
   g.setColour(magCol); g.strokePath(path,juce::PathStrokeType(1.6f));};
@@ -110,6 +125,57 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     for(size_t h=0;h<s.capture->history.size();++h)if(h>=s.capture->histVisible.size()||s.capture->histVisible[h])drawTF(s.capture->history[h],juce::Colours::yellow.withAlpha(0.35f),false);}
  g.setColour(juce::Colours::white);
  if(!s.tfArea.isEmpty())g.drawText(juce::String::fromUTF8("TF Magnitude xanh / Phase cyan / Trace đã chụp vàng"),s.tfArea.getX()+6,s.tfArea.getY()+4,420,18,juce::Justification::centredLeft);
+ // Giai doan 9: Group Delay vang (thang -10..+20ms) + MTW magenta.
+ if(s.showGroupDelay&&s.lastTF->valid&&!s.tfArea.isEmpty()){
+  auto gd=mn::groupDelayMs(*s.lastTF);
+  auto blank=mn::coherenceBlankMask(*s.lastTF,s.cohBlankThr);
+  juce::Path path;bool started=false;
+  for(size_t i=0;i<gd.size()&&i<s.lastTF->centerHz.size();++i){
+   if(i<blank.size()&&blank[i]){started=false;continue;}
+   double f=std::log(s.lastTF->centerHz[i]/20.0)/std::log(1000.0);
+   int x=s.tfArea.getX()+(int)(f*s.tfArea.getWidth());
+   double v=juce::jlimit(-10.0,20.0,gd[i]);
+   int y=s.tfArea.getY()+(int)((20.0-v)/30.0*s.tfArea.getHeight());
+   if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
+   else path.lineTo((float)x,(float)y);}
+  g.setColour(juce::Colours::yellow);g.strokePath(path,juce::PathStrokeType(1.6f));
+  g.drawText("Group Delay (ms, -10..+20)",s.tfArea.getX()+6,s.tfArea.getY()+22,260,16,juce::Justification::centredLeft);}
+ if(s.mtwHz&&s.mtwDb&&!s.mtwHz->empty()&&!s.tfArea.isEmpty()){
+  juce::Path path;bool started=false;
+  for(size_t i=0;i<s.mtwHz->size()&&i<s.mtwDb->size();++i){
+   double f=std::log((*s.mtwHz)[i]/20.0)/std::log(1000.0);
+   int x=s.tfArea.getX()+(int)(f*s.tfArea.getWidth());
+   double v=juce::jlimit(-24.0,12.0,(*s.mtwDb)[i]);
+   int y=s.tfArea.getY()+(int)((12.0-v)/36.0*s.tfArea.getHeight());
+   if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
+   else path.lineTo((float)x,(float)y);}
+  g.setColour(juce::Colours::magenta);g.strokePath(path,juce::PathStrokeType(1.8f));
+  g.drawText("MTW",s.tfArea.getRight()-52,s.tfArea.getY()+22,46,16,juce::Justification::centredRight);}
+ if(s.cohBlankThr>0&&!s.tfArea.isEmpty()){
+  g.setColour(juce::Colours::orange);
+  g.drawText(juce::String::fromUTF8("Coherence blanking <")
+   +juce::String(s.cohBlankThr*100,0)+"%",
+   s.tfArea.getRight()-210,s.tfArea.getY()+4,204,16,juce::Justification::centredRight);}
+ // Logo MAKE NOISE V song bien ve vector goc phai thanh tab (Giai doan 9).
+ if(!s.tabArea.isEmpty()){
+  auto geo=mn::logoGeometry();
+  auto box=juce::Rectangle<float>((float)s.tabArea.getRight()-34,
+      (float)s.tabArea.getY()+2,30.0f,(float)s.tabArea.getHeight()-4);
+  auto pt=[&](std::pair<double,double> p){
+   return juce::Point<float>(box.getX()+(float)p.first*box.getWidth(),
+                             box.getY()+(float)p.second*box.getHeight());};
+  juce::Path vPath,wPath;
+  for(size_t i=0;i<geo.vStroke.size();++i){
+   if(i==0)vPath.startNewSubPath(pt(geo.vStroke[i]));
+   else vPath.lineTo(pt(geo.vStroke[i]));}
+  for(size_t i=0;i<geo.wave.size();++i){
+   if(i==0)wPath.startNewSubPath(pt(geo.wave[i]));
+   else wPath.lineTo(pt(geo.wave[i]));}
+  g.setColour(juce::Colour(0xff00b7c8));
+  g.strokePath(vPath,juce::PathStrokeType(2.6f,juce::PathStrokeType::curved,
+                                          juce::PathStrokeType::rounded));
+  g.setColour(juce::Colour(0xffff8a00));
+  g.strokePath(wPath,juce::PathStrokeType(1.8f));}
  if(s.mode!=0){auto ga=s.centreArea.reduced(5,40);ga.removeFromBottom(56);
   g.setColour(juce::Colours::black);g.fillRect(ga);g.setColour(juce::Colours::white);g.drawRect(ga,2);
   if(s.mode==1){g.drawText(juce::String::fromUTF8("Impulse Response (suy từ TF hiện tại, trục thời gian ms, 0 ở vạch vàng)"),ga.getX()+8,ga.getY()+6,ga.getWidth()-16,20,juce::Justification::centredLeft);

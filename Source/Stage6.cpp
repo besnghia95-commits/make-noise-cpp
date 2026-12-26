@@ -41,8 +41,10 @@ static bool interpTrace(const TFFrame& f,double hz,double& mag,double& coh){
     coh=f.coherence[i-1]+t*(f.coherence[i]-f.coherence[i-1]);
     return true;
 }
-static void buildGrid(PeqResult& r,const std::vector<PeqTraceInput>& traces,int targetType){
-    r.targetName=targetType==1?"House +6":"Flat";
+static void buildGrid(PeqResult& r,const std::vector<PeqTraceInput>& traces,
+                      const std::function<double(double)>& targetFn,
+                      const juce::String& targetName){
+    r.targetName=targetName;
     r.traceNames.clear(); for(auto&t:traces)r.traceNames.push_back(t.name);
     // Luoi 1/6 oct 25Hz..16kHz.
     r.gridHz.clear();
@@ -58,7 +60,7 @@ static void buildGrid(PeqResult& r,const std::vector<PeqTraceInput>& traces,int 
             if(interpTrace(traces[k].frame,r.gridHz[i],m,c)){
                 mags[k][i]=m;cohs[k][i]=clampd(c,0,1);has[k][i]=1;}}
     for(size_t i=0;i<n;++i){
-        r.targetDb[i]=peqTargetDb(r.gridHz[i],targetType);
+        r.targetDb[i]=targetFn(r.gridHz[i]);
         // Coherence lan can: trung binh trace va +-1 dai (1/6 oct moi ben).
         double wsum=0,msum=0; int cnt=0; double cohMin=1.0;
         for(size_t k=0;k<traces.size();++k){
@@ -97,7 +99,8 @@ static double costOf(const PeqResult& r,const std::vector<PeqPoint>& pts){
     double boost=0;for(auto&p:pts)if(p.enabled&&p.gainDb>0)boost+=p.gainDb;
     return rms+0.08*boost+0.02*(double)pts.size();
 }
-void recomputePeqPrediction(PeqResult& r,const std::vector<PeqTraceInput>& traces,int targetType){
+void recomputePeqPredictionCustom(PeqResult& r,const std::vector<PeqTraceInput>& traces,
+                                  const std::function<double(double)>& targetFn){
     size_t n=r.gridHz.size();r.afterDb.assign(n,0);
     double seB=0,seA=0,wsum=0;r.maxDevBefore=0;r.maxDevAfter=0;
     for(size_t i=0;i<n;++i){
@@ -116,7 +119,7 @@ void recomputePeqPrediction(PeqResult& r,const std::vector<PeqTraceInput>& trace
         double se=0,ws=0;
         for(size_t i=0;i<n;++i)if(r.validBand[i]){
             double m=0,c=0;if(!interpTrace(traces[k].frame,r.gridHz[i],m,c))continue;
-            double e=m+peqTotalResponseDb(r.gridHz[i],r.points)-peqTargetDb(r.gridHz[i],targetType);
+            double e=m+peqTotalResponseDb(r.gridHz[i],r.points)-targetFn(r.gridHz[i]);
             double w=std::max(0.05,clampd(c,0,1));se+=w*e*e;ws+=w;}
         r.traceRmsAfter[k]=ws?std::sqrt(se/ws):0;
         if(k<r.traceRmsBefore.size()&&r.traceRmsAfter[k]>r.traceRmsBefore[k]+0.2)
@@ -127,14 +130,20 @@ void recomputePeqPrediction(PeqResult& r,const std::vector<PeqTraceInput>& trace
     }
     r.valid=true;
 }
-PeqResult runAutoPeq(const std::vector<PeqTraceInput>& traces,int targetType,int maxPoints){
+void recomputePeqPrediction(PeqResult& r,const std::vector<PeqTraceInput>& traces,int targetType){
+    recomputePeqPredictionCustom(r,traces,
+        [targetType](double hz){return peqTargetDb(hz,targetType);});
+}
+PeqResult runAutoPeqCustom(const std::vector<PeqTraceInput>& traces,
+                           const std::function<double(double)>& targetFn,
+                           const juce::String& targetName,int maxPoints){
     PeqResult r;
     if(traces.empty()||traces.size()>8){
         r.error=juce::String::fromUTF8("Auto PEQ cần chọn 1-8 trace Capture (không dùng TF live)");
         return r;}
     for(auto&t:traces)if(!t.frame.valid||t.frame.centerHz.size()<4){
         r.error=juce::String::fromUTF8("Trace Capture không hợp lệ: ")+t.name;return r;}
-    buildGrid(r,traces,targetType);
+    buildGrid(r,traces,targetFn,targetName);
     int validCount=0;for(bool v:r.validBand)if(v)++validCount;
     if(validCount<8){
         r.error=juce::String::fromUTF8("Vùng hợp lệ chung quá ít (Coherence lân cận <50% hoặc trace không chồng dải)");
@@ -189,8 +198,13 @@ PeqResult runAutoPeq(const std::vector<PeqTraceInput>& traces,int targetType,int
     }
     std::sort(pts.begin(),pts.end(),[](const PeqPoint&a,const PeqPoint&b){return a.hz<b.hz;});
     r.points=pts;
-    recomputePeqPrediction(r,traces,targetType);
+    recomputePeqPredictionCustom(r,traces,targetFn);
     return r;
+}
+PeqResult runAutoPeq(const std::vector<PeqTraceInput>& traces,int targetType,int maxPoints){
+    return runAutoPeqCustom(traces,
+        [targetType](double hz){return peqTargetDb(hz,targetType);},
+        targetType==1?"House +6":"Flat",maxPoints);
 }
 static juce::String traceList(const PeqResult& r){
     juce::String s;for(size_t i=0;i<r.traceNames.size();++i){

@@ -6,6 +6,7 @@
 #include "UiTheme.h"
 #include "CommandBar.h"
 #include "Stage8.h"
+#include "Stage9.h"
 #include <atomic>
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
@@ -59,6 +60,16 @@ private:
  mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::unique_ptr<juce::FileChooser> wavChooser;
+ // Giai doan 9 controls/state
+ juce::TextButton micCorrButton,micCorrClearButton,importCsvButton;
+ juce::TextButton gdButton,unwrapButton,trackButton,mtwButton;
+ juce::ComboBox cohBlankBox;
+ juce::TextEditor mtwStartEditor,mtwLenEditor;
+ mn::Curve micCurve; bool micCorrOn=false;
+ mn::MtwResult mtw;
+ mn::DelayTracker delayTracker; bool delayTracking=false; int trackTick=0;
+ std::unique_ptr<juce::FileChooser> micChooser,importChooser;
+ juce::String tfCursorText(double hz);
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

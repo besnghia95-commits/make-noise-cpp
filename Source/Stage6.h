@@ -1,6 +1,7 @@
 #pragma once
 #include <JuceHeader.h>
 #include "TFEngine.h"
+#include <functional>
 #include <vector>
 // Giai doan 6: Auto PEQ chi DE XUAT nhap tay DSP, khong tu ghi DSP.
 // Gop 1-8 trace Capture (vi tri mic khac nhau), target Flat/House +6,
@@ -43,6 +44,15 @@ PeqResult runAutoPeq(const std::vector<PeqTraceInput>& traces, int targetType,
 void recomputePeqPrediction(PeqResult& r,
                             const std::vector<PeqTraceInput>& traces,
                             int targetType);
+// Giai doan 9: target tuy bien (Target CSV / House tuy bien) qua ham
+// targetDb(hz); ten target ghi vao ket qua/xuat file.
+PeqResult runAutoPeqCustom(const std::vector<PeqTraceInput>& traces,
+                           const std::function<double(double)>& targetFn,
+                           const juce::String& targetName,
+                           int maxPoints = 8);
+void recomputePeqPredictionCustom(PeqResult& r,
+                                  const std::vector<PeqTraceInput>& traces,
+                                  const std::function<double(double)>& targetFn);
 juce::String peqExportText(const PeqResult& r);
 juce::String peqExportCsv(const PeqResult& r);
 bool stage6SelfTest(juce::String& log);

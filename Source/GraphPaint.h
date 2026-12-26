@@ -35,6 +35,12 @@ struct GraphPaintState {
     uint64_t frames = 0, xruns = 0;
     bool pinkOn = false; double scopeVolt=1.0; juce::String splSummary;
  const std::vector<mn::FeedbackMark>* feedbackMarks = nullptr;
+    // Giai doan 9: Coherence blanking (0=tat), Phase unwrap, Group Delay,
+    // duong MTW (magenta tren TF). Con tro chi song trong 1 lan ve.
+    double cohBlankThr = 0;
+    bool showUnwrap = false, showGroupDelay = false;
+    const std::vector<double>* mtwHz = nullptr;
+    const std::vector<double>* mtwDb = nullptr;
     double pinkDb = -48;
 };
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
