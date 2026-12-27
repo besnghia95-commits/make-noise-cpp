@@ -117,7 +117,7 @@ private:
  juce::TextButton pauseButton,timerButton,ctrlGearButton,addEngineButton,viewButton,timerViewButton,genMinusButton,genPlusButton,dataInfoButton;
  juce::ComboBox genOutputBox; juce::Label readoutUnit,readoutMax,avgLabel,genTitle,timerLabel,searchIcon;
  bool displayPaused=false,showTimer=false; double timerStartSec=0,timerElapsedSec=0,readoutPeakMax=0;
- void showIoConfig(); void styleGraphCombos();
+ void showIoConfig(int initialTab=0); void styleGraphCombos();
  void showNewSpectrum(bool avg); void showNewTf(bool avg);
  void createSpectrumEngine(const juce::String& name,int deviceIdx,int ch,bool avg);
  void createTfEngine(const juce::String& name,int deviceIdx,int mea,int ref,bool avg);

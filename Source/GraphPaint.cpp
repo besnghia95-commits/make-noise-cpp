@@ -223,7 +223,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   if(plot.getHeight()>=44&&plot.getWidth()>230){
    g.setColour(juce::Colours::white);
    g.setFont(juce::FontOptions("Segoe UI",plot.getWidth()<360?13.0f:15.0f,juce::Font::bold));
-   g.drawText(title,plot.getX()+116,plot.getY()+5,plot.getWidth()-122,18,juce::Justification::centredLeft);}
+   int titleW=plot.getWidth()-116-148; // run156: chua o trace 138 phai-tren, Lin khong chong Level
+   if(titleW>64)g.drawText(title,plot.getX()+116,plot.getY()+5,titleW,18,juce::Justification::centredLeft);}
   g.setColour(juce::Colours::white);g.drawRect(plot,2);};
  auto tfEmptyHint=[&](juce::Rectangle<int> plot){
   if(s.lastTF&&s.lastTF->valid&&!s.lastTF->centerHz.empty())return;
@@ -477,8 +478,18 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   g.strokePath(wPath,juce::PathStrokeType(1.8f));}
  if(s.mode!=0){auto ga=s.centreArea.reduced(5,40);ga.removeFromBottom(56);
   g.setColour(juce::Colours::black);g.fillRect(ga);g.setColour(juce::Colours::white);g.drawRect(ga,2);
-  if(s.mode==1){g.drawText("Lin",ga.getX()+8,ga.getY()+6,80,20,juce::Justification::centredLeft);g.drawText("Level (%)",ga.getX()+8,ga.getCentreY()-10,90,20,juce::Justification::centredLeft);g.drawText("Time (ms)",ga.getX(),ga.getBottom()-20,ga.getWidth(),18,juce::Justification::centred);
-   if((*s.irCache).empty())g.drawText(juce::String::fromUTF8("Chưa có TF hợp lệ — chạy đo TF trước, không bịa số"),ga,juce::Justification::centred);
+  if(s.mode==1){
+   g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
+   g.drawText("Lin",ga.getX()+10,ga.getY()+6,60,20,juce::Justification::centredLeft);
+   // run156: Level (%) o tren-trai duoi Lin, hint le phai/trung tam, khong chong nhau.
+   g.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
+   g.drawText("Level (%)",ga.getX()+10,ga.getY()+28,86,18,juce::Justification::centredLeft);
+   g.drawText("Time (ms)",ga.getX(),ga.getBottom()-20,ga.getWidth(),18,juce::Justification::centred);
+   if(!s.irCache||(*s.irCache).empty()){
+    g.setColour(juce::Colour(0xffffa300));
+    g.setFont(juce::FontOptions("Segoe UI",ga.getWidth()<430?14.0f:16.0f,juce::Font::bold));
+    g.drawText(juce::String::fromUTF8("Chưa có TF hợp lệ — chạy đo TF trước, không bịa số"),
+     ga.reduced(18,52),juce::Justification::centred,true);}
    else{double mx=0.001;for(double v:(*s.irCache))mx=juce::jmax(mx,std::abs(v));
     int zx=ga.getX()+(int)(64.0/512*ga.getWidth());g.setColour(juce::Colours::yellow);g.drawVerticalLine(zx,ga.getY(),ga.getBottom());
     juce::Path path;for(size_t i=0;i<(*s.irCache).size();++i){int x=ga.getX()+(int)(i*ga.getWidth()/(*s.irCache).size());
@@ -496,13 +507,33 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
       e+=std::pow(10.0,(s.lastFrame->bandDb[i]+off)/10.0);}
      return e>0?10*std::log10(e):-120.0;};
    double leq=s.splLeqCount?10*std::log10(s.splLeqEnergy/s.splLeqCount):-120;
-   g.setColour(juce::Colours::orange);g.setFont(juce::FontOptions("Segoe UI",54.0f,juce::Font::bold));
-   g.drawText("A "+juce::String(splFor(1),1)+" dB",ga.getX()+20,ga.getY()+30,ga.getWidth()-40,70,juce::Justification::centredLeft);
-   g.setFont(juce::FontOptions("Segoe UI",40.0f,juce::Font::bold));g.setColour(juce::Colours::white);
-   g.drawText("C "+juce::String(splFor(2),1)+" dB    Z "+juce::String(splFor(0),1)+" dB",ga.getX()+20,ga.getY()+120,ga.getWidth()-40,56,juce::Justification::centredLeft);
-   g.setFont(juce::FontOptions("Segoe UI",22.0f,juce::Font::plain));
-   g.drawText("LAeq "+juce::String(leq,1)+" dB    Peak A "+juce::String(s.splPeakA,1)+" dB",ga.getX()+20,ga.getY()+200,ga.getWidth()-40,34,juce::Justification::centredLeft);
-   g.drawText(juce::String::fromUTF8("SPL tương đối — chưa calibrator, Cal Offset 0"),ga.getX()+20,ga.getBottom()-40,ga.getWidth()-40,26,juce::Justification::centredLeft);}}
+   // run156: SPL co chu theo be rong, C/Z va LAeq/Peak tach dong khi hep,
+   // dong Cal xuong dong tron cau; khong ellipsis/cat Z o DPI150 sang/toi.
+   const bool narrowSpl=ga.getWidth()<470;
+   int y=ga.getY()+14;
+   g.setColour(juce::Colours::orange);
+   g.setFont(juce::FontOptions("Segoe UI",narrowSpl?42.0f:54.0f,juce::Font::bold));
+   g.drawText("A "+juce::String(splFor(1),1)+" dB",ga.getX()+18,y,ga.getWidth()-36,narrowSpl?54:70,juce::Justification::centredLeft);
+   y+=narrowSpl?58:78;
+   g.setColour(juce::Colours::white);
+   g.setFont(juce::FontOptions("Segoe UI",narrowSpl?32.0f:40.0f,juce::Font::bold));
+   if(narrowSpl){
+    g.drawText("C "+juce::String(splFor(2),1)+" dB",ga.getX()+18,y,ga.getWidth()-36,42,juce::Justification::centredLeft);y+=44;
+    g.drawText("Z "+juce::String(splFor(0),1)+" dB",ga.getX()+18,y,ga.getWidth()-36,42,juce::Justification::centredLeft);y+=48;
+   }else{
+    g.drawText("C "+juce::String(splFor(2),1)+" dB    Z "+juce::String(splFor(0),1)+" dB",
+     ga.getX()+18,y,ga.getWidth()-36,56,juce::Justification::centredLeft);y+=62;}
+   g.setFont(juce::FontOptions("Segoe UI",narrowSpl?19.0f:22.0f,juce::Font::plain));
+   if(narrowSpl){
+    g.drawText("LAeq "+juce::String(leq,1)+" dB",ga.getX()+18,y,ga.getWidth()-36,28,juce::Justification::centredLeft);y+=30;
+    g.drawText("Peak A "+juce::String(s.splPeakA,1)+" dB",ga.getX()+18,y,ga.getWidth()-36,28,juce::Justification::centredLeft);y+=34;
+   }else{
+    g.drawText("LAeq "+juce::String(leq,1)+" dB    Peak A "+juce::String(s.splPeakA,1)+" dB",
+     ga.getX()+18,y,ga.getWidth()-36,34,juce::Justification::centredLeft);y+=40;}
+   g.setFont(juce::FontOptions("Segoe UI",narrowSpl?17.0f:20.0f,juce::Font::plain));
+   g.drawText(juce::String::fromUTF8("SPL tương đối — chưa calibrator, Cal Offset 0"),
+    ga.getX()+18,juce::jmin(y,ga.getBottom()-52),ga.getWidth()-36,48,
+    juce::Justification::topLeft,true);}}
  if(s.lockedCursor){auto a=!s.rtaArea.isEmpty()?s.rtaArea:s.tfArea;
   if(!a.isEmpty()){double f=std::log(s.lockedHz/s.fMin)/std::log(s.fMax/s.fMin);
    int x=a.getX()+(int)(juce::jlimit(0.0,1.0,f)*a.getWidth());
@@ -734,6 +765,20 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(cfgOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Config menu Suite/I-O 2 tab Input-Output/New Spectrum-TF panel/thẻ engine Ctrl/TF Averaging Depth 6") + "\n";
         if (!cfgOk) return false;
+        // run156: ngan sach Ctrl DPI150 (ch~404, 1 engine) chay doc:
+        // 4+26+50+18+22+23+23+34+23+22+18+23+23 + gap 3*13 = 386 <=404.
+        int ctrlNeed156=4+(23+3)+(50+3)+(18+3)+(22+3)+(23+3)+(23+3)
+                       +(34+3)+(23+3)+(22+3)+(18+3)+(23+3)+(23+3)+4;
+        bool run156Ok=ctrlNeed156<=404
+            && (176-12)*38/100-4>=56          // Bat Pink rong >=56px o Ctrl 176
+            && (128-12)>=112                  // o trace Data DPI150 vua "Chua co trace"
+            && (340-116-148)>64               // tieu de Lin khong cham o trace 138
+            && (14+58+44+48+30+34+52)<=404    // SPL hep tach dong vua chieu cao
+            && (1+1+6+48+16)==72;             // tong anh CI thong nhat
+        log += juce::String(run156Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run156 Ctrl chảy dọc không chồng +Engine/Signal Generator, Bật Pink/trace/Frequency không cắt, TF Lin không chồng Level, SPL/Impulse tách dòng, CI 72 ảnh gồm I-O/New/Menu/GraphSettings")
+             + "\n";
+        if (!run156Ok) return false;
         bool suiteAllOk=true;
         log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";

@@ -20,7 +20,7 @@ static double dpiScaleFromCmd(const juce::String& cmd) {
 // --lightskin truoc). Tra -1 = khong ep, 0 = toi, 1 = sang; neu ca hai
 // cung co mat thi flag xuat hien sau cung thang.
 static juce::String viewFromCmd(const juce::String& cmd) {
-    for (auto v : {"spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa"})
+    for (auto v : {"spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings"})
         if (cmd.contains(juce::String("--view=") + v)) return v;
     return {};
 }
