@@ -56,11 +56,16 @@ jobs:
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe | Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { throw "selftest: khong tim thay exe Release" }
           $p = Start-Process $exe.FullName -ArgumentList '--selftest' -WorkingDirectory artifact -PassThru
           if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "selftest timeout" }
+          $p.Refresh(); $exitCode = $p.ExitCode
+          if (-not (Test-Path artifact/selftest.log)) { throw "selftest: thieu selftest.log (exit $exitCode)" }
           Get-Content artifact/selftest.log
-          if ($p.ExitCode -ne 0) { throw "selftest exit $($p.ExitCode)" }
-          if ((Get-Content artifact/selftest.log -Raw) -match 'FAIL ') { throw "selftest fail" }
+          $log = Get-Content artifact/selftest.log -Raw
+          if ($exitCode -ne 0) { throw "selftest exit $exitCode" }
+          if ($log -match '(?m)^FAIL\b') { throw "selftest co dong FAIL" }
+          if ($log -notmatch '(?m)^PASS\b') { throw "selftest khong co PASS nao" }
       - name: Screenshot giao diện thật (mỗi giai đoạn 1 ảnh)
         shell: pwsh
         run: |
