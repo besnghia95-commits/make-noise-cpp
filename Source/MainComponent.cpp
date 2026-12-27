@@ -1525,7 +1525,14 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  specAvgBox.addItemList({"None","4","16","64"},1); specAvgBox.setSelectedId(1,juce::dontSendNotification); specAvgBox.setTooltip(juce::String::fromUTF8("Averaging Depth: None = không trung bình"));
  specAvgBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1);engine.tfSettings[i].specAvg=specAvgBox.getSelectedId()==1?1:(specAvgBox.getSelectedId()==2?4:(specAvgBox.getSelectedId()==3?16:64));specSmooth[i].clear();saveSettings();}; rateBox.onChange=[this]{saveSettings();}; bufferBox.onChange=[this]{saveSettings();};
  openButton.onClick=[this]{openSelected();};
- startButton.onClick=[this]{auto r=engine.start(); status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification); updateButtons();};
+ startButton.onClick=[this]{
+  // Bam Chay la chay: chua mo thi tu mo dung cong da khai I-O truoc,
+  // khong bat nguoi dung tim nut Mo thiet bi an trong Ctrl cuon.
+  if(!engine.isOpen()){refreshDevices();openSelected();}
+  if(!engine.isOpen()){result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();return;}
+  auto r=engine.start();
+  status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
+  result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();};
  stopButton.onClick=[this]{engine.stop(); status.setText(engine.status(),juce::dontSendNotification); updateButtons();};
  pinkButton.onClick=[this]{bool on=!engine.pinkEnabled(); engine.setPinkEnabled(on,-48.0); updateButtons();};
  pink24Button.onClick=[this]{
@@ -1800,15 +1807,15 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   ctrlContent.addAndMakeVisible(trackButton);
   for(int i=0;i<4;++i){
    specCards[i].onSelect=[this,i]{tfSelBox.setSelectedId(i+1);refreshEngineCards();repaint();};
-   specCards[i].onMenu=[this,i]{juce::PopupMenu m;m.addItem(1,juce::String::fromUTF8("Đổi tên"));m.addItem(2,juce::String::fromUTF8("Xóa engine"),specEngineCount>1);
+   specCards[i].onMenu=[this,i]{juce::PopupMenu m;m.addItem(1,juce::String::fromUTF8("Đổi tên"));m.addItem(2,juce::String::fromUTF8("Xóa engine"));
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&specCards[i]),[this,i](int id){
      if(id==1)specNameEditor.grabKeyboardFocus();
-     else if(id==2&&specEngineCount>1){specEngineCount--;syncEngineCount();resized();repaint();saveSettings();}});};
+     else if(id==2)deleteEngine(i,false);});};
    tfCards[i].onSelect=[this,i]{tfSelBox.setSelectedId(i+1);refreshEngineCards();repaint();};
-   tfCards[i].onMenu=[this,i]{juce::PopupMenu m;m.addItem(1,juce::String::fromUTF8("Đổi tên"));m.addItem(2,juce::String::fromUTF8("Xóa engine"),tfEngineCount>1);
+   tfCards[i].onMenu=[this,i]{juce::PopupMenu m;m.addItem(1,juce::String::fromUTF8("Đổi tên"));m.addItem(2,juce::String::fromUTF8("Xóa engine"));
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&tfCards[i]),[this,i](int id){
      if(id==1)tfNameEditor.grabKeyboardFocus();
-     else if(id==2&&tfEngineCount>1){tfEngineCount--;syncEngineCount();resized();repaint();saveSettings();}});};
+     else if(id==2)deleteEngine(i,true);});};
    specCards[i].onPlay=[this,i]{specCardRunning[i]=!specCardRunning[i];
     if(specCardRunning[i]&&!engine.meters().running.load())startButton.triggerClick();
     refreshEngineCards();};
@@ -2345,6 +2352,27 @@ void MainComponent::handleMenuId(int id){
    case 63:setMode(0);break;case 64:setMode(1);break;case 65:setMode(2);break;
    case 66:peakHoldButton.triggerClick();break;
    default:break;}}
+void MainComponent::deleteEngine(int idx,bool isTf){
+ int&count=isTf?tfEngineCount:specEngineCount;
+ if(idx<0||idx>=count)return;
+ juce::String gone=isTf?tfNames[idx]:engine.tfSettings[idx].specName;
+ if(count==1){
+  // Xoa engine san cuoi cung: xoa sach ten/cai dat cu, ve 1 engine mac
+  // dinh sach (khong con engine "8678" ket lai khong xoa duoc).
+  engine.tfSettings[idx]=mn::AudioEngine::TFSettings{};
+  tfNames[idx]="TF1";tfColors[idx]=0;specCardRunning[idx]=true;tfCardRunning[idx]=true;
+  specSmooth[idx].clear();lastTFs[idx]={};
+ }else{
+  for(int k=idx;k<count-1;++k){
+   engine.tfSettings[k]=engine.tfSettings[k+1];
+   tfNames[k]=tfNames[k+1];tfColors[k]=tfColors[k+1];
+   specCardRunning[k]=specCardRunning[k+1];tfCardRunning[k]=tfCardRunning[k+1];
+   specSmooth[k]=specSmooth[k+1];lastTFs[k]=lastTFs[k+1];}
+  count--;
+  if(tfSelBox.getSelectedId()>count)tfSelBox.setSelectedId(count,juce::dontSendNotification);
+ }
+ syncEngineCount();refreshEngineCards();resized();repaint();saveSettings();
+ result.setText(juce::String::fromUTF8("Đã xóa engine ")+gone,juce::dontSendNotification);}
 void MainComponent::syncEngineCount(){
  engineCount=juce::jlimit(1,4,juce::jmax(specEngineCount,tfEngineCount));
  engineBox.setSelectedId(engineCount,juce::dontSendNotification);}
@@ -2454,9 +2482,17 @@ void MainComponent::showIoConfig(int initialTab){
   backendBox.setSelectedId(s.backendId,juce::dontSendNotification);
   rateBox.setSelectedId(s.rateId,juce::dontSendNotification);
   bufferBox.setSelectedId(s.bufferId,juce::dontSendNotification);
+  // Giu id truoc refresh: refresh liet ke lai co the doi thu tu index,
+  // dung index cu se mo nham cong khac cong vua khai.
+  juce::String wantInId=(s.inIdx>=0&&s.inIdx<(int)s.devices.size())?s.devices[(size_t)s.inIdx].id:juce::String();
+  juce::String wantOutId=(s.outIdx>=0&&s.outIdx<(int)s.devices.size())?s.devices[(size_t)s.outIdx].id:juce::String();
   refreshDevices();
-  if(s.inIdx>=0)inputBox.setSelectedId(s.inIdx+1,juce::dontSendNotification);
-  if(s.outIdx>=0)outputBox.setSelectedId(s.outIdx+1,juce::dontSendNotification);
+  int mappedIn=-1,mappedOut=-1;
+  for(size_t i=0;i<devices.size();++i){
+   if(wantInId.isNotEmpty()&&devices[i].id==wantInId)mappedIn=(int)i;
+   if(wantOutId.isNotEmpty()&&devices[i].id==wantOutId)mappedOut=(int)i;}
+  if(mappedIn>=0)inputBox.setSelectedId(mappedIn+1,juce::dontSendNotification);
+  if(mappedOut>=0)outputBox.setSelectedId(mappedOut+1,juce::dontSendNotification);
   friendlyInName=s.friendlyIn;friendlyOutName=s.friendlyOut;
   for(int i=0;i<2;++i){inChanName[i]=s.inChanName[i];outChanName[i]=s.outChanName[i];
    calOffsetCh[i]=s.cal[i];inChanUse[i]=s.inUse[i];outChanUse[i]=s.outUse[i];
@@ -2469,11 +2505,13 @@ void MainComponent::showIoConfig(int initialTab){
   saveSettings();
   // Chi mo lai khi thiet bi/backend/rate/buffer doi; sua ten/trim/preset
   // khong duoc mo lai thiet bi (mat dong bo, giat tieng).
-  if(!engine.meters().running.load()&&s.inIdx>=0&&s.outIdx>=0
-     &&s.inIdx<(int)devices.size()&&s.outIdx<(int)devices.size()){
+  if(!engine.meters().running.load()&&(mappedIn<0||mappedOut<0)){
+   status.setText(juce::String::fromUTF8("I-O chưa đủ cặp thu/phát cùng một soundcard — tick đủ Input và Output của cùng thiết bị, rồi bấm Chạy"),juce::dontSendNotification);
+   result.setText(status.getText(),juce::dontSendNotification);}
+  if(!engine.meters().running.load()&&mappedIn>=0&&mappedOut>=0){
    bool same=engine.isOpen()
-    &&engine.openConfig().input.id==devices[(size_t)s.inIdx].id
-    &&engine.openConfig().output.id==devices[(size_t)s.outIdx].id
+    &&engine.openConfig().input.id==devices[(size_t)mappedIn].id
+    &&engine.openConfig().output.id==devices[(size_t)mappedOut].id
     &&engine.openConfig().sampleRate==rateBox.getText().getIntValue()
     &&engine.openConfig().bufferFrames==bufferBox.getText().getIntValue();
    if(!same)openSelected();}};
@@ -2681,10 +2719,11 @@ void MainComponent::openSelected(){
  if(inIdx<0||outIdx<0||inIdx>=(int)devices.size()||outIdx>=(int)devices.size()){
   status.setText(juce::String::fromUTF8("Chưa chọn đủ thiết bị thu/phát"),juce::dontSendNotification);return;}
  mn::StreamConfig cfg; cfg.input=devices[(size_t)inIdx]; cfg.output=devices[(size_t)outIdx];
- for(int i=0;i<engineCount;++i)if(engine.tfSettings[i].enabled&&engine.tfSettings[i].deviceId.isNotEmpty()&&engine.tfSettings[i].deviceId!=cfg.input.id){
-  status.setText(tfNames[i]+juce::String::fromUTF8(" chọn thiết bị khác thiết bị thu đang mở: khác đồng hồ lấy mẫu, TF không hợp lệ. Chọn lại thiết bị chung cho ")+tfNames[i]+juce::String::fromUTF8(" hoặc tắt TF này."),juce::dontSendNotification);return;}
+ // Mot thiet bi chung: khai cong moi o I-O thi moi engine theo cong moi,
+ // khong de engine san (deviceId cu) chan mo thiet bi trong im lang.
+ for(int i=0;i<4;++i)engine.tfSettings[i].deviceId=cfg.input.id;
  cfg.sampleRate=rateBox.getText().getIntValue(); cfg.bufferFrames=bufferBox.getText().getIntValue();
- auto r=engine.open(cfg); status.setText(r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage(),juce::dontSendNotification); updateButtons();
+ auto r=engine.open(cfg); status.setText(r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage(),juce::dontSendNotification); result.setText(status.getText(),juce::dontSendNotification); updateButtons();
 }
 void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; if(lastHist!=capture.history.size()){lastHist=capture.history.size();rebuildTraceList();}
  pinkButton.setButtonText(engine.pinkEnabled()?juce::String::fromUTF8("Tắt Pink")

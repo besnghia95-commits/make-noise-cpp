@@ -17,14 +17,18 @@ inline std::set<juce::String> deviceNameTokens(juce::String n){
  for(auto c:n) clean+=juce::CharacterFunctions::isLetterOrDigit(c)?juce::String::charToString(c):" ";
  std::set<juce::String> out;
  for(auto& t:juce::StringArray::fromTokens(clean," ",""))
-  if(t.length()>2&&t!="input"&&t!="output"&&t!="line"&&t!="mic"&&t!="microphone"&&t!="speakers"&&t!="speaker"&&t!="headphones"&&t!="device"&&t!="audio"&&t!="wave") out.insert(t);
+  if(t.length()>=2&&t!="headset"&&t!="input"&&t!="output"&&t!="line"&&t!="mic"&&t!="microphone"&&t!="speakers"&&t!="speaker"&&t!="headphones"&&t!="device"&&t!="audio"&&t!="wave") out.insert(t);
  return out;
 }
 inline bool sameDeviceName(const juce::String& a,const juce::String& b){
  if(a.equalsIgnoreCase(b)) return true;
  auto ta=deviceNameTokens(a),tb=deviceNameTokens(b);
  if(ta.empty()||tb.empty()) return false; // ten chung chung khong chung minh cung clock
- for(auto& t:ta) if(tb.count(t)) return true;
+ for(auto& t:ta){if(tb.count(t)) return true;
+  // WinMM cat ten 31 ky tu: "XS SoundCar" (thu) vs "XS SoundCard" (phat)
+  // khong trung token nao -> khop tien to token dai >=4.
+  for(auto& u:tb){auto sh=t.length()<u.length()?t:u;auto lo=t.length()<u.length()?u:t;
+   if(sh.length()>=4&&lo.startsWith(sh)) return true;}}
  return false;
 }
 // Ghep thu/phat CUNG mot soundcard/clock: ASIO cung driver; WinMM/WASAPI

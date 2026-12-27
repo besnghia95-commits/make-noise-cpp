@@ -90,6 +90,13 @@ bool audioBackendSelfTest(juce::String& log){
  check(U("ASIO thu/phát cùng driver"),findPairedDevice(devs,4,true)==4&&findPairedDevice(devs,4,false)==4);
  check(U("Tên chung chung Microphone/Speakers không tự ghép khác clock"),findPairedDevice(devs,5,false)==-1);
  check(U("Ghép index sai bị từ chối"),findPairedDevice(devs,99,false)==-1);
+ // Video 27/12: WinMM cat ten thu "Headset Microphone (XS SoundCar"
+ // phat "Speakers (XS SoundCard)" -> phai ghep duoc, khong im lang khong mo.
+ mk(BackendKind::WinMM,"winmm-in:2|Headset Microphone (XS SoundCar","Headset Microphone (XS SoundCar",2,0);
+ mk(BackendKind::WinMM,"winmm-out:2|Speakers (XS SoundCard)","Speakers (XS SoundCard)",0,2);
+ check(U("WinMM tên cắt XS SoundCar/SoundCard ghép thu->phát"),findPairedDevice(devs,7,false)==8);
+ check(U("WinMM tên cắt XS ghép phát->thu"),findPairedDevice(devs,8,true)==7);
+ check(U("XS không ghép nhầm UMC204HD"),findPairedDevice(devs,7,false)!=1);
  // Mo cau hinh sai bi chan, khong de backend nua vo
  AudioEngine eng; StreamConfig bad; bad.input=devs[0]; bad.output=devs[3];
  check(U("Mở khác backend bị chặn"),eng.open(bad).failed()&&!eng.isOpen());

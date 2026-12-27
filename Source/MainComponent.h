@@ -74,7 +74,7 @@ public:
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
- void timerCallback() override; void saveSettings(); void loadSettings(); void refreshDevices(); void openSelected(); void updateButtons();
+ void timerCallback() override; void saveSettings(); void loadSettings(); void refreshDevices(); void openSelected(); void deleteEngine(int idx,bool isTf); void updateButtons();
  mn::AudioEngine engine; std::vector<mn::DeviceInfo> devices;
  juce::Label title,status,result;
  juce::ComboBox backendBox,inputBox,outputBox,rateBox,bufferBox,octBox;
