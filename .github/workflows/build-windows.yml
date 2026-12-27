@@ -205,7 +205,7 @@ jobs:
           if (-not $exe) { throw "Khong co exe de chup tung man" }
           Add-Type -AssemblyName System.Drawing
           Add-Type -AssemblyName System.Windows.Forms
-          $views = "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-demo"
+          $views = "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-demo","feedback","liveir"
           foreach ($view in $views) {
             foreach ($dpi in 100,125,150) {
               foreach ($skin in "dark","light") {
@@ -250,7 +250,7 @@ jobs:
         shell: pwsh
         run: |
           # run156: 8 mode dialog/menu that x DPI150 mo phong x dark/light = 16 anh.
-          # Tong anh CI: stage1 + light1 + DPI6 + tung man54 (gom 6 giaothoa-demo Smart Sum) + dialog/menu16 = 78 anh. Thieu anh la DO.
+          # Tong anh CI: stage1 + light1 + DPI6 + tung man66 (gom 6 giaothoa-demo Smart Sum) + dialog/menu16 = 90 anh. Thieu anh la DO.
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
           if (-not $exe) { throw "Khong co exe de chup dialog/menu" }
@@ -295,23 +295,23 @@ jobs:
             }
           }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
-          "Tong anh screenshot CI: $pngCount (ky vong 78 = stage1 + light1 + DPI6 + tung man54 gom 6 giaothoa-demo + dialog/menu16)" |
+          "Tong anh screenshot CI: $pngCount (ky vong 90 = stage1 + light1 + DPI6 + tung man66 gom 6 giaothoa-demo + dialog/menu16)" |
             Out-File artifact/screenshot-count.txt -Encoding utf8
           Get-Content artifact/screenshot-count.txt
 
-      - name: Kiem du 78 anh (thieu la do, gom 6 giaothoa-demo)
+      - name: Kiem du 90 anh (thieu la do, gom 6 giaothoa-demo + 6 feedback + 6 liveir-impulse)
         shell: pwsh
         run: |
           $expected = @("screenshot-stage.png","screenshot-light.png")
           foreach ($dpi in 100,125,150) { foreach ($skin in "dark","light") {
             $expected += "screenshot-dpi$dpi-$skin.png" } }
-          foreach ($view in "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-demo") {
+          foreach ($view in "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-demo","feedback","liveir") {
             foreach ($dpi in 100,125,150) { foreach ($skin in "dark","light") {
               $expected += "screenshot-$view-dpi$dpi-$skin.png" } } }
           foreach ($view in "ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings") {
             foreach ($skin in "dark","light") {
               $expected += "screenshot-$view-dpi150-$skin.png" } }
-          if ($expected.Count -ne 78) { throw "Danh sach ky vong sai: $($expected.Count) != 78" }
+          if ($expected.Count -ne 90) { throw "Danh sach ky vong sai: $($expected.Count) != 90" }
           $missing = @()
           foreach ($name in $expected) {
             $f = Join-Path "artifact" $name
@@ -319,10 +319,10 @@ jobs:
             if ((Get-Item $f).Length -le 10240) { $missing += "$name (<=10KB)" }
           }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
-          "Tong anh screenshot CI: $pngCount/78" | Out-File artifact/screenshot-count.txt -Encoding utf8
+          "Tong anh screenshot CI: $pngCount/90" | Out-File artifact/screenshot-count.txt -Encoding utf8
           if ($missing.Count -gt 0) { throw ("Thieu/hong anh: " + ($missing -join ", ")) }
-          if ($pngCount -ne 78) { throw "Tong anh $pngCount != 78" }
-          Write-Host "Du 78 anh, gom 6 giaothoa-demo DPI100/125/150 sang/toi"
+          if ($pngCount -ne 90) { throw "Tong anh $pngCount != 90" }
+          Write-Host "Du 90 anh, gom 6 giaothoa-demo DPI100/125/150 sang/toi"
 
       - name: Collect .exe + logs
         if: always()
