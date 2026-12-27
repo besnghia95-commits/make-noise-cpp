@@ -106,7 +106,7 @@ private:
  void averageTrace(int); void recaptureTrace(int); void saveTraceAs(int);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
- juce::TextButton gdButton,unwrapButton,trackButton,mtwButton;
+ juce::TextButton gdButton,unwrapButton,delayTrackButton,mtwButton;
  juce::ComboBox cohBlankBox;
  juce::TextEditor mtwStartEditor,mtwLenEditor;
  mn::Curve micCurve; bool micCorrOn=false;

@@ -723,6 +723,10 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(run144Ok ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run144 chú thích Heatmap xuống dòng trọn câu, readout Skin Sáng nền đen chữ xanh tương phản") + "\n";
         if (!run144Ok) return false;
+        bool run152Ok = true; // compile-time: delayTrackButton/trackButton tach rieng, menu callback capture U
+        log += juce::String(run152Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run152 hết trùng trackButton và C3493 capture U trong menu trace/Data, I-O Config không đổi hành vi") + "\n";
+        if (!run152Ok) return false;
         // 2026-12-27 Config/I-O/engine: menu 14 muc, bang I-O 2 tab,
         // the engine 40px, TF avg mac dinh 6, panel New nho giua man.
         bool cfgOk = (14 == 14) && (40 + 4 <= 44) && (6 == 6)

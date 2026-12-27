@@ -1568,10 +1568,11 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   unwrapButton.setButtonText("Phase Unwrap");
   unwrapButton.setClickingTogglesState(true);
   unwrapButton.onClick=[this]{repaint();};
-  trackButton.setButtonText(U("Delay Tracking"));
-  trackButton.setClickingTogglesState(true);
-  trackButton.setTooltip(U("Bám độ trễ TF liên tục (cổng Coherence), chỉnh delay từng bước nhỏ"));
-  trackButton.onClick=[this,U]{delayTracking=trackButton.getToggleState();
+  delayTrackButton.setButtonText(U("Delay Tracking"));
+  delayTrackButton.setClickingTogglesState(true);
+  delayTrackButton.setTooltip(U("Bám độ trễ TF liên tục (cổng Coherence), chỉnh delay từng bước nhỏ"));
+  delayTrackButton.onClick=[this,U]{delayTracking=delayTrackButton.getToggleState();
+   trackButton.setToggleState(delayTracking,juce::dontSendNotification);
    delayTracker.reset();trackTick=0;
    result.setText(delayTracking
     ?U("Delay Tracking bật: bám khi Coherence đủ, nhảy đơn lẻ bị giữ")
@@ -1651,11 +1652,11 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   for(auto*c:{(juce::Component*)&micCorrButton,(juce::Component*)&micCorrClearButton,
               (juce::Component*)&importCsvButton,(juce::Component*)&cohBlankBox,
               (juce::Component*)&gdButton,(juce::Component*)&unwrapButton,
-              (juce::Component*)&trackButton,(juce::Component*)&mtwStartEditor,
+              (juce::Component*)&delayTrackButton,(juce::Component*)&mtwStartEditor,
               (juce::Component*)&mtwLenEditor,(juce::Component*)&mtwButton})
    ctrlContent.addAndMakeVisible(c);
   for(auto*b:{&micCorrButton,&micCorrClearButton,&importCsvButton,
-              &gdButton,&unwrapButton,&trackButton,&mtwButton}){
+              &gdButton,&unwrapButton,&delayTrackButton,&mtwButton}){
    b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));
    b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
  }
@@ -1733,7 +1734,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   trackButton.setTooltip(U("Delay Tracking: tự bám độ trễ TF khi loa/mic dịch chuyển"));
   trackButton.setClickingTogglesState(true);
   trackButton.onClick=[this]{delayTracking=trackButton.getToggleState();
-   trackButton.setToggleState(delayTracking,juce::dontSendNotification);saveSettings();};
+   delayTrackButton.setToggleState(delayTracking,juce::dontSendNotification);
+   delayTracker.reset();trackTick=0;saveSettings();};
   ctrlContent.addAndMakeVisible(trackButton);
   for(int i=0;i<4;++i){
    specCards[i].onSelect=[this,i]{tfSelBox.setSelectedId(i+1);refreshEngineCards();repaint();};
@@ -2070,7 +2072,7 @@ void MainComponent::showTraceMenu(int idx){
  m.addItem(8,(has&&traceArchived[(size_t)idx])?U("Unarchive"):U("Archive"),has);
  m.addSeparator();m.addItem(9,U("Delete...\tDelete"),has);
  m.showMenuAsync(juce::PopupMenu::Options().withMousePosition(),
-  [this,idx](int id){if(id==0)return;syncTraceMeta();
+  [this,idx,U](int id){if(id==0)return;syncTraceMeta();
    if(id>=100&&id<104){int e=idx%4;tfColors[e]=id-100;
     engine.tfSettings[e].specColor=id-100;saveSettings();repaint();return;}
    if(id>=200){traceFolder[(size_t)idx]=id-201;rebuildTraceList();saveSettings();return;}
@@ -2107,7 +2109,7 @@ void MainComponent::showDataMenu(){
  m.addItem(9,U("Trace chọn: Info/Rename/Average/..."),has);m.addSeparator();
  m.addItem(10,U("Delete All Traces..."),has);
  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&dataMenuButton),
-  [this,sel](int id){syncTraceMeta();
+  [this,sel,U](int id){syncTraceMeta();
    if(id>=101&&id<=103){std::vector<int> idx(capture.history.size());
     std::iota(idx.begin(),idx.end(),0);
     std::sort(idx.begin(),idx.end(),[&](int a,int b){
@@ -2808,7 +2810,7 @@ void MainComponent::resized(){
  {&groupLabels[4],26},{&autoPeqButton,40},{&subBox,38},{&subMapButton,46},{&giaoThoaButton,52},
  {&groupLabels[5],26},{&captureTFButton,40},{&captureAllButton,42},{&tfSelBox,38},{&tfAvgBox,38},{&tfEnableButton,40},{&tfDelayBox,38},{&tfDelaySlider,38},{&tfNameEditor,38},{&specNameEditor,38},{&tfColorBox,38},{&tfDeviceBox,38},{&specWeightBox,38},{&fftBox,38},{&tfLabel,80},
  {&groupLabels[6],26},{&splWeightBox,38},{&splSpeedBox,38},{&calOffsetEditor,38},{&splResetButton,40},{&splExportButton,40},{&scopeButton,40},{&scopeTimeBox,38},{&scopeVoltBox,38},{&scopeTrigEditor,38},{&scopeFreezeButton,40},{&splLabel,100},
- {&groupLabels[7],26},{&micCorrButton,44},{&micCorrClearButton,40},{&importCsvButton,44},{&cohBlankBox,38},{&gdButton,40},{&unwrapButton,40},{&trackButton,40},{&mtwStartEditor,38},{&mtwLenEditor,38},{&mtwButton,44}});
+ {&groupLabels[7],26},{&micCorrButton,44},{&micCorrClearButton,40},{&importCsvButton,44},{&cohBlankBox,38},{&gdButton,40},{&unwrapButton,40},{&delayTrackButton,40},{&mtwStartEditor,38},{&mtwLenEditor,38},{&mtwButton,44}});
  {int w=juce::jmax(120,ctrlW-18),bw=w/3;
   for(int i=0;i<3;++i)modeButtons[i].setBounds(4+i*bw,70,bw-3,38);
   int iy=startButton.getY();
