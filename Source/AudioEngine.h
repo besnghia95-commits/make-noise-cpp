@@ -17,6 +17,8 @@ public:
  void setGenerator(int type,double freqHz,double levelDbfs){
    gen.type=type;gen.freq=freqHz;gen.levelDb=levelDbfs;}
  int generatorType() const {return gen.type.load();}
+ double generatorFreq() const {return gen.freq.load();}
+ double generatorLevelDb() const {return gen.levelDb.load();}
  bool sweepFinished(){bool d=gen.sweepDone.load(); if(d)gen.sweepDone=false; return d;}
  void setWav(std::vector<float> s,double rate){gen.wav=std::move(s);gen.wavRate=rate;
    double e=0; for(auto v:gen.wav)e+=(double)v*v;

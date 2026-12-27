@@ -156,6 +156,7 @@ private:
  void showSplConfig(); void showCommandBarConfig(); void showAmplitudeCalibration();
  EngineCard specCards[4],tfCards[4];
  int specEngineCount=1,tfEngineCount=1;
+ bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};

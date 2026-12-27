@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <thread>
+#include <mutex>
 #pragma comment(lib,"winmm.lib")
 namespace mn {
 class WinMmBackend final:public IAudioBackend{
@@ -75,7 +76,11 @@ public:
   running=true; thread=std::thread([this]{runLoop();});
   if(waveInStart(inHandle)!=MMSYSERR_NOERROR){running=false; if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); return juce::Result::fail(juce::String::fromUTF8("WinMM start thu lỗi"));}
   return juce::Result::ok(); }
- void stop() override{ bool was=running.exchange(false); if(inHandle) waveInStop(inHandle); if(outHandle) waveOutReset(outHandle);
+ void stop() override{ bool was=running.exchange(false); if(inHandle) waveInStop(inHandle);
+  // Race stop/write: processBuffer giu ioMutex khi ghi phat; reset chi
+  // chay sau khi write dang do xong, va write moi thay running=false.
+  {std::lock_guard<std::recursive_mutex> lock(ioMutex);
+   if(outHandle) waveOutReset(outHandle);}
   if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join();
   if(inHandle) waveInReset(inHandle); // tra moi buffer thu ve, restart nap lai sach
   (void)was; }
@@ -97,12 +102,16 @@ private:
     if((inHandle&&waveInGetPosition(inHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)||
        (outHandle&&waveOutGetPosition(outHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)){lost=true;break;}
     continue;}
-   for(auto& hdr:inHdr) if((hdr.dwFlags&WHDR_DONE)&&!(hdr.dwFlags&WHDR_INQUEUE)){
-     if(running.load()) processBuffer(&hdr);
-     hdr.dwFlags&=~WHDR_DONE; hdr.dwBytesRecorded=0;
-     if(inHandle&&running.load()&&waveInAddBuffer(inHandle,&hdr,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;break;} }
+   for(auto& hdr:inHdr){
+     std::lock_guard<std::recursive_mutex> lock(ioMutex);
+     if((hdr.dwFlags&WHDR_DONE)&&!(hdr.dwFlags&WHDR_INQUEUE)){
+      if(running.load()) processBuffer(&hdr);
+      hdr.dwFlags&=~WHDR_DONE; hdr.dwBytesRecorded=0;
+      if(inHandle&&running.load()&&waveInAddBuffer(inHandle,&hdr,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;break;} }}
   } }
  void processBuffer(WAVEHDR* hdr){
+  std::lock_guard<std::recursive_mutex> lock(ioMutex);
+  if(!running.load()) return; // stop dang cho mutex: khong ghi phat nua
   int frames=(int)(hdr->dwBytesRecorded/4); if(frames<=0) return;
   auto* src=(int16_t*)hdr->lpData;
   if(frames>framesPerBuffer){xruns_.fetch_add(1);return;} // scratch preallocated in open(), no alloc in callback
@@ -122,6 +131,7 @@ private:
  StreamConfig config; AudioCallback callback; HWAVEIN inHandle=nullptr; HWAVEOUT outHandle=nullptr; HANDLE inEvent=nullptr,outEvent=nullptr; std::thread thread;
  static constexpr int numBuffers=4; int framesPerBuffer=512; std::atomic<bool> running{false},lost{false}; std::atomic<uint64_t> xruns_{0}; std::vector<float> inL,inR,outL,outR; std::atomic<int> outIndex{0};
  std::vector<int16_t> inData[numBuffers],outData[numBuffers]; WAVEHDR inHdr[numBuffers]{},outHdr[numBuffers]{};
+ std::recursive_mutex ioMutex;
  juce::String statusText{juce::String::fromUTF8("WinMM chưa mở")};
 };
 std::unique_ptr<IAudioBackend> makeWinMmBackend(){return std::make_unique<WinMmBackend>();}

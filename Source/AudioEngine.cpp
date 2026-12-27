@@ -16,8 +16,8 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   return juce::Result::fail(juce::String::fromUTF8("Tốc độ lấy mẫu không hỗ trợ: ")+juce::String(cfg.sampleRate));
  if(cfg.bufferFrames<64||cfg.bufferFrames>8192)
   return juce::Result::fail(juce::String::fromUTF8("Bộ đệm không hợp lệ: ")+juce::String(cfg.bufferFrames));
- if(cfg.input.inputChannels<2||cfg.output.outputChannels<2)
-  return juce::Result::fail(juce::String::fromUTF8("Cần thiết bị 2 kênh vào + 2 kênh ra (Mea/Ref + phát L/R)"));
+ if(cfg.input.inputChannels<1||cfg.output.outputChannels<1)
+  return juce::Result::fail(juce::String::fromUTF8("Thiết bị không có kênh thu/phát"));
  if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác backend/clock — chọn cùng một soundcard"));
  if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail(juce::String::fromUTF8("Chặn: ASIO thu/phát phải cùng driver/clock"));
  if(cfg.input.backend!=BackendKind::Asio&&!samePhysicalDevice(cfg.input,cfg.output)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback yêu cầu cùng soundcard): ")+cfg.input.name+" / "+cfg.output.name);
@@ -33,13 +33,23 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  auto trial=makeBackend(cfg.input.backend);
  if(!trial){lastStatus=juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này");return juce::Result::fail(lastStatus);}
  bool hadOld=backend!=nullptr,wasRunning=meter.running.load(); StreamConfig old=config;
- // Giu trang thai Generator/Pink/muc qua doi cong + khoi phuc: close()
- // goi stop() tat Pink, khong duoc lam mat Pink dang phat do.
- bool keepPink=pinkOn.load(); double keepPinkDb=pinkDb.load();
- int keepGenType=gen.type.load(); double keepGenFreq=gen.freq.load();
- auto restorePink=[this,keepPink,keepPinkDb,keepGenType,keepGenFreq]{
-  gen.type=keepGenType; gen.freq=keepGenFreq;
-  if(keepPink) setPinkEnabled(true,keepPinkDb); else {pinkOn=false;gen.on=false;}};
+ juce::String prevStatus=lastStatus;
+ // Giu TOAN BO trang thai Generator/Pink qua doi cong + khoi phuc:
+ // close() goi stop() tat Pink. Khoi phuc khong reset Generator,
+ // khong xoa analyzer (setPinkEnabled co analyzer.clear()).
+ struct GenState{bool pinkOn;double pinkDb;int type;double freq,levelDb;bool on;
+  std::vector<float> wav;double wavRate,wavNorm;size_t wavPos;
+  int outMask;double trim[2];bool loopback;};
+ GenState keep{pinkOn.load(),pinkDb.load(),gen.type.load(),gen.freq.load(),
+  gen.levelDb.load(),gen.on.load(),gen.wav,gen.wavRate,gen.wavNorm,
+  gen.wavPos.load(),genOutMask.load(),{trimDb[0].load(),trimDb[1].load()},
+  loopbackOn.load()};
+ auto restorePink=[this,keep]{
+  pinkOn=keep.pinkOn;pinkDb=keep.pinkDb;gen.type=keep.type;gen.freq=keep.freq;
+  gen.levelDb=keep.levelDb;gen.on=keep.on;gen.wav=keep.wav;
+  gen.wavRate=keep.wavRate;gen.wavNorm=keep.wavNorm;gen.wavPos=keep.wavPos;
+  genOutMask=keep.outMask;trimDb[0]=keep.trim[0];trimDb[1]=keep.trim[1];
+  loopbackOn=keep.loopback;};
  close(); // dong cu de tranh Exclusive/ASIO tu chan chinh minh khi mo thu
  auto r=trial->open(cfg,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);});
  if(r.failed()){
@@ -49,7 +59,10 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
                           :juce::Result::fail(juce::String::fromUTF8("backend cũ không khả dụng"));
    if(rr.wasOk()){
     backend=std::move(restore);config=old; restorePink();
-    lastStatus=err+juce::String::fromUTF8(" — đã khôi phục thiết bị cũ");
+    // Analyzer/status khong bi reset boi restore: giu trang thai truoc
+    // trong thong bao de nguoi dung biet dang do gi.
+    lastStatus=err+juce::String::fromUTF8(" — đã khôi phục thiết bị cũ (trước đó: ")
+     +prevStatus+")";
     if(wasRunning){auto sr=start();
      if(sr.failed()) lastStatus+=juce::String::fromUTF8(" nhưng chạy lại lỗi: ")+sr.getErrorMessage();
      else lastStatus+=juce::String::fromUTF8(", đang chạy lại");}
@@ -59,8 +72,12 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
     +juce::String::fromUTF8(". Kiểm tra USB rồi Làm mới, chọn lại I-O, bấm Chạy");
    return juce::Result::fail(lastStatus);}
   meter.running=false;lastStatus=err;return r;}
- backend=std::move(trial);config=cfg;restorePink();analyzer.prepare(cfg.sampleRate);analyzer.clear();
- for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
+ backend=std::move(trial);config=cfg;restorePink();
+ bool sameStream=hadOld&&old.input.id==cfg.input.id&&old.output.id==cfg.output.id
+  &&old.sampleRate==cfg.sampleRate;
+ if(!sameStream){analyzer.prepare(cfg.sampleRate);analyzer.clear();
+  for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);
+  for(auto&e:tfEngines)e.prepare(cfg.sampleRate);}
  lastStatus=backend->status(); return r;
 }
 juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
@@ -148,6 +165,30 @@ bool audioBackendSelfTest(juce::String& log){
  check(U("Chạy khi chưa mở báo lỗi rõ"),eng.start().failed());
  eng.close(); eng.close();
  check(U("Đóng hai lần an toàn"),!eng.isOpen()&&!eng.deviceLost());
+ // run188: identity/name/validate chat hon
+ check(U("Hai token hãng/dòng không đủ ghép khác dòng"),!sameDeviceName("Line (Behringer UMC)","Speakers (Behringer Xenyx)"));
+ check(U("Scarlett không model không ghép Scarlett 2i2"),!sameDeviceName("Line (Focusrite Scarlett)","Speakers (Focusrite Scarlett 2i2)"));
+ {DeviceInfo a=devs[0],b=devs[1];a.identity="winmm:10:20";b.identity="winmm:10:20";
+  a.name="Line (Behringer)";b.name="Speakers (Behringer)";
+  check(U("WinMM wMid/wPid giống nhau chưa đủ ghép"),!samePhysicalDevice(a,b));
+  a.name="Line (UMC204HD)";b.name="Speakers (UMC204HD)";
+  check(U("WinMM model giống + tên model khớp thì ghép"),samePhysicalDevice(a,b));}
+ {DeviceInfo a=devs[2],b=devs[3];a.identity="wasapi:{container-A}";b.identity="wasapi:{container-A}";
+  check(U("WASAPI container giống ghép cùng chiếc"),samePhysicalDevice(a,b));
+  b.identity="wasapi:{container-B}";
+  check(U("WASAPI container khác chặn"),!samePhysicalDevice(a,b));}
+ {DeviceInfo ghostIn=devs[0],ghostOut=devs[1];
+  ghostIn.id="winmm-in:99|Line (UMC204HD 192k)";ghostOut.id="winmm-out:99|Speakers (UMC204HD 192k)";
+  check(U("Validate cặp ngoài danh sách bị chặn"),!validateDevicePair(devs,ghostIn,ghostOut));}
+ // Generator state giu nguyen qua open hong (restore khong reset)
+ {AudioEngine g;g.setGenerator(2,1234.0,-30.0);g.setPinkEnabled(true,-30.0);
+  g.setGeneratorOutputMask(1);g.setOutputTrimDb(0,-3.0);g.setLoopbackEnabled(true);
+  StreamConfig bad4;bad4.input=devs[0];bad4.output=devs[3];
+  bool failed=g.open(bad4).failed();
+  check(U("Open hỏng giữ nguyên Generator/Pink/trim/loopback"),
+   failed&&g.generatorType()==2&&g.generatorFreq()==1234.0
+   &&g.pinkEnabled()&&g.pinkLevelDbfs()==-30.0&&g.generatorOutputMask()==1
+   &&g.outputTrimDb(0)==-3.0&&g.loopbackEnabled());}
  // Liet ke that 3 cong: CI co the khong co soundcard, chi doi khong crash
  // va moi thiet bi liet ke deu dung backend/kenh; so luong ghi log de doi chieu.
  auto allDevs=eng.listAllDevices(); int counts[4]={0,0,0,0}; bool sane=true;
