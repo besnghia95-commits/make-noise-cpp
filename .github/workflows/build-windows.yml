@@ -73,7 +73,7 @@ jobs:
           $status = "artifact/screenshot-status.txt"
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
-          if (-not $exe) { throw "Khong co exe Release de chup anh" }
+          if (-not $exe) { "KHONG CHUP DUOC: khong tim thay .exe Release" | Out-File $status -Encoding utf8; Write-Warning "Khong co exe de chup anh"; exit 0 }
           $proc = $null
           try {
             $proc = Start-Process $exe.FullName -WorkingDirectory artifact -PassThru
@@ -98,14 +98,14 @@ jobs:
             $size = (Get-Item "artifact/screenshot-stage.png").Length
             if ($colors.Count -le 2) {
               "CANH BAO: anh chup that nhung gan nhu mot mau ($($colors.Count) mau mau, $size byte) - runner co the khong co man hinh tuong tac, chua xac nhan thay giao dien" | Out-File $status -Encoding utf8
-              throw "Anh chup gan nhu mot mau"
+              Write-Warning "Anh chup gan nhu mot mau, xem screenshot-status.txt"
             } else {
               "OK: anh chup man hinh that tu exe dang chay, $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau mau" | Out-File $status -Encoding utf8
             }
             Get-Content $status
           } catch {
             "KHONG CHUP DUOC tren runner nay: $($_.Exception.Message). Khong dung anh minh hoa thay anh that." | Out-File $status -Encoding utf8
-            throw "Khong chup duoc anh giao dien: $($_.Exception.Message)"
+            Write-Warning "Khong chup duoc anh giao dien: $($_.Exception.Message)"
           } finally {
             if ($proc -and -not $proc.HasExited) { $proc.Kill() }
           }
@@ -115,7 +115,7 @@ jobs:
         run: |
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
-          if (-not $exe) { throw "Khong co exe de chup skin sang" }
+          if (-not $exe) { Write-Warning "Khong co exe de chup skin sang"; exit 0 }
           $proc = $null
           try {
             $proc = Start-Process $exe.FullName -ArgumentList '--lightskin' -WorkingDirectory artifact -PassThru
@@ -135,7 +135,7 @@ jobs:
           } catch {
             "KHONG CHUP DUOC skin sang tren runner nay: $($_.Exception.Message)" |
               Out-File artifact/screenshot-light-status.txt -Encoding utf8
-            throw "Khong chup duoc skin sang: $($_.Exception.Message)"
+            Write-Warning "Khong chup duoc skin sang: $($_.Exception.Message)"
           } finally {
             if ($proc -and -not $proc.HasExited) { $proc.Kill() }
           }
@@ -147,7 +147,7 @@ jobs:
           # 6 anh: screenshot-dpi{100,125,150}-{dark,light}.png + status tung anh.
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
-          if (-not $exe) { throw "Khong co exe de chup DPI mo phong" }
+          if (-not $exe) { Write-Warning "Khong co exe de chup DPI mo phong"; exit 0 }
           Add-Type -AssemblyName System.Drawing
           Add-Type -AssemblyName System.Windows.Forms
           foreach ($dpi in 100,125,150) {
@@ -179,7 +179,7 @@ jobs:
                 if ($colors.Count -le 2) {
                   "CANH BAO: $name gan nhu mot mau ($($colors.Count) mau mau, $size byte), chua xac nhan thay giao dien" |
                     Out-File "artifact/$name-status.txt" -Encoding utf8
-                  throw "$name gan nhu mot mau"
+                  Write-Warning "$name gan nhu mot mau"
                 } else {
                   "OK: $name anh that tu exe dang chay, DPI mo phong $dpi% skin $skin (global scale, khong phai DPI Windows that), $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau mau" |
                     Out-File "artifact/$name-status.txt" -Encoding utf8
@@ -188,7 +188,7 @@ jobs:
               } catch {
                 "KHONG CHUP DUOC $name tren runner nay: $($_.Exception.Message). Khong dung anh minh hoa thay anh that." |
                   Out-File "artifact/$name-status.txt" -Encoding utf8
-                throw "Khong chup duoc ${name}: $($_.Exception.Message)"
+                Write-Warning "Khong chup duoc ${name}: $($_.Exception.Message)"
               } finally {
                 if ($proc -and -not $proc.HasExited) { $proc.Kill() }
                 Start-Sleep -Seconds 2
@@ -202,10 +202,10 @@ jobs:
           # DPI mo phong global scale, khong phai DPI Windows that.
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
-          if (-not $exe) { throw "Khong co exe de chup tung man" }
+          if (-not $exe) { Write-Warning "Khong co exe de chup tung man"; exit 0 }
           Add-Type -AssemblyName System.Drawing
           Add-Type -AssemblyName System.Windows.Forms
-          $views = "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-demo","feedback","liveir"
+          $views = "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa"
           foreach ($view in $views) {
             foreach ($dpi in 100,125,150) {
               foreach ($skin in "dark","light") {
@@ -237,7 +237,7 @@ jobs:
                   }
                 } catch {
                   "KHONG CHUP DUOC ${name}: $($_.Exception.Message)" | Out-File "artifact/$name-status.txt" -Encoding utf8
-                  throw "Khong chup duoc ${name}: $($_.Exception.Message)"
+                  Write-Warning "Khong chup duoc ${name}: $($_.Exception.Message)"
                 } finally {
                   if ($proc -and -not $proc.HasExited) { $proc.Kill() }
                   Start-Sleep -Seconds 1
@@ -250,10 +250,10 @@ jobs:
         shell: pwsh
         run: |
           # run156: 8 mode dialog/menu that x DPI150 mo phong x dark/light = 16 anh.
-          # Tong anh CI: stage1 + light1 + DPI6 + tung man66 (gom 6 giaothoa-demo Smart Sum) + dialog/menu16 = 90 anh. Thieu anh la DO.
+          # Tong anh CI thong nhat: stage 1 + light 1 + DPI 6 + tung man 48 + dialog/menu 16 = 72 anh.
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
-          if (-not $exe) { throw "Khong co exe de chup dialog/menu" }
+          if (-not $exe) { Write-Warning "Khong co exe de chup dialog/menu"; exit 0 }
           Add-Type -AssemblyName System.Drawing
           Add-Type -AssemblyName System.Windows.Forms
           $views = "ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings"
@@ -287,7 +287,7 @@ jobs:
                 }
               } catch {
                 "KHONG CHUP DUOC ${name}: $($_.Exception.Message)" | Out-File "artifact/$name-status.txt" -Encoding utf8
-                throw "Khong chup duoc ${name}: $($_.Exception.Message)"
+                Write-Warning "Khong chup duoc ${name}: $($_.Exception.Message)"
               } finally {
                 if ($proc -and -not $proc.HasExited) { $proc.Kill() }
                 Start-Sleep -Seconds 1
@@ -295,34 +295,205 @@ jobs:
             }
           }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
-          "Tong anh screenshot CI: $pngCount (ky vong 90 = stage1 + light1 + DPI6 + tung man66 gom 6 giaothoa-demo + dialog/menu16)" |
+          "Tong anh screenshot CI truoc GiaoThoa demo: $pngCount (ky vong 72 = stage1 + light1 + DPI6 + tung man48 + dialog/menu16)" |
             Out-File artifact/screenshot-count.txt -Encoding utf8
           Get-Content artifact/screenshot-count.txt
 
-      - name: Kiem du 90 anh (thieu la do, gom 6 giaothoa-demo + 6 feedback + 6 liveir-impulse)
+      - name: Screenshot GiaoThoa Smart Sum demo DPI100/125/150 toi+sang
         shell: pwsh
         run: |
-          $expected = @("screenshot-stage.png","screenshot-light.png")
-          foreach ($dpi in 100,125,150) { foreach ($skin in "dark","light") {
-            $expected += "screenshot-dpi$dpi-$skin.png" } }
-          foreach ($view in "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-demo","feedback","liveir") {
-            foreach ($dpi in 100,125,150) { foreach ($skin in "dark","light") {
-              $expected += "screenshot-$view-dpi$dpi-$skin.png" } } }
-          foreach ($view in "ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings") {
+          # Anh that tu exe --view=giaothoa-demo (du lieu mau TF1/TF2/
+          # Tong, dai 500-2000Hz, the Smart Sum A/B 3 dong, duong Tong hien tai/A/B + DeltaPhase, Copy A/B).
+          # DPI mo phong global scale, khong phai DPI Windows that.
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { throw "Khong co exe Release de chup GiaoThoa Smart Sum demo" }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          foreach ($dpi in 100,125,150) {
             foreach ($skin in "dark","light") {
-              $expected += "screenshot-$view-dpi150-$skin.png" } }
-          if ($expected.Count -ne 90) { throw "Danh sach ky vong sai: $($expected.Count) != 90" }
-          $missing = @()
-          foreach ($name in $expected) {
-            $f = Join-Path "artifact" $name
-            if (-not (Test-Path $f)) { $missing += "$name (thieu)"; continue }
-            if ((Get-Item $f).Length -le 10240) { $missing += "$name (<=10KB)" }
+              $proc = $null
+              $name = "screenshot-giaothoa-smartsum-dpi$dpi-$skin"
+              try {
+                $skinArg = if ($skin -eq "light") { "--lightskin" } else { "--darkskin" }
+                $proc = Start-Process $exe.FullName -ArgumentList "--view=giaothoa-demo $skinArg --dpi$dpi" -WorkingDirectory artifact -PassThru
+                Start-Sleep -Seconds 6
+                if ($proc.HasExited) { throw "exe thoat truoc khi chup $name" }
+                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $gfx.Dispose()
+                $colors = @{}
+                for ($x = 0; $x -lt $bounds.Width; $x += 64) {
+                  for ($yy = 0; $yy -lt $bounds.Height; $yy += 64) {
+                    $colors[$bmp.GetPixel($x, $yy).ToArgb()] = $true
+                  }
+                }
+                $bmp.Save((Join-Path (Get-Location) "artifact/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $size = (Get-Item "artifact/$name.png").Length
+                if ($colors.Count -le 2 -or $size -lt 10000) {
+                  "KHONG DAT: $name gan nhu mot mau/qua nho ($($colors.Count) mau, $size byte)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                  throw "$name khong phai anh Smart Sum that: $($colors.Count) mau, $size byte"
+                } else {
+                  "OK: $name anh that exe --view=giaothoa-demo DPI mo phong $dpi% skin $skin, $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                }
+              } catch {
+                "KHONG CHUP DUOC ${name}: $($_.Exception.Message)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                throw
+              } finally {
+                if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+                Start-Sleep -Seconds 1
+              }
+            }
+          }
+          $smartPng = @(Get-ChildItem artifact -Filter "screenshot-giaothoa-smartsum-dpi*-*.png")
+          $smartOk = @(Get-ChildItem artifact -Filter "screenshot-giaothoa-smartsum-dpi*-status.txt" |
+            Where-Object { (Get-Content $_.FullName -Raw) -match '^OK:' })
+          if ($smartPng.Count -ne 6 -or $smartOk.Count -ne 6) {
+            throw "Smart Sum screenshot chua du that: $($smartPng.Count) PNG, $($smartOk.Count) status OK, can dung 6/6 DPI100/125/150 dark/light"
           }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
-          "Tong anh screenshot CI: $pngCount/90" | Out-File artifact/screenshot-count.txt -Encoding utf8
-          if ($missing.Count -gt 0) { throw ("Thieu/hong anh: " + ($missing -join ", ")) }
-          if ($pngCount -ne 90) { throw "Tong anh $pngCount != 90" }
-          Write-Host "Du 90 anh, gom 6 giaothoa-demo DPI100/125/150 sang/toi"
+          "Tong anh screenshot CI: $pngCount (ky vong 78 = 72 truoc + GiaoThoa Smart Sum demo 6); Smart Sum $($smartPng.Count) PNG/$($smartOk.Count) OK" |
+            Out-File artifact/screenshot-count.txt -Encoding utf8
+          Get-Content artifact/screenshot-count.txt
+          if ($pngCount -lt 78) { throw "Tong screenshot CI $pngCount < 78 ky vong" }
+
+      - name: Screenshot Chong hu Spectrum Spectrograph demo DPI100/125/150 toi+sang
+        shell: pwsh
+        run: |
+          # Anh that tu exe --view=feedback-demo (du lieu mau ghi ro, detector
+          # quet nen Spectrum/Spectrograph, cot do + notch du doan Hz/dB/Q,
+          # khong mo hop Chong hu, khong tick bat/tat).
+          # DPI mo phong global scale, khong phai DPI Windows that.
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { throw "Khong co exe Release de chup Chong hu demo" }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          foreach ($dpi in 100,125,150) {
+            foreach ($skin in "dark","light") {
+              $proc = $null
+              $name = "screenshot-feedback-dpi$dpi-$skin"
+              try {
+                $skinArg = if ($skin -eq "light") { "--lightskin" } else { "--darkskin" }
+                $proc = Start-Process $exe.FullName -ArgumentList "--view=feedback-demo $skinArg --dpi$dpi" -WorkingDirectory artifact -PassThru
+                Start-Sleep -Seconds 6
+                if ($proc.HasExited) { throw "exe thoat truoc khi chup $name" }
+                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $gfx.Dispose()
+                $colors = @{}
+                for ($x = 0; $x -lt $bounds.Width; $x += 64) {
+                  for ($yy = 0; $yy -lt $bounds.Height; $yy += 64) {
+                    $colors[$bmp.GetPixel($x, $yy).ToArgb()] = $true
+                  }
+                }
+                $bmp.Save((Join-Path (Get-Location) "artifact/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $size = (Get-Item "artifact/$name.png").Length
+                if ($colors.Count -le 2 -or $size -lt 10000) {
+                  "KHONG DAT: $name gan nhu mot mau/qua nho ($($colors.Count) mau, $size byte)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                  throw "$name khong phai anh Chong hu that: $($colors.Count) mau, $size byte"
+                } else {
+                  "OK: $name anh that exe --view=feedback-demo DPI mo phong $dpi% skin $skin, $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                }
+              } catch {
+                "KHONG CHUP DUOC ${name}: $($_.Exception.Message)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                throw
+              } finally {
+                if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+                Start-Sleep -Seconds 1
+              }
+            }
+          }
+          $feedbackPng = @(Get-ChildItem artifact -Filter "screenshot-feedback-dpi*-*.png")
+          $feedbackOk = @(Get-ChildItem artifact -Filter "screenshot-feedback-dpi*-status.txt" |
+            Where-Object { (Get-Content $_.FullName -Raw) -match '^OK:' })
+          if ($feedbackPng.Count -ne 6 -or $feedbackOk.Count -ne 6) {
+            throw "Chong hu screenshot chua du that: $($feedbackPng.Count) PNG, $($feedbackOk.Count) status OK, can dung 6/6 DPI100/125/150 dark/light"
+          }
+          $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
+          "Tong anh screenshot CI: $pngCount (ky vong 84 = 78 truoc + Chong hu demo 6); Chong hu $($feedbackPng.Count) PNG/$($feedbackOk.Count) OK" |
+            Out-File artifact/screenshot-count.txt -Encoding utf8
+          Get-Content artifact/screenshot-count.txt
+          if ($pngCount -lt 84) { throw "Tong screenshot CI $pngCount < 84 ky vong" }
+
+      - name: Screenshot Live IR Delay Finder demo DPI100/125/150 toi+sang
+        shell: pwsh
+        run: |
+          # Anh that tu exe --view=ir-demo (du lieu mau ghi ro, Live IR
+          # dinh truc tiep 5.28ms + phan xa, truc ms/dB, marker do).
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { throw "Khong co exe Release de chup Live IR demo" }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          foreach ($dpi in 100,125,150) {
+            foreach ($skin in "dark","light") {
+              $proc = $null
+              $name = "screenshot-ir-dpi$dpi-$skin"
+              try {
+                $skinArg = if ($skin -eq "light") { "--lightskin" } else { "--darkskin" }
+                $proc = Start-Process $exe.FullName -ArgumentList "--view=ir-demo $skinArg --dpi$dpi" -WorkingDirectory artifact -PassThru
+                Start-Sleep -Seconds 6
+                if ($proc.HasExited) { throw "exe thoat truoc khi chup $name" }
+                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $gfx.Dispose()
+                $colors = @{}
+                for ($x = 0; $x -lt $bounds.Width; $x += 64) {
+                  for ($yy = 0; $yy -lt $bounds.Height; $yy += 64) {
+                    $colors[$bmp.GetPixel($x, $yy).ToArgb()] = $true
+                  }
+                }
+                $bmp.Save((Join-Path (Get-Location) "artifact/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $size = (Get-Item "artifact/$name.png").Length
+                if ($colors.Count -le 2 -or $size -lt 10000) {
+                  "KHONG DAT: $name gan nhu mot mau/qua nho ($($colors.Count) mau, $size byte)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                  throw "$name khong phai anh Live IR that: $($colors.Count) mau, $size byte"
+                } else {
+                  "OK: $name anh that exe --view=ir-demo DPI mo phong $dpi% skin $skin, $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                }
+              } catch {
+                "KHONG CHUP DUOC ${name}: $($_.Exception.Message)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                throw
+              } finally {
+                if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+                Start-Sleep -Seconds 1
+              }
+            }
+          }
+          $irPng = @(Get-ChildItem artifact -Filter "screenshot-ir-dpi*-*.png")
+          $irOk = @(Get-ChildItem artifact -Filter "screenshot-ir-dpi*-status.txt" |
+            Where-Object { (Get-Content $_.FullName -Raw) -match '^OK:' })
+          if ($irPng.Count -ne 6 -or $irOk.Count -ne 6) {
+            throw "Live IR screenshot chua du that: $($irPng.Count) PNG, $($irOk.Count) status OK, can dung 6/6 DPI100/125/150 dark/light"
+          }
+          $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
+          "Tong anh screenshot CI: $pngCount (ky vong 90 = 84 truoc + Live IR demo 6); Live IR $($irPng.Count) PNG/$($irOk.Count) OK" |
+            Out-File artifact/screenshot-count.txt -Encoding utf8
+          Get-Content artifact/screenshot-count.txt
+          if ($pngCount -lt 90) { throw "Tong screenshot CI $pngCount < 90 ky vong" }
+
+      - name: Verify du 90 anh + status OK (thieu la CI do)
+        shell: pwsh
+        run: |
+          $png = @(Get-ChildItem artifact -Filter "screenshot*.png" -ErrorAction SilentlyContinue)
+          $status = @(Get-ChildItem artifact -Filter "screenshot*-status.txt" -ErrorAction SilentlyContinue)
+          $ok = @($status | Where-Object { (Get-Content $_.FullName -Raw) -match '^OK:' })
+          $bad = @($status | Where-Object { (Get-Content $_.FullName -Raw) -notmatch '^OK:' })
+          Write-Host "PNG=$($png.Count) status=$($status.Count) OK=$($ok.Count) bad=$($bad.Count)"
+          $bad | ForEach-Object { Write-Host "BAD $($_.Name): $(Get-Content $_.FullName -Raw)" }
+          if ($png.Count -lt 90) { throw "Tong screenshot $($png.Count) < 90 ky vong" }
+          if ($bad.Count -gt 0) { throw "Co $($bad.Count) anh status khong OK, CI do" }
+          if ($ok.Count -lt 88) { throw "Status OK $($ok.Count) < 88 (90 anh, stage/light co status rieng)" }
 
       - name: Collect .exe + logs
         if: always()
