@@ -12,7 +12,7 @@
 struct EngineCard final:juce::Component{
  juce::String name; juce::Colour colour{0xff39ff14};
  bool selected=false,running=false; float level=0.0f;
- std::function<void()> onSelect,onPlay;
+ std::function<void()> onSelect,onPlay,onMenu;
  void paint(juce::Graphics&g)override{
   auto a=getLocalBounds();
   g.setColour(juce::Colour(0xff2a2e33));g.fillRoundedRectangle(a.toFloat(),4.0f);
@@ -31,7 +31,8 @@ struct EngineCard final:juce::Component{
   g.setColour(juce::Colours::black);g.fillRect(bar);
   g.setColour(colour);g.fillRect(bar.withWidth((int)(bar.getWidth()*juce::jlimit(0.0f,1.0f,level))));}
  void mouseDown(const juce::MouseEvent&e)override{
-  if(e.x>getWidth()-30){if(onPlay)onPlay();}
+  if(e.mods.isPopupMenu()){if(onMenu)onMenu();}
+  else if(e.x>getWidth()-30){if(onPlay)onPlay();}
   else if(onSelect)onSelect();}
 };
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
@@ -130,6 +131,7 @@ private:
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
  double calOffsetCh[2]{0,0}; bool inChanUse[2]{true,true},outChanUse[2]{true,true};
  juce::String outputPresetNames[9]; int activeOutputPreset=0;
+ juce::String configNames[9]; bool configValid[9]{}; int configMode[9]{}; bool configTf[9]{};
  juce::String tfCursorText(double hz);
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

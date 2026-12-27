@@ -16,7 +16,7 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   m.addItem(21,U("Xóa trace chọn...\tDelete"),st.hasTrace);m.addSeparator();
   m.addItem(22,U("Thoát\tAlt+F4"));}
  else if(which==1){ // Config dung anh Suite 2026-12-27, thu tu/phim tat co dinh
-  m.addItem(300,"Manage Configurations...",false);
+  m.addItem(300,"Manage Configurations...",true);
   m.addItem(17,"I-O Config...\talt + A");
   m.addItem(301,"Measurement Config...\talt + G");
   m.addItem(302,"SPL Config...\tctrl + shift + E");

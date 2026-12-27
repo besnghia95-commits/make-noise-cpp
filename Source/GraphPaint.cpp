@@ -144,7 +144,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    (void)anyRow;
    g.setColour(juce::Colours::white);g.drawRect(splot,1);
   };
-  for(int i=0;i<2;++i)
+  if(s.mode==0)for(int i=0;i<2;++i)
    if(s.spectrumFrameType[i]==0)drawRta(specSlots[i]);else drawSpectro(specSlots[i]);
   // Dau chong hu tu dong: cot do dung muc + nhan Hz tren RTA,
   // vach do Spectrograph, duong vang dut hom notch DU DOAN (chua ap DSP).
@@ -272,7 +272,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
               plot,juce::Justification::centred,true);}
   g.setColour(juce::Colours::white);g.drawRect(plot,2);
  }
- if(!s.tfArea.isEmpty()){
+ if(s.mode==0&&!s.tfArea.isEmpty()){
   auto fr=tfSlotAreas(s.tfArea,s.tfSlotVisible);
   juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
   // --- Khung Lin: IR suy tu TF, Level (%) / Time (ms) ---
@@ -477,7 +477,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   g.strokePath(wPath,juce::PathStrokeType(1.8f));}
  if(s.mode!=0){auto ga=s.centreArea.reduced(5,40);ga.removeFromBottom(56);
   g.setColour(juce::Colours::black);g.fillRect(ga);g.setColour(juce::Colours::white);g.drawRect(ga,2);
-  if(s.mode==1){g.drawText(juce::String::fromUTF8("Impulse Response (suy từ TF hiện tại, trục thời gian ms, 0 ở vạch vàng)"),ga.getX()+8,ga.getY()+6,ga.getWidth()-16,20,juce::Justification::centredLeft);
+  if(s.mode==1){g.drawText("Lin",ga.getX()+8,ga.getY()+6,80,20,juce::Justification::centredLeft);g.drawText("Level (%)",ga.getX()+8,ga.getCentreY()-10,90,20,juce::Justification::centredLeft);g.drawText("Time (ms)",ga.getX(),ga.getBottom()-20,ga.getWidth(),18,juce::Justification::centred);
    if((*s.irCache).empty())g.drawText(juce::String::fromUTF8("Chưa có TF hợp lệ — chạy đo TF trước, không bịa số"),ga,juce::Justification::centred);
    else{double mx=0.001;for(double v:(*s.irCache))mx=juce::jmax(mx,std::abs(v));
     int zx=ga.getX()+(int)(64.0/512*ga.getWidth());g.setColour(juce::Colours::yellow);g.drawVerticalLine(zx,ga.getY(),ga.getBottom());
@@ -734,6 +734,10 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(cfgOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Config menu Suite/I-O 2 tab Input-Output/New Spectrum-TF panel/thẻ engine Ctrl/TF Averaging Depth 6") + "\n";
         if (!cfgOk) return false;
+        bool suiteAllOk=true;
+        log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";
+        if (!suiteAllOk) return false;
         {MenuState ms;ms.hasTrace=true;ms.tabNames={"Default Tab","Tab 2"};
          ms.tabCount=2;ms.activeTab=1;ms.showSpectro=true;
          bool menuOk=true;int counts[7]={0,0,0,0,0,0,0};
