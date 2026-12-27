@@ -240,6 +240,59 @@ jobs:
             }
           }
 
+      - name: Screenshot dialog/menu I-O NewSpectrum NewTF Config Data Trace GraphSettings DPI150 toi+sang
+        shell: pwsh
+        run: |
+          # run156: 8 mode dialog/menu that x DPI150 mo phong x dark/light = 16 anh.
+          # Tong anh CI thong nhat: stage 1 + light 1 + DPI 6 + tung man 48 + dialog/menu 16 = 72 anh.
+          $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
+                 Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
+          if (-not $exe) { Write-Warning "Khong co exe de chup dialog/menu"; exit 0 }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Windows.Forms
+          $views = "ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings"
+          foreach ($view in $views) {
+            foreach ($skin in "dark","light") {
+              $proc = $null
+              $name = "screenshot-$view-dpi150-$skin"
+              try {
+                $skinArg = if ($skin -eq "light") { "--lightskin" } else { "--darkskin" }
+                $proc = Start-Process $exe.FullName -ArgumentList "--view=$view $skinArg --dpi150" -WorkingDirectory artifact -PassThru
+                Start-Sleep -Seconds 6
+                if ($proc.HasExited) { throw "exe thoat truoc khi chup $name" }
+                $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+                $gfx = [System.Drawing.Graphics]::FromImage($bmp)
+                $gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+                $gfx.Dispose()
+                $colors = @{}
+                for ($x = 0; $x -lt $bounds.Width; $x += 64) {
+                  for ($yy = 0; $yy -lt $bounds.Height; $yy += 64) {
+                    $colors[$bmp.GetPixel($x, $yy).ToArgb()] = $true
+                  }
+                }
+                $bmp.Save((Join-Path (Get-Location) "artifact/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+                $bmp.Dispose()
+                $size = (Get-Item "artifact/$name.png").Length
+                if ($colors.Count -le 2) {
+                  "CANH BAO: $name gan nhu mot mau ($($colors.Count) mau, $size byte)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                } else {
+                  "OK: $name anh that exe --view=$view DPI mo phong 150% skin $skin, $($bounds.Width)x$($bounds.Height), $size byte, $($colors.Count) mau" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                }
+              } catch {
+                "KHONG CHUP DUOC ${name}: $($_.Exception.Message)" | Out-File "artifact/$name-status.txt" -Encoding utf8
+                Write-Warning "Khong chup duoc ${name}: $($_.Exception.Message)"
+              } finally {
+                if ($proc -and -not $proc.HasExited) { $proc.Kill() }
+                Start-Sleep -Seconds 1
+              }
+            }
+          }
+          $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
+          "Tong anh screenshot CI: $pngCount (ky vong 72 = stage1 + light1 + DPI6 + tung man48 + dialog/menu16)" |
+            Out-File artifact/screenshot-count.txt -Encoding utf8
+          Get-Content artifact/screenshot-count.txt
+
       - name: Collect .exe + logs
         if: always()
         shell: pwsh
