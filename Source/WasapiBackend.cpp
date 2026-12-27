@@ -26,6 +26,12 @@ static juce::String deviceName(IMMDevice* dev){
  if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&v))&&v.pwszVal) name=juce::String(v.pwszVal);
  PropVariantClear(&v); return name;
 }
+// IPropertyStore::GetValue nhan PROPERTYKEY, con DEVPKEY_* la DEVPROPKEY
+// (kieu khac nhau du cung fmtid/pid) -> truyen thang la C2664. Chuyen doi
+// giu nguyen fmtid/pid de doc dung khoa trong property store cua endpoint.
+static PROPERTYKEY toPropertyKey(const DEVPROPKEY& k){
+ PROPERTYKEY pk{}; pk.fmtid=k.fmtid; pk.pid=k.pid; return pk;
+}
 static juce::String deviceIdentity(IMMDevice* dev){
  ComPtr<IPropertyStore> store; if(FAILED(dev->OpenPropertyStore(STGM_READ,store.put()))) return {};
  // ContainerId gom cac endpoint cua cung mot thiet bi vat ly; Parent la
@@ -33,13 +39,14 @@ static juce::String deviceIdentity(IMMDevice* dev){
  // hai endpoint khac nhau nen fallback do chan moi cap hop le. Thieu ca
  // hai thi tra rong de ghep bang ten + kiem mo ho trong danh sach.
  {PROPVARIANT v; PropVariantInit(&v); juce::String id;
-  if(SUCCEEDED(store->GetValue(DEVPKEY_Device_ContainerId,&v))){
+  if(SUCCEEDED(store->GetValue(toPropertyKey(DEVPKEY_Device_ContainerId),&v))){
    if(v.vt==VT_CLSID&&v.puuid){
     wchar_t buf[64]{}; if(StringFromGUID2(*v.puuid,buf,64)>0) id=juce::String(buf);}
-   else if(v.pwszVal) id=juce::String(v.pwszVal);}
+   else if(v.vt==VT_LPWSTR&&v.pwszVal) id=juce::String(v.pwszVal);}
   PropVariantClear(&v); if(id.isNotEmpty()) return "wasapi:container:"+id;}
  {PROPVARIANT v; PropVariantInit(&v); juce::String id;
-  if(SUCCEEDED(store->GetValue(DEVPKEY_Device_Parent,&v))&&v.pwszVal)
+  if(SUCCEEDED(store->GetValue(toPropertyKey(DEVPKEY_Device_Parent),&v))
+     &&v.vt==VT_LPWSTR&&v.pwszVal)
    id=juce::String(v.pwszVal);
   PropVariantClear(&v); if(id.isNotEmpty()) return "wasapi:parent:"+id;}
  return {};
