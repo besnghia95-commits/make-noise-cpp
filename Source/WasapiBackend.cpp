@@ -4,7 +4,12 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
+// INITGUID phai co truoc devpkey.h trong dung TU nay de DEVPKEY_* duoc
+// dinh nghia (selectany); thieu no chi co khai bao extern -> LNK2019
+// DEVPKEY_Device_Parent (CI186). Khong TU nao khac include devpkey.h.
+#define INITGUID
 #include <devpkey.h>
+#undef INITGUID
 #include <avrt.h>
 #include <cstring>
 #pragma comment(lib,"ole32.lib")
