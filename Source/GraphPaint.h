@@ -25,6 +25,7 @@ struct GraphPaintState {
     const SpectrumFrame* lastFrame = nullptr;
     const SpectrumFrame* specFrames = nullptr;   // mang 4
     const TFFrame* lastTF = nullptr;
+    const TFFrame* lastTFPhase = nullptr; // Oct Phase rieng, cung phep do
     const TFFrame* lastTFs = nullptr;            // mang 4
     const CaptureStore* capture = nullptr;
     const std::vector<std::vector<double>>* spectroHistory = nullptr;
@@ -75,7 +76,7 @@ inline double spectrumFracToHz(double frac, double fMin, double fMax) {
 }
 // TF View chuan Suite (anh Nguyen 2026-12-26): 3 khung rieng
 // Lin (tren, thap) / Phase (giua) / Magnitude (duoi), moi khung co
-// dai nhan truc trai 52px + dai nhan duoi 28px; Magnitude them dai
+// dai nhan truc trai 52px + dai nhan duoi 20px (1 dong Hz/ms); Magnitude them dai
 // Coherence phai 34px. Oscilloscope la lua chon rieng, khong chiem
 // khung Lin mac dinh.
 struct TfFrameAreas { juce::Rectangle<int> lin, phase, mag; };
@@ -101,7 +102,7 @@ inline TfFrameAreas tfSlotAreas(juce::Rectangle<int> a,const bool show[3]){
  return r;}
 inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame) {
     if (frame.isEmpty()) return frame;
-    return frame.withTrimmedLeft(52).withTrimmedBottom(28)
+    return frame.withTrimmedLeft(52).withTrimmedBottom(20)
                 .withTrimmedTop(2).withTrimmedRight(magFrame ? 34 : 2);
 }
 inline double tfHzToFrac(double hz) {

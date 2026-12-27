@@ -20,10 +20,9 @@ void TFEngine::push(const float* mea,const float* ref,int frames){
  for(int i=0;i<frames;++i){ringMea[(pos+i)&(ringSize-1)]=mea[i];ringRef[(pos+i)&(ringSize-1)]=ref[i];}
  writePos.store(pos+frames,std::memory_order_release);
 }
-TFFrame TFEngine::compute(int bandsPerOctave,double delayMs,int avgDepth){
- TFFrame out; out.delayMs=delayMs;
+bool TFEngine::updateAverage(int avgDepth){
  uint64_t pos=writePos.load(std::memory_order_acquire);
- if(pos<(uint64_t)fftSize) return out;
+ if(pos<(uint64_t)fftSize) return false;
  std::vector<std::complex<double>> mea(fftSize),ref(fftSize);
  uint64_t start=pos-fftSize;
  for(int i=0;i<fftSize;++i){double w=0.5-0.5*std::cos(2*PI*i/(fftSize-1));
@@ -35,6 +34,13 @@ TFFrame TFEngine::compute(int bandsPerOctave,double delayMs,int avgDepth){
  for(int k=0;k<bins;++k){auto sxy=mea[k]*std::conj(ref[k]);double sxx=std::norm(ref[k]);double syy=std::norm(mea[k]);
   avgSxyRe[k]+=alpha*(sxy.real()-avgSxyRe[k]);avgSxyIm[k]+=alpha*(sxy.imag()-avgSxyIm[k]);
   avgSxx[k]+=alpha*(sxx-avgSxx[k]);avgSyy[k]+=alpha*(syy-avgSyy[k]);}
+ return true;
+}
+TFFrame TFEngine::bandsFrame(int bandsPerOctave,double delayMs) const{
+ TFFrame out; out.delayMs=delayMs;
+ if(bandsPerOctave!=3&&bandsPerOctave!=6&&bandsPerOctave!=12
+    &&bandsPerOctave!=24&&bandsPerOctave!=48) bandsPerOctave=6;
+ int bins=fftSize/2+1;
  // bands 20Hz-20kHz
  for(double f=20.0;f<=20000.0;f*=std::pow(2.0,1.0/bandsPerOctave)){
   double lo=f*std::pow(2.0,-0.5/bandsPerOctave),hi=f*std::pow(2.0,0.5/bandsPerOctave);
@@ -51,6 +57,18 @@ TFFrame TFEngine::compute(int bandsPerOctave,double delayMs,int avgDepth){
   else{out.magDb.push_back(-60);out.phaseDeg.push_back(0);out.coherence.push_back(0);}
  }
  out.valid=true; return out;
+}
+TFFrame TFEngine::compute(int bandsPerOctave,double delayMs,int avgDepth){
+ if(!updateAverage(avgDepth)){TFFrame out;out.delayMs=delayMs;return out;}
+ return bandsFrame(bandsPerOctave,delayMs);
+}
+void TFEngine::computePair(int magBandsPerOctave,int phaseBandsPerOctave,
+                           double delayMs,int avgDepth,
+                           TFFrame& mag,TFFrame& phase){
+ mag=TFFrame(); phase=TFFrame(); mag.delayMs=delayMs; phase.delayMs=delayMs;
+ if(!updateAverage(avgDepth)) return;
+ mag=bandsFrame(magBandsPerOctave,delayMs);
+ phase=bandsFrame(phaseBandsPerOctave,delayMs);
 }
 std::string TFEngine::goldenSelfTest(){
  TFEngine e; e.prepare(48000);

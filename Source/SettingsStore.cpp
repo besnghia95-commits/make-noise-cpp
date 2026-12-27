@@ -128,6 +128,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return fail(juce::String::fromUTF8("Trường tfDelay") + s + juce::String::fromUTF8(" phải là số -5..15 ms"));
         if (!intIn(root, "tfAvg" + s, 1, 64, error)) return false;
         if (!intOneOf(root, "tfOct" + s, {3, 6, 12, 24, 48}, error)) return false;
+        if (!intOneOf(root, "tfPhaseOct" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!root.getProperty("tfOn" + s, juce::var()).isBool())
             return fail(juce::String::fromUTF8("Trường tfOn") + s + juce::String::fromUTF8(" phải là true/false"));
         if (!intIn(root, "tfMeaCh" + s, 0, 7, error)) return false;
@@ -223,8 +224,8 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
     // Không thừa trường lạ: 11 gốc + 14 UI + 9 tab x5 + 9 preset x13
-    // + 21 trường/engine + 6 trường/trace lịch sử.
-    int expected = 11 + 19 + 45 + 117 + 21 * 4 + 6 * hist;
+    // + 22 trường/engine (them tfPhaseOct) + 6 trường/trace lịch sử.
+    int expected = 11 + 19 + 45 + 117 + 22 * 4 + 6 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -287,6 +288,7 @@ static juce::var defaultSettings() {
         obj->setProperty("tfDelay" + s, 0.0);
         obj->setProperty("tfAvg" + s, 16);
         obj->setProperty("tfOct" + s, 6);
+        obj->setProperty("tfPhaseOct" + s, 12);
         obj->setProperty("tfOn" + s, true);
         obj->setProperty("tfMeaCh" + s, 0);
         obj->setProperty("tfRefCh" + s, 1);

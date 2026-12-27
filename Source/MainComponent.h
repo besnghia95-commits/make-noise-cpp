@@ -12,6 +12,9 @@
 struct EngineCard final:juce::Component{
  juce::String name; juce::Colour colour{0xff39ff14};
  bool selected=false,running=false; float level=0.0f;
+ // TF Engine: 2 dong den muc rieng Mea/Ref theo kenh do/tham chieu
+ // cua tung engine (Nguyen chot 2026-12-27). Spectrum giu 1 vach.
+ bool dualMeter=false; float levelMea=0.0f,levelRef=0.0f; int meaCh=0,refCh=1;
  std::function<void()> onSelect,onPlay,onMenu;
  void paint(juce::Graphics&g)override{
   auto a=getLocalBounds();
@@ -19,7 +22,7 @@ struct EngineCard final:juce::Component{
   if(selected){g.setColour(juce::Colour(0xffe91e63));g.drawRoundedRectangle(a.toFloat().reduced(1.0f),4.0f,2.0f);}
   g.setColour(colour);g.fillEllipse(8.0f,7.0f,16.0f,16.0f);
   g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::plain));
-  g.drawText(name,a.reduced(30,4).withTrimmedRight(30),juce::Justification::centredLeft,false);
+  g.drawText(name,(dualMeter?a.withHeight(22):a).reduced(30,2).withTrimmedRight(30),juce::Justification::centredLeft,false);
   g.setColour(running?juce::Colour(0xff39ff14):juce::Colour(0xff9aa3ab));
   auto tri=a.removeFromRight(28).reduced(7,9);
   juce::Path p;if(running){p.addRectangle(tri.toFloat());}
@@ -27,6 +30,33 @@ struct EngineCard final:juce::Component{
    p.lineTo((float)tri.getRight(),(float)tri.getCentreY());
    p.lineTo((float)tri.getX(),(float)tri.getBottom());p.closeSubPath();}
   g.fillPath(p);
+  if(dualMeter){
+   // Hai dong den: nhan Mea/Ref + kenh, vach muc thang dB -60..0,
+   // xanh < -12 dB, vang -12..-3, do > -3 (bao clip).
+   auto rows=getLocalBounds().reduced(6,2).withTrimmedTop(20);
+   const float lv[2]={levelMea,levelRef};
+   const juce::String lab[2]={"Mea"+juce::String(meaCh+1),"Ref"+juce::String(refCh+1)};
+   for(int r=0;r<2;++r){
+    auto row=rows.removeFromTop(juce::jmax(10,rows.getHeight()/(2-r)));
+    g.setColour(juce::Colours::white);
+    g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+    g.drawText(lab[r],row.removeFromLeft(38),juce::Justification::centredLeft,false);
+    auto bar=row.reduced(0,2);
+    g.setColour(juce::Colours::black);g.fillRect(bar);
+    float db=lv[r]>0.00001f?20.0f*std::log10(lv[r]):-60.0f;
+    float frac=juce::jlimit(0.0f,1.0f,(db+60.0f)/60.0f);
+    auto fill=bar.withWidth((int)(bar.getWidth()*frac));
+    // ve tung doan mau theo nguong dB tren cung thang
+    auto seg=[&](float db0,float db1,juce::Colour c){
+     int x0=bar.getX()+(int)(bar.getWidth()*(db0+60.0f)/60.0f);
+     int x1=bar.getX()+(int)(bar.getWidth()*(db1+60.0f)/60.0f);
+     auto part=fill.withX(juce::jmax(fill.getX(),x0));
+     part.setWidth(juce::jmax(0,juce::jmin(fill.getRight(),x1)-part.getX()));
+     if(part.getWidth()>0){g.setColour(c);g.fillRect(part);}};
+    seg(-60.0f,-12.0f,juce::Colour(0xff39ff14));
+    seg(-12.0f,-3.0f,juce::Colour(0xffffd600));
+    seg(-3.0f,0.0f,juce::Colour(0xffff1744));}
+   return;}
   auto bar=getLocalBounds().reduced(6,3).removeFromBottom(5);
   g.setColour(juce::Colours::black);g.fillRect(bar);
   g.setColour(colour);g.fillRect(bar.withWidth((int)(bar.getWidth()*juce::jlimit(0.0f,1.0f,level))));}
@@ -49,12 +79,12 @@ private:
  juce::Label title,status,result;
  juce::ComboBox backendBox,inputBox,outputBox,rateBox,bufferBox,octBox;
  juce::Label cursorLabel,splLabel; juce::TextButton peakResetButton;
- mn::SpectrumFrame lastFrame; mn::TFFrame lastTF; mn::TFFrame lastTFs[4]; int engineCount=1; mn::CaptureStore capture; mn::SettingsStore settingsStore; juce::Rectangle<int> rtaArea,spectroArea,tfArea;
+ mn::SpectrumFrame lastFrame; mn::TFFrame lastTF; mn::TFFrame lastTFPhase; mn::TFFrame lastTFs[4]; int engineCount=1; mn::CaptureStore capture; mn::SettingsStore settingsStore; juce::Rectangle<int> rtaArea,spectroArea,tfArea;
  std::vector<std::vector<double>> spectroHistory;
  juce::ComboBox engineBox,genBox,tfSelBox,tfAvgBox,tfDelayBox,tfChanBox; juce::Slider tfDelaySlider; juce::TextEditor tfNameEditor,specNameEditor; juce::ComboBox tfColorBox; juce::TextButton captureClearButton,captureLastButton; juce::ComboBox captureIdxBox; int tfColors[4]{0,1,2,3}; juce::String tfNames[4]{"TF1","TF2","TF3","TF4"}; juce::TextButton captureHideButton; juce::ComboBox tfDeviceBox; mn::SpectrumFrame specFrames[4]; juce::TextButton tfEnableButton; juce::TextButton giaoThoaButton; juce::TextButton subMapButton; juce::ComboBox subBox; juce::TextButton autoPeqButton; juce::TextButton polarityButton; juce::Label genLabel; juce::Rectangle<int> scopeArea; juce::TextButton captureAllButton; juce::TextButton findDelayButton,captureTFButton; juce::Label tfLabel; juce::TextButton refreshButton,openButton,startButton,
   stopButton,pinkButton,pink24Button,
   analyzeButton,goldenButton;
- std::atomic<bool> analyzing{false}; bool loadingSettings=false,settingsCorrupt=false; juce::String loadNotice; std::vector<double> specSmooth[4]; juce::ComboBox specWeightBox,tfOctBox,specChanBox,specAvgBox,fftBox;
+ std::atomic<bool> analyzing{false}; bool loadingSettings=false,settingsCorrupt=false; juce::String loadNotice; std::vector<double> specSmooth[4]; juce::ComboBox specWeightBox,tfOctBox,tfPhaseOctBox,specChanBox,specAvgBox,fftBox;
  juce::TextButton menuButtons[7];
  juce::TextButton tabButton; mn::ui::CommandBar commandBar;
  juce::Label dataTitle{juce::String(),"Data"},ctrlTitle{juce::String(),"Ctrl"};

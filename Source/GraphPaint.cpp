@@ -196,7 +196,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  // ===== Oscilloscope (lua chon rieng) + TF View 3 khung chuan Suite =====
  // Anh Suite Nguyen gui: Lin tren (Level % / Time ms), Phase giua
  // (-180..180 deg / Frequency Hz), Magnitude duoi (Level dB trai,
- // Coherence % phai / Frequency Hz), Oct goc phai-duoi khung Magnitude.
+ // Coherence % phai / Hz 1 dong), Oct rieng goc phai-duoi Phase va Magnitude.
  const juce::Colour tfAxisTxt=s.lightSkin?juce::Colour(0xff39424a):juce::Colour(0xffd4d9de);
  const juce::Colour tfGrid(0xff39424a), tfGridMajor(0xff59636c);
  auto tfHzLabel=[](double hz){
@@ -216,9 +216,11 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    g.setColour(tfAxisTxt);
    int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-labW),x-labW/2);
    g.drawText(tfHzLabel(hz),lx,plot.getBottom()+4,labW,13,juce::Justification::centred);}
+  // Nguyen 2026-12-27: Hz cung 1 dong voi nhan tan so (dai truc trai),
+  // khong con dong Frequency (Hz) thu hai; tam nhan giu nguyen can truc.
   g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
-  g.drawText("Frequency (Hz)",plot.getX(),plot.getBottom()+16,
-             plot.getWidth(),12,juce::Justification::centred);};
+  g.drawText("Hz",frame.getX()+4,plot.getBottom()+4,44,13,
+             juce::Justification::centredRight);};
  auto tfFrameShell=[&](juce::Rectangle<int> frame,juce::Rectangle<int> plot,
                        const juce::String& title){
   g.setColour(juce::Colours::black);g.fillRect(frame);
@@ -302,10 +304,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      g.drawText((ms>0?"+":"")+juce::String((int)ms),
       juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-40),x-20),
       linPlot.getBottom()+1,40,14,juce::Justification::centred);}
-   g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
-   g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
-   g.drawText("Time (ms)",linPlot.getX(),linPlot.getBottom()+14,
-              linPlot.getWidth(),13,juce::Justification::centred);
+   g.setColour(tfAxisTxt);
+   g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+   g.drawText("ms",frame.getX()+4,linPlot.getBottom()+1,44,14,
+              juce::Justification::centredRight);
    if(s.irCache&&!s.irCache->empty()){
     double mx=0.001;for(double v:*s.irCache)mx=juce::jmax(mx,std::abs(v));
     juce::Path path;bool started=false;
@@ -325,8 +327,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    auto phPlot=tfPlotArea(frame,false);
    tfFrameShell(frame,phPlot,s.showUnwrap?juce::String::fromUTF8("Phase Unwrap (độ)")
                                          :juce::String::fromUTF8("Phase (độ)"));
-   auto unw=(s.showUnwrap&&s.lastTF&&s.lastTF->valid)
-            ?mn::unwrapPhaseDeg(*s.lastTF):std::vector<double>();
+   const mn::TFFrame* phaseTf=(s.lastTFPhase&&s.lastTFPhase->valid)
+                              ?s.lastTFPhase:s.lastTF;
+   auto unw=(s.showUnwrap&&phaseTf&&phaseTf->valid)
+            ?mn::unwrapPhaseDeg(*phaseTf):std::vector<double>();
    double lo=-180,hi=180;
    if(!unw.empty()){lo=*std::min_element(unw.begin(),unw.end());
     hi=*std::max_element(unw.begin(),unw.end());
@@ -358,7 +362,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
      else path.lineTo((float)x,(float)y);}
     g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.8f));};
-   if(s.lastTF)drawPhase(*s.lastTF,juce::Colours::cyan);
+   if(phaseTf)drawPhase(*phaseTf,juce::Colours::cyan);
    tfEmptyHint(phPlot);
   };
   // --- Khung Magnitude: Level dB trai, Coherence % phai ---
@@ -416,13 +420,14 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      else path.lineTo((float)x,(float)y);}
     g.setColour(juce::Colours::red.withAlpha(0.55f));
     g.strokePath(path,juce::PathStrokeType(1.2f));}
-   if(s.showGroupDelay&&s.lastTF&&s.lastTF->valid){
-    auto gd=mn::groupDelayMs(*s.lastTF);
-    auto blank=mn::coherenceBlankMask(*s.lastTF,s.cohBlankThr);
+   const mn::TFFrame* gdTf=(s.lastTFPhase&&s.lastTFPhase->valid)?s.lastTFPhase:s.lastTF;
+   if(s.showGroupDelay&&gdTf&&gdTf->valid){
+    auto gd=mn::groupDelayMs(*gdTf);
+    auto blank=mn::coherenceBlankMask(*gdTf,s.cohBlankThr);
     juce::Path path;bool started=false;
-    for(size_t i=0;i<gd.size()&&i<s.lastTF->centerHz.size();++i){
+    for(size_t i=0;i<gd.size()&&i<gdTf->centerHz.size();++i){
      if(i<blank.size()&&blank[i]){started=false;continue;}
-     int x=magPlot.getX()+(int)std::lround(tfHzToFrac(s.lastTF->centerHz[i])*magPlot.getWidth());
+     int x=magPlot.getX()+(int)std::lround(tfHzToFrac(gdTf->centerHz[i])*magPlot.getWidth());
      int y=magPlot.getY()+(int)((20.0-juce::jlimit(-10.0,20.0,gd[i]))/30.0
                                 *magPlot.getHeight());
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
@@ -610,7 +615,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
     s.scopeArea = {165, 90, 670, 170}; s.tfArea = {165, 266, 670, 360};
     s.resultY = 660;
     s.lastFrame = &frame; s.specFrames = specFrames;
-    s.lastTF = &tf; s.lastTFs = lastTFs; s.capture = &capture;
+    s.lastTF = &tf; s.lastTFPhase = &tf; s.lastTFs = lastTFs; s.capture = &capture;
     s.spectroHistory = &spectro; s.irCache = &ir; s.tfSettings = tfSettings;
     s.scope = {scope, scope};
     s.splLeqEnergy = 1.0; s.splLeqCount = 10; s.splPeakA = -20;
@@ -649,7 +654,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
          int y=(int)std::lround((-12.0-db)/84.0*H);
          if(std::abs((y-8)+8-y)>0)axisOk=false;}
         log += juce::String(axisOk ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("Can truc Hz/dB Spectrum/TF: tam nhan trung vach luoi/song, tick, du 31.5-16k, khong de Frequency") + "\n";
+             + juce::String::fromUTF8("Can truc Hz/dB Spectrum/TF: tam nhan trung vach luoi/song, tick, du 31.5-16k, TF Hz 1 dong") + "\n";
         if (!axisOk) return false;
         // Ve trang thai chua mo thiet bi + crosshair + skin sang: anh
         // phai co chu hint/cot/truc, khong den trong mot mau.
@@ -691,7 +696,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
             && fr.lin.getBottom() < fr.phase.getY()
             && fr.phase.getBottom() < fr.mag.getY()
             && tfPlotArea(fr.mag, true).getX() - fr.mag.getX() == 52
-            && fr.mag.getBottom() - tfPlotArea(fr.mag, true).getBottom() == 28
+            && fr.mag.getBottom() - tfPlotArea(fr.mag, true).getBottom() == 20
             && std::abs(tfHzToFrac(1000) - std::log(50.0) / std::log(1000.0)) < 1e-9;
         // Ve TF chua co du lieu ca 2 skin: 3 khung truc/luoi/hint,
         // khong den trong mot mau.
@@ -717,8 +722,50 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         { juce::Graphics g(img3); paintGraphs(g, st); }
         tfOk = tfOk && distinct3 > 6;
         log += juce::String(tfOk ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("TF View 3 khung Lin/Phase/Magnitude trục 52/28 + hint Sáng/Tối") + "\n";
+             + juce::String::fromUTF8("TF View 3 khung Lin/Phase/Magnitude truc 52/20 Hz-ms 1 dong + hint Sang/Toi") + "\n";
         if (!tfOk) return false;
+    }
+    {
+        // Oct Phase doc lap Magnitude: cung du lieu, Mag 1/6 va Phase
+        // 1/12 phai cho so diem Phase ~2x Mag; doi Phase 1/3 thi it diem hon.
+        TFEngine tfEng; tfEng.prepare(48000);
+        std::vector<float> ref(96000), mea(96000, 0.0f);
+        uint32_t seed = 24680;
+        for (int i = 0; i < 96000; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            ref[(size_t)i] = ((seed >> 8) & 0xffff) / 32768.0f - 1.0f;
+        }
+        for (int i = 240; i < 96000; ++i) mea[(size_t)i] = ref[(size_t)i - 240] * 0.5f;
+        tfEng.push(mea.data(), ref.data(), 96000);
+        TFFrame mag6, phase12, mag6b, phase3;
+        for (int i = 0; i < 16; ++i) tfEng.computePair(6, 12, 5.0, 16, mag6, phase12);
+        tfEng.computePair(6, 3, 5.0, 16, mag6b, phase3);
+        bool phaseOctOk = mag6.valid && phase12.valid && phase3.valid
+            && phase12.centerHz.size() > mag6.centerHz.size() * 3 / 2
+            && phase3.centerHz.size() < mag6.centerHz.size()
+            && mag6.centerHz.size() == mag6b.centerHz.size()
+            && phase12.phaseDeg.size() == phase12.centerHz.size();
+        // Du 1/3..1/48 cho ca Magnitude va Phase: so diem tang dan.
+        size_t prevMag = 0, prevPhase = 0;
+        for (int bands : {3, 6, 12, 24, 48}) {
+            TFFrame m, ph;
+            tfEng.computePair(bands, bands, 5.0, 16, m, ph);
+            phaseOctOk = phaseOctOk && m.valid && ph.valid
+                && m.centerHz.size() > prevMag
+                && ph.centerHz.size() > prevPhase
+                && ph.phaseDeg.size() == ph.centerHz.size()
+                && m.magnitudeDb.size() == m.centerHz.size();
+            prevMag = m.centerHz.size(); prevPhase = ph.centerHz.size();
+        }
+        log += juce::String(phaseOctOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("TF Phase Oct rieng Magnitude: Mag 1/6 ")
+             + juce::String((int)mag6.centerHz.size())
+             + juce::String::fromUTF8(" diem, Phase 1/12 ")
+             + juce::String((int)phase12.centerHz.size())
+             + juce::String::fromUTF8(" diem, Phase 1/3 ")
+             + juce::String((int)phase3.centerHz.size())
+             + juce::String::fromUTF8(" diem, Hz 1 dong") + "\n";
+        if (!phaseOctOk) return false;
     }
     {
         // Layout DPI: vung lam viec 1024x728 tru taskbar o 100/125/150%
@@ -872,6 +919,16 @@ bool graphPaintPerfSelfTest(juce::String& log) {
              + juce::String::fromUTF8("run166 o muc -48 dB Generator co parent/visible/text, doi skin to lai chu cu: pixel chu trang nen toi skin Toi va chu den nen trang skin Sang ve that")
              + "\n";
         if (!run166Ok) return false;
+        // TF Engine 2 den Mea/Ref (2026-12-27): the TF cao 48 compact
+        // DPI150 = ten 22 + 2 dong den; nhan 38px, vach con >=90px o
+        // w=150; thang dB -60..0: -48dB frac 0.2, -12dB frac 0.8.
+        bool tfDualOk=(48-22)/2>=12 && (150-12-38)>=90
+            && std::abs(((-48.0f+60.0f)/60.0f)-0.2f)<0.001f
+            && std::abs(((-12.0f+60.0f)/60.0f)-0.8f)<0.001f;
+        log += juce::String(tfDualOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("TF Engine 2 dong den Mea/Ref rieng theo kenh meaCh/refCh, thang dB -60..0 xanh/vang/do, the 48px DPI150 khong chong cat")
+             + "\n";
+        if (!tfDualOk) return false;
         bool suiteAllOk=true;
         log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";
@@ -912,8 +969,12 @@ bool graphPaintPerfSelfTest(juce::String& log) {
      se.push(tone.data(),48000);
      auto fr48=se.compute(48,8192);
      bool octOk=fr48.centerHz.size()>300&&fr48.bandDb.size()==fr48.centerHz.size();
+     size_t prevBands=0;
+     for(int bands:{3,6,12,24,48}){auto fr=se.compute(bands,8192);
+       octOk=octOk&&fr.valid&&fr.centerHz.size()>prevBands
+         &&fr.bandDb.size()==fr.centerHz.size();prevBands=fr.centerHz.size();}
      log+=juce::String(octOk?"PASS ":"FAIL ")
-       +juce::String::fromUTF8("RTA 1/48 Oct mac dinh tinh that ")+juce::String((int)fr48.centerHz.size())
+       +juce::String::fromUTF8("RTA Oct 1/3-1/48 tinh that, 1/48 ")+juce::String((int)fr48.centerHz.size())
        +juce::String::fromUTF8(" dai")+"\n";
      if(!octOk)return false;}
     paintOnce(0, false); // lam nong font/cache

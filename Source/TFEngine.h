@@ -13,11 +13,17 @@ public:
  void prepare(int sampleRate);
  void push(const float* mea,const float* ref,int frames);
  TFFrame compute(int bandsPerOctave,double delayMs,int avgDepth);
+ // Magnitude va Phase co Oct rieng (Nguyen 2026-12-27): cap nhat
+ // trung binh pho 1 lan, gom dai rieng cho tung khung.
+ void computePair(int magBandsPerOctave,int phaseBandsPerOctave,
+                  double delayMs,int avgDepth,TFFrame& mag,TFFrame& phase);
  std::string goldenSelfTest();
 private:
  int sr=48000; static constexpr int fftSize=8192; static constexpr int ringSize=1<<17;
  std::vector<float> ringMea{std::vector<float>(ringSize,0.0f)},ringRef{std::vector<float>(ringSize,0.0f)};
  std::atomic<uint64_t> writePos{0};
  std::vector<double> avgSxyRe,avgSxyIm,avgSxx,avgSyy; bool avgInit=false;
+ bool updateAverage(int avgDepth);
+ TFFrame bandsFrame(int bandsPerOctave,double delayMs) const;
 };
 }
