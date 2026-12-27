@@ -23,7 +23,7 @@ struct ComInit{ HRESULT hr; ComInit():hr(CoInitializeEx(nullptr,COINIT_MULTITHRE
 static juce::String deviceName(IMMDevice* dev){
  ComPtr<IPropertyStore> store; if(FAILED(dev->OpenPropertyStore(STGM_READ,store.put()))) return "WASAPI";
  PROPVARIANT v; PropVariantInit(&v); juce::String name="WASAPI";
- if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&v))&&v.pwszVal) name=juce::String(v.pwszVal);
+ if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&v))&&v.vt==VT_LPWSTR&&v.pwszVal) name=juce::String(v.pwszVal);
  PropVariantClear(&v); return name;
 }
 // IPropertyStore::GetValue nhan PROPERTYKEY, con DEVPKEY_* la DEVPROPKEY
@@ -105,11 +105,12 @@ public:
        // client rieng (khong Start), khong tu khai moi rate deu duoc.
        ComPtr<IAudioClient> probe;
        if(SUCCEEDED(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)probe.put()))){
+        int probeCh=mixCh>=1?mixCh:2;
         WAVEFORMATEXTENSIBLE f{};f.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
-        f.Format.nChannels=2;f.Format.nSamplesPerSec=(DWORD)rate;
-        f.Format.wBitsPerSample=32;f.Format.nBlockAlign=8;
-        f.Format.nAvgBytesPerSec=(DWORD)rate*8;f.Format.cbSize=22;
-        f.Samples.wValidBitsPerSample=32;f.dwChannelMask=channelMaskFor(2);
+        f.Format.nChannels=(WORD)probeCh;f.Format.nSamplesPerSec=(DWORD)rate;
+        f.Format.wBitsPerSample=32;f.Format.nBlockAlign=(WORD)(probeCh*4);
+        f.Format.nAvgBytesPerSec=(DWORD)rate*probeCh*4;f.Format.cbSize=22;
+        f.Samples.wValidBitsPerSample=32;f.dwChannelMask=channelMaskFor(probeCh);
         f.SubFormat=KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
         REFERENCE_TIME dur=(REFERENCE_TIME)(10000000.0*512.0/rate+0.5);
         ok=SUCCEEDED(probe->Initialize(AUDCLNT_SHAREMODE_SHARED,
