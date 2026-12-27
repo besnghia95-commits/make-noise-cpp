@@ -59,7 +59,8 @@ jobs:
           $p = Start-Process $exe.FullName -ArgumentList '--selftest' -WorkingDirectory artifact -PassThru
           if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "selftest timeout" }
           Get-Content artifact/selftest.log
-          if ((Get-Content artifact/selftest.log -Raw) -notmatch 'PASS') { throw "selftest fail" }
+          if ($p.ExitCode -ne 0) { throw "selftest exit $($p.ExitCode)" }
+          if ((Get-Content artifact/selftest.log -Raw) -match 'FAIL ') { throw "selftest fail" }
       - name: Screenshot giao diện thật (mỗi giai đoạn 1 ảnh)
         shell: pwsh
         run: |
