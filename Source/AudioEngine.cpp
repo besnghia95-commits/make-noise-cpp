@@ -20,7 +20,11 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   return juce::Result::fail(juce::String::fromUTF8("Cần thiết bị 2 kênh vào + 2 kênh ra (Mea/Ref + phát L/R)"));
  if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác backend/clock — chọn cùng một soundcard"));
  if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail(juce::String::fromUTF8("Chặn: ASIO thu/phát phải cùng driver/clock"));
- if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback yêu cầu cùng soundcard): ")+cfg.input.name+" / "+cfg.output.name);
+ if(cfg.input.backend!=BackendKind::Asio&&!samePhysicalDevice(cfg.input,cfg.output)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback yêu cầu cùng soundcard): ")+cfg.input.name+" / "+cfg.output.name);
+ // Chon tay cung phai qua kiem mo ho trong danh sach that: hai ung vien
+ // cung khop ten/identity thi khong mo doan, bao chon lai ro rang.
+ if(cfg.input.backend!=BackendKind::Asio&&!validateDevicePair(listAllDevices(),cfg.input,cfg.output))
+  return juce::Result::fail(juce::String::fromUTF8("Chặn: cặp thu/phát mơ hồ hoặc khác clock — chọn đúng một soundcard trong I-O Config: ")+cfg.input.name+" / "+cfg.output.name);
  auto makeBackend=[](BackendKind k)->std::unique_ptr<IAudioBackend>{
   switch(k){case BackendKind::WinMM:return makeWinMmBackend();
    case BackendKind::WasapiShared:return makeWasapiBackend(false);
@@ -29,18 +33,33 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  auto trial=makeBackend(cfg.input.backend);
  if(!trial){lastStatus=juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này");return juce::Result::fail(lastStatus);}
  bool hadOld=backend!=nullptr,wasRunning=meter.running.load(); StreamConfig old=config;
+ // Giu trang thai Generator/Pink/muc qua doi cong + khoi phuc: close()
+ // goi stop() tat Pink, khong duoc lam mat Pink dang phat do.
+ bool keepPink=pinkOn.load(); double keepPinkDb=pinkDb.load();
+ int keepGenType=gen.type.load(); double keepGenFreq=gen.freq.load();
+ auto restorePink=[this,keepPink,keepPinkDb,keepGenType,keepGenFreq]{
+  gen.type=keepGenType; gen.freq=keepGenFreq;
+  if(keepPink) setPinkEnabled(true,keepPinkDb); else {pinkOn=false;gen.on=false;}};
  close(); // dong cu de tranh Exclusive/ASIO tu chan chinh minh khi mo thu
  auto r=trial->open(cfg,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);});
  if(r.failed()){
   trial->close(); juce::String err=r.getErrorMessage();
   if(hadOld){auto restore=makeBackend(old.input.backend);
-   if(restore&&restore->open(old,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);}).wasOk()){
-    backend=std::move(restore);config=old;
-    if(wasRunning)start();
+   juce::Result rr=restore?restore->open(old,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);})
+                          :juce::Result::fail(juce::String::fromUTF8("backend cũ không khả dụng"));
+   if(rr.wasOk()){
+    backend=std::move(restore);config=old; restorePink();
     lastStatus=err+juce::String::fromUTF8(" — đã khôi phục thiết bị cũ");
-    return juce::Result::fail(lastStatus);}}
+    if(wasRunning){auto sr=start();
+     if(sr.failed()) lastStatus+=juce::String::fromUTF8(" nhưng chạy lại lỗi: ")+sr.getErrorMessage();
+     else lastStatus+=juce::String::fromUTF8(", đang chạy lại");}
+    return juce::Result::fail(lastStatus);}
+   meter.running=false;
+   lastStatus=err+juce::String::fromUTF8(" — khôi phục thiết bị cũ cũng hỏng: ")+rr.getErrorMessage()
+    +juce::String::fromUTF8(". Kiểm tra USB rồi Làm mới, chọn lại I-O, bấm Chạy");
+   return juce::Result::fail(lastStatus);}
   meter.running=false;lastStatus=err;return r;}
- backend=std::move(trial);config=cfg;analyzer.prepare(cfg.sampleRate);analyzer.clear();
+ backend=std::move(trial);config=cfg;restorePink();analyzer.prepare(cfg.sampleRate);analyzer.clear();
  for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
  lastStatus=backend->status(); return r;
 }
@@ -112,6 +131,13 @@ bool audioBackendSelfTest(juce::String& log){
  check(U("Token chung USB/HD/192k không ghép"),findPairedDevice(devs,9,false)==-1);
  mk(BackendKind::WinMM,"winmm-out:4|Speakers (XS SoundCard)","Speakers (XS SoundCard)",0,2);
  check(U("Ghép mơ hồ hai ứng viên bị chặn"),findPairedDevice(devs,7,false)==-1);
+ check(U("Một token hãng Behringer không ghép khác model"),!sameDeviceName("Line (Behringer)","Speakers (Behringer)"));
+ check(U("Scarlett 2i2 không ghép Scarlett 4i4"),!sameDeviceName("Line (Scarlett 2i2)","Speakers (Scarlett 4i4)"));
+ {DeviceInfo a=devs[0],b=devs[1];a.identity="hw:1:2";b.identity="hw:1:3";
+  check(U("Identity khác nhau chặn ghép"),!samePhysicalDevice(a,b));
+  b.identity="hw:1:2";check(U("Identity giống nhau ghép đúng clock"),samePhysicalDevice(a,b));}
+ check(U("Chọn tay cặp mơ hồ XS bị chặn ở validate"),!validateDevicePair(devs,devs[7],devs[8]));
+ check(U("Chọn tay cặp UMC rõ ràng qua validate"),validateDevicePair(devs,devs[0],devs[1]));
  // Mo cau hinh sai bi chan, khong de backend nua vo
  AudioEngine eng; StreamConfig bad; bad.input=devs[0]; bad.output=devs[3];
  check(U("Mở khác backend bị chặn"),eng.open(bad).failed()&&!eng.isOpen());

@@ -4,6 +4,7 @@
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
+#include <devpkey.h>
 #include <avrt.h>
 #include <cstring>
 #pragma comment(lib,"ole32.lib")
@@ -20,6 +21,31 @@ static juce::String deviceName(IMMDevice* dev){
  if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&v))&&v.pwszVal) name=juce::String(v.pwszVal);
  PropVariantClear(&v); return name;
 }
+static juce::String deviceIdentity(IMMDevice* dev){
+ ComPtr<IPropertyStore> store; if(FAILED(dev->OpenPropertyStore(STGM_READ,store.put()))) return {};
+ // Parent = thiet bi vat ly chung cua endpoint thu+phat cung soundcard.
+ const PROPERTYKEY* keys[]={reinterpret_cast<const PROPERTYKEY*>(&DEVPKEY_Device_Parent),
+                            &PKEY_Device_InstanceId};
+ for(auto* key:keys){
+  PROPVARIANT v; PropVariantInit(&v); juce::String id;
+  if(SUCCEEDED(store->GetValue(*key,&v))&&v.pwszVal) id=juce::String(v.pwszVal);
+  PropVariantClear(&v); if(id.isNotEmpty()) return "wasapi:"+id;}
+ return {};
+}
+static bool probeFormat(IAudioClient* client,bool exclusive,int rate,int channels,int bits,bool isFloat){
+ WAVEFORMATEXTENSIBLE f{}; f.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
+ f.Format.nChannels=(WORD)channels; f.Format.nSamplesPerSec=(DWORD)rate;
+ f.Format.wBitsPerSample=(WORD)bits; f.Format.nBlockAlign=(WORD)(channels*bits/8);
+ f.Format.nAvgBytesPerSec=f.Format.nSamplesPerSec*f.Format.nBlockAlign; f.Format.cbSize=22;
+ f.Samples.wValidBitsPerSample=(WORD)(bits==32&&!isFloat?24:bits);
+ f.dwChannelMask=channels==1?SPEAKER_FRONT_CENTER:(SPEAKER_FRONT_LEFT|SPEAKER_FRONT_RIGHT);
+ f.SubFormat=isFloat?KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:KSDATAFORMAT_SUBTYPE_PCM;
+ WAVEFORMATEX* closest=nullptr;
+ HRESULT hr=client->IsFormatSupported(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
+                                      &f.Format,exclusive?nullptr:&closest);
+ if(closest)CoTaskMemFree(closest);
+ return hr==S_OK;
+}
 class WasapiBackend final:public IAudioBackend{
 public:
  explicit WasapiBackend(bool ex):exclusive(ex){}
@@ -34,13 +60,24 @@ public:
    for(UINT i=0;i<count;++i){ComPtr<IMMDevice> dev; if(FAILED(col->Item(i,dev.put()))) continue;
     LPWSTR id=nullptr; dev->GetId(&id); DeviceInfo d; d.backend=kind();
     d.id=(flow==eCapture?"wasapi-in:":"wasapi-out:")+juce::String(id?id:L""); if(id)CoTaskMemFree(id);
-    d.name=deviceName(dev.p);
+    d.name=deviceName(dev.p); d.identity=deviceIdentity(dev.p);
     ComPtr<IAudioClient> client; WAVEFORMATEX* mix=nullptr;
     if(SUCCEEDED(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)client.put()))
        &&SUCCEEDED(client->GetMixFormat(&mix))&&mix){
-     if(flow==eCapture)d.inputChannels=(int)mix->nChannels; else d.outputChannels=(int)mix->nChannels;
-     d.sampleRates={(int)mix->nSamplesPerSec};
-     d.note=juce::String(mix->nChannels)+juce::String::fromUTF8(" kênh mix ")+juce::String((int)mix->nSamplesPerSec)+" Hz "+juce::String(mix->wBitsPerSample)+"-bit";
+     int mixCh=(int)mix->nChannels, mixRate=(int)mix->nSamplesPerSec;
+     if(flow==eCapture)d.inputChannels=mixCh; else d.outputChannels=mixCh;
+     // Do format THAT theo backend: Shared autoconvert nhan rate yeu cau,
+     // Exclusive chi rate/kenh driver chap nhan (IsFormatSupported).
+     for(int rate:{44100,48000,96000}){
+      bool ok=false;
+      for(int ch:{2,mixCh}) for(auto cand:{std::pair<int,bool>{32,true},{32,false},{16,false}})
+       if(probeFormat(client.p,exclusive,rate,ch,cand.first,cand.second)) ok=true;
+      if(!exclusive) ok=true; // AUTOCONVERTPCM+SRC doi rate/kenh o Initialize
+      if(ok)d.sampleRates.push_back(rate);}
+     if(d.sampleRates.empty())d.sampleRates={mixRate};
+     d.note=juce::String(mixCh)+juce::String::fromUTF8(" kênh mix ")+juce::String(mixRate)+" Hz "+juce::String(mix->wBitsPerSample)+"-bit "
+      +(exclusive?juce::String::fromUTF8("Exclusive hỗ trợ: "):juce::String::fromUTF8("Shared autoconvert: "));
+     for(size_t ri=0;ri<d.sampleRates.size();++ri)d.note+=juce::String(d.sampleRates[ri])+(ri+1<d.sampleRates.size()?"/":" Hz");
      CoTaskMemFree(mix);
     }else{d.note=juce::String::fromUTF8("Không đọc được mix format thật");}
     out.push_back(d);}
@@ -89,56 +126,62 @@ private:
   auto& client=capture?captureClient:renderClient;
   if(FAILED(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)client.put())))
    return juce::Result::fail(juce::String::fromUTF8("Không kích hoạt được WASAPI client"));
-  // Thu dinh dang that cua endpoint: float32 -> int32 -> int24(trong 32) -> int16.
-  // Exclusive nhieu soundcard chi nhan int, Shared phai dung mix format.
+  // Thu dinh dang that: float32 -> int32 -> int24(trong 32) -> int16,
+  // 2 kenh truoc roi so kenh mix that (Exclusive nhieu card bat dung
+  // so kenh driver; lay 2 kenh dau Mea/Ref, cac kenh thua de im).
+  int mixChannels=2; {WAVEFORMATEX* mix=nullptr;
+   if(SUCCEEDED(client->GetMixFormat(&mix))&&mix){mixChannels=juce::jmax(1,(int)mix->nChannels);CoTaskMemFree(mix);}}
   struct Cand{int bits;int valid;bool isFloat;};
   Cand cands[]={{32,32,true},{32,32,false},{32,24,false},{16,16,false}};
-  WAVEFORMATEXTENSIBLE fmt{}; bool fmtOk=false; int chosenBytes=4; bool chosenFloat=true;
-  auto buildFmt=[&](Cand c){WAVEFORMATEXTENSIBLE f{};f.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
-   f.Format.nChannels=2;f.Format.nSamplesPerSec=(DWORD)config.sampleRate;
-   f.Format.wBitsPerSample=(WORD)c.bits;f.Format.nBlockAlign=(WORD)(2*c.bits/8);
+  WAVEFORMATEXTENSIBLE fmt{}; bool fmtOk=false; int chosenBytes=4,chosenChannels=2; bool chosenFloat=true;
+  auto buildFmt=[&](Cand c,int channels){WAVEFORMATEXTENSIBLE f{};f.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
+   f.Format.nChannels=(WORD)channels;f.Format.nSamplesPerSec=(DWORD)config.sampleRate;
+   f.Format.wBitsPerSample=(WORD)c.bits;f.Format.nBlockAlign=(WORD)(channels*c.bits/8);
    f.Format.nAvgBytesPerSec=f.Format.nSamplesPerSec*f.Format.nBlockAlign;f.Format.cbSize=22;
    f.Samples.wValidBitsPerSample=(WORD)c.valid;
-   f.dwChannelMask=SPEAKER_FRONT_LEFT|SPEAKER_FRONT_RIGHT;
+   f.dwChannelMask=channels==1?SPEAKER_FRONT_CENTER:(SPEAKER_FRONT_LEFT|SPEAKER_FRONT_RIGHT);
    f.SubFormat=c.isFloat?KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:KSDATAFORMAT_SUBTYPE_PCM;return f;};
-  for(auto c:cands){auto f=buildFmt(c);WAVEFORMATEX* closest=nullptr;
-   HRESULT hr=client->IsFormatSupported(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
-                                        &f.Format,exclusive?nullptr:&closest);
-   if(closest)CoTaskMemFree(closest);
-   if(hr==S_OK){fmt=f;fmtOk=true;chosenBytes=c.bits/8;chosenFloat=c.isFloat;break;}}
-  if(!fmtOk&&!exclusive){ // Shared: dung mix format Windows neu dung rate/2kenh
-   WAVEFORMATEX* mix=nullptr;
-   if(SUCCEEDED(client->GetMixFormat(&mix))&&mix){
-    bool isFloat=false;int bytes=mix->wBitsPerSample/8;
-    if(mix->wFormatTag==WAVE_FORMAT_IEEE_FLOAT)isFloat=true;
-    else if(mix->wFormatTag==WAVE_FORMAT_EXTENSIBLE&&mix->cbSize>=22)
-     isFloat=reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix)->SubFormat==KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-    if(mix->nChannels==2&&(int)mix->nSamplesPerSec==config.sampleRate&&(bytes==2||bytes==4)){
-     fmt.Format=*mix; if(mix->cbSize>=22)fmt=*(WAVEFORMATEXTENSIBLE*)mix;
-     fmtOk=true;chosenBytes=bytes;chosenFloat=isFloat;}
-    CoTaskMemFree(mix);}}
-  if(!fmtOk) return juce::Result::fail(juce::String::fromUTF8("WASAPI ")+(exclusive?"Exclusive":"Shared")
-   +juce::String::fromUTF8(" không hỗ trợ 2 kênh ")+juce::String(config.sampleRate)
-   +juce::String::fromUTF8(" Hz trên ")+(capture?config.input.name:config.output.name)
-   +juce::String::fromUTF8(" — đặt tốc độ thiết bị trong Windows đúng ")+juce::String(config.sampleRate)
-   +juce::String::fromUTF8(" Hz hoặc thử ASIO/WinMM"));
-  (capture?captureBytes:renderBytes)=chosenBytes;(capture?captureFloat:renderFloat)=chosenFloat;
+  for(int channels:{2,mixChannels}){ if(fmtOk)break;
+   for(auto c:cands){auto f=buildFmt(c,channels);WAVEFORMATEX* closest=nullptr;
+    HRESULT hr=client->IsFormatSupported(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
+                                         &f.Format,exclusive?nullptr:&closest);
+    if(closest)CoTaskMemFree(closest);
+    if(hr==S_OK){fmt=f;fmtOk=true;chosenBytes=c.bits/8;chosenFloat=c.isFloat;chosenChannels=channels;break;}}}
   REFERENCE_TIME bufferDuration=(REFERENCE_TIME)((double)juce::jmax(128,config.bufferFrames)*10000000.0/config.sampleRate+0.5);
   if(exclusive){REFERENCE_TIME def=0,minP=0;
    if(SUCCEEDED(client->GetDevicePeriod(&def,&minP))&&bufferDuration<minP)bufferDuration=minP;}
-  // Exclusive event-callback: periodicity phai bang buffer duration.
   DWORD flags=AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
   if(!exclusive)flags|=AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-  HRESULT hr=client->Initialize(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
-                        flags,bufferDuration,exclusive?bufferDuration:0,&fmt.Format,nullptr);
-  if(hr==AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED){
-   UINT32 aligned=0; if(SUCCEEDED(client->GetBufferSize(&aligned))&&aligned>0){
-    REFERENCE_TIME alignedDuration=(REFERENCE_TIME)((double)aligned*10000000.0/config.sampleRate+0.5);
-    hr=client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,alignedDuration,alignedDuration,&fmt.Format,nullptr);
-   }
-  }
-  if(FAILED(hr)) return juce::Result::fail(juce::String::fromUTF8("WASAPI Initialize lỗi HRESULT 0x")+juce::String::toHexString((int)hr)
+  auto tryInitialize=[&](WAVEFORMATEXTENSIBLE& f)->HRESULT{
+   // Initialize chi goi 1 lan/client: kich hoat client moi cho moi lan thu.
+   client.reset();
+   if(FAILED(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)client.put())))
+    return E_FAIL;
+   HRESULT hr=client->Initialize(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
+                         flags,bufferDuration,exclusive?bufferDuration:0,&f.Format,nullptr);
+   if(hr==AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED&&exclusive){
+    UINT32 aligned=0; if(SUCCEEDED(client->GetBufferSize(&aligned))&&aligned>0){
+     REFERENCE_TIME alignedDuration=(REFERENCE_TIME)((double)aligned*10000000.0/config.sampleRate+0.5);
+     hr=client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,alignedDuration,alignedDuration,&f.Format,nullptr);}}
+   return hr;};
+  HRESULT hr=E_FAIL;
+  if(fmtOk) hr=tryInitialize(fmt);
+  if(FAILED(hr)&&!exclusive){
+   // Shared autoconvert phai phat huy that: mix rate/kenh khac van
+   // Initialize dinh dang yeu cau (48k/2kenh) voi AUTOCONVERTPCM+SRC,
+   // khong doi nguoi dung doi rate trong Windows truoc.
+   for(auto c:cands){auto f=buildFmt(c,2); hr=tryInitialize(f);
+    if(SUCCEEDED(hr)){fmt=f;fmtOk=true;chosenBytes=c.bits/8;chosenFloat=c.isFloat;chosenChannels=2;break;}}}
+  if(!fmtOk||FAILED(hr)) return juce::Result::fail(juce::String::fromUTF8("WASAPI ")+(exclusive?"Exclusive":"Shared")
+   +juce::String::fromUTF8(" không hỗ trợ ")+juce::String(config.sampleRate)
+   +juce::String::fromUTF8(" Hz trên ")+(capture?config.input.name:config.output.name)
+   +juce::String::fromUTF8(" (mix ")+juce::String(mixChannels)+juce::String::fromUTF8(" kênh")
+   +(FAILED(hr)?", Initialize HRESULT 0x"+juce::String::toHexString((int)hr):juce::String())+")"
+   +(exclusive?juce::String::fromUTF8(" — đặt tốc độ thiết bị trong Windows đúng ")+juce::String(config.sampleRate)+juce::String::fromUTF8(" Hz hoặc thử ASIO/WinMM")
+              :juce::String::fromUTF8(" — thử ASIO/WinMM"))
    +(hr==(HRESULT)AUDCLNT_E_DEVICE_IN_USE?juce::String::fromUTF8(" (thiết bị đang bị chương trình khác giữ Exclusive)"):juce::String()));
+  (capture?captureBytes:renderBytes)=chosenBytes;(capture?captureFloat:renderFloat)=chosenFloat;
+  (capture?captureChannels:renderChannels)=chosenChannels;
   UINT32 frames=0; client->GetBufferSize(&frames); (capture?captureFrames:renderFrames)=frames;
   REFERENCE_TIME lat=0; if(SUCCEEDED(client->GetStreamLatency(&lat))) (capture?captureLatency:renderLatency)=(int)(lat*config.sampleRate/10000000);
   HANDLE ev=CreateEventW(nullptr,FALSE,FALSE,nullptr); (capture?captureEvent:renderEvent)=ev;
@@ -152,12 +195,12 @@ private:
   DWORD taskIndex=0; HANDLE task=AvSetMmThreadCharacteristicsW(L"Pro Audio",&taskIndex);
   std::vector<float> inL(8192),inR(8192),outL(8192),outR(8192);
   auto readSample=[this](const BYTE* data,size_t frame,int ch)->float{
-   const BYTE* q=data+(frame*2+(size_t)ch)*(size_t)captureBytes;
+   const BYTE* q=data+(frame*(size_t)captureChannels+(size_t)ch)*(size_t)captureBytes;
    if(captureFloat){float v;memcpy(&v,q,4);return v;}
    if(captureBytes==2){int16_t v;memcpy(&v,q,2);return v/32768.0f;}
    int32_t v;memcpy(&v,q,4);return (float)(v/2147483648.0);};
   auto writeSample=[this](BYTE* data,size_t frame,int ch,float v){
-   BYTE* q=data+(frame*2+(size_t)ch)*(size_t)renderBytes;
+   BYTE* q=data+(frame*(size_t)renderChannels+(size_t)ch)*(size_t)renderBytes;
    v=juce::jlimit(-1.0f,1.0f,v);
    if(renderFloat){memcpy(q,&v,4);return;}
    if(renderBytes==2){int16_t x=(int16_t)(v*32767.0f);memcpy(q,&x,2);return;}
@@ -186,7 +229,8 @@ private:
      if(toWrite>0){ BYTE* dstBytes=nullptr;
       HRESULT rh=renderService->GetBuffer(toWrite,&dstBytes);
       if(FAILED(rh)){lost=true;lostHr.store((int)rh);break;}
-      for(UINT32 i=0;i<toWrite;++i){writeSample(dstBytes,i,0,outL[i]);writeSample(dstBytes,i,1,outR[i]);}
+      memset(dstBytes,0,(size_t)toWrite*(size_t)renderChannels*(size_t)renderBytes);
+      for(UINT32 i=0;i<toWrite;++i){writeSample(dstBytes,i,0,outL[i]);if(renderChannels>1)writeSample(dstBytes,i,1,outR[i]);}
       renderService->ReleaseBuffer(toWrite,0);} }
     phr=captureService->GetNextPacketSize(&packet);
     if(FAILED(phr)){lost=true;lostHr.store((int)phr);break;}
@@ -198,7 +242,7 @@ private:
   if(task) AvRevertMmThreadCharacteristics(task);
  }
  bool exclusive; StreamConfig config; AudioCallback callback; std::atomic<bool> running{false};
- std::thread thread; UINT32 captureFrames=0,renderFrames=0; int captureBytes=4,renderBytes=4; bool captureFloat=true,renderFloat=true; int captureLatency=0,renderLatency=0; HANDLE captureEvent=nullptr,renderEvent=nullptr; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false}; std::atomic<int> lostHr{0}; juce::String statusText{juce::String::fromUTF8("WASAPI chưa mở")};
+ std::thread thread; UINT32 captureFrames=0,renderFrames=0; int captureBytes=4,renderBytes=4,captureChannels=2,renderChannels=2; bool captureFloat=true,renderFloat=true; int captureLatency=0,renderLatency=0; HANDLE captureEvent=nullptr,renderEvent=nullptr; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false}; std::atomic<int> lostHr{0}; juce::String statusText{juce::String::fromUTF8("WASAPI chưa mở")};
  ComPtr<IMMDevice> captureDevice,renderDevice; ComPtr<IAudioClient> captureClient,renderClient;
  ComPtr<IAudioCaptureClient> captureService; ComPtr<IAudioRenderClient> renderService;
 };

@@ -13,10 +13,10 @@ public:
   std::vector<DeviceInfo> out;
   for(UINT i=0;i<waveInGetNumDevs();++i){WAVEINCAPSW c{}; if(waveInGetDevCapsW(i,&c,sizeof(c))==MMSYSERR_NOERROR){
    DeviceInfo d; d.backend=kind(); d.id="winmm-in:"+juce::String((int)i)+"|"+juce::String(c.szPname); d.name=juce::String(c.szPname);
-   d.inputChannels=(int)c.wChannels; d.sampleRates={44100,48000,96000}; d.note="Thu WinMM"; out.push_back(d);}}
+   d.inputChannels=(int)c.wChannels; d.identity="winmm:"+juce::String((int)c.wMid)+":"+juce::String((int)c.wPid); d.sampleRates={44100,48000,96000}; d.note="Thu WinMM"; out.push_back(d);}}
   for(UINT i=0;i<waveOutGetNumDevs();++i){WAVEOUTCAPSW c{}; if(waveOutGetDevCapsW(i,&c,sizeof(c))==MMSYSERR_NOERROR){
    DeviceInfo d; d.backend=kind(); d.id="winmm-out:"+juce::String((int)i)+"|"+juce::String(c.szPname); d.name=juce::String(c.szPname);
-   d.outputChannels=(int)c.wChannels; d.sampleRates={44100,48000,96000}; d.note=juce::String::fromUTF8("Phát WinMM"); out.push_back(d);}}
+   d.outputChannels=(int)c.wChannels; d.identity="winmm:"+juce::String((int)c.wMid)+":"+juce::String((int)c.wPid); d.sampleRates={44100,48000,96000}; d.note=juce::String::fromUTF8("Phát WinMM"); out.push_back(d);}}
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
@@ -34,7 +34,13 @@ public:
    else{WAVEOUTCAPSW c{}; if(waveOutGetDevCapsW((UINT)idx,&c,sizeof(c))!=MMSYSERR_NOERROR||juce::String(c.szPname)!=want) return -1;}
    return idx;};
   int inIdx=parseId(cfg.input.id,"winmm-in:",waveInGetNumDevs(),true);
+  if(inIdx>=0&&cfg.input.identity.isNotEmpty()){WAVEINCAPSW c{};
+   if(waveInGetDevCapsW((UINT)inIdx,&c,sizeof(c))!=MMSYSERR_NOERROR
+      ||cfg.input.identity!="winmm:"+juce::String((int)c.wMid)+":"+juce::String((int)c.wPid))inIdx=-1;}
   int outIdx=parseId(cfg.output.id,"winmm-out:",waveOutGetNumDevs(),false);
+  if(outIdx>=0&&cfg.output.identity.isNotEmpty()){WAVEOUTCAPSW c{};
+   if(waveOutGetDevCapsW((UINT)outIdx,&c,sizeof(c))!=MMSYSERR_NOERROR
+      ||cfg.output.identity!="winmm:"+juce::String((int)c.wMid)+":"+juce::String((int)c.wPid))outIdx=-1;}
   if(inIdx<0||outIdx<0) return juce::Result::fail(juce::String::fromUTF8("Thiết bị WinMM đã rút/đổi thứ tự — bấm Làm mới thiết bị rồi chọn lại"));
   UINT inId=(UINT)inIdx, outId=(UINT)outIdx;
   inEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr); outEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
@@ -62,14 +68,17 @@ public:
   if(running.load()) return juce::Result::ok();
   lost=false;
   if(outHandle)waveOutReset(outHandle); outIndex=0;
-  for(auto&h:inHdr){h.dwFlags&=~WHDR_DONE;h.dwBytesRecorded=0;
-   if(!(h.dwFlags&WHDR_INQUEUE)&&waveInAddBuffer(inHandle,&h,sizeof(WAVEHDR))!=MMSYSERR_NOERROR)
+  for(auto&h:inHdr){if(h.dwFlags&WHDR_INQUEUE)continue; // dang queue: khong xoa DONE
+   h.dwFlags&=~WHDR_DONE;h.dwBytesRecorded=0;
+   if(waveInAddBuffer(inHandle,&h,sizeof(WAVEHDR))!=MMSYSERR_NOERROR)
     return juce::Result::fail(juce::String::fromUTF8("WinMM nạp lại buffer thu lỗi"));}
   running=true; thread=std::thread([this]{runLoop();});
   if(waveInStart(inHandle)!=MMSYSERR_NOERROR){running=false; if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); return juce::Result::fail(juce::String::fromUTF8("WinMM start thu lỗi"));}
   return juce::Result::ok(); }
  void stop() override{ bool was=running.exchange(false); if(inHandle) waveInStop(inHandle); if(outHandle) waveOutReset(outHandle);
-  if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); (void)was; }
+  if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join();
+  if(inHandle) waveInReset(inHandle); // tra moi buffer thu ve, restart nap lai sach
+  (void)was; }
  void close() override{ stop();
   if(inHandle){waveInReset(inHandle); for(auto&h:inHdr) if(h.dwFlags&WHDR_PREPARED) waveInUnprepareHeader(inHandle,&h,sizeof(WAVEHDR)); waveInClose(inHandle); inHandle=nullptr;}
   if(outHandle){waveOutReset(outHandle); for(auto&h:outHdr) if(h.dwFlags&WHDR_PREPARED) waveOutUnprepareHeader(outHandle,&h,sizeof(WAVEHDR)); waveOutClose(outHandle); outHandle=nullptr;}
@@ -88,8 +97,9 @@ private:
     if((inHandle&&waveInGetPosition(inHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)||
        (outHandle&&waveOutGetPosition(outHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)){lost=true;break;}
     continue;}
-   for(auto& hdr:inHdr) if(hdr.dwFlags&WHDR_DONE){ hdr.dwFlags&=~WHDR_DONE;
+   for(auto& hdr:inHdr) if((hdr.dwFlags&WHDR_DONE)&&!(hdr.dwFlags&WHDR_INQUEUE)){
      if(running.load()) processBuffer(&hdr);
+     hdr.dwFlags&=~WHDR_DONE; hdr.dwBytesRecorded=0;
      if(inHandle&&running.load()&&waveInAddBuffer(inHandle,&hdr,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;break;} }
   } }
  void processBuffer(WAVEHDR* hdr){
@@ -102,9 +112,12 @@ private:
    if(!(outHdr[c].dwFlags&WHDR_INQUEUE)){idx=c;outIndex=c+1;break;}}
   if(idx<0){xruns_.fetch_add(1);return;}
   auto& dst=outData[idx];
-  for(int i=0;i<frames;++i){dst[(size_t)i*2]=(int16_t)juce::jlimit(-32768,32767,(int)(outL[(size_t)i]*32767));
-   dst[(size_t)i*2+1]=(int16_t)juce::jlimit(-32768,32767,(int)(outR[(size_t)i]*32767));}
-  outHdr[idx].dwBufferLength=(DWORD)(frames*4); outHdr[idx].dwFlags&=~WHDR_DONE; if(waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;xruns_.fetch_add(1);}
+  for(int i=0;i<framesPerBuffer;++i){ // dem im lang phan thieu, khong sua
+   // dwBufferLength cua header da prepare (sua la loi WinMM).
+   float l=i<frames?outL[(size_t)i]:0.0f, r=i<frames?outR[(size_t)i]:0.0f;
+   dst[(size_t)i*2]=(int16_t)juce::jlimit(-32768,32767,(int)(l*32767));
+   dst[(size_t)i*2+1]=(int16_t)juce::jlimit(-32768,32767,(int)(r*32767));}
+  outHdr[idx].dwFlags&=~WHDR_DONE; if(waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;xruns_.fetch_add(1);}
  }
  StreamConfig config; AudioCallback callback; HWAVEIN inHandle=nullptr; HWAVEOUT outHandle=nullptr; HANDLE inEvent=nullptr,outEvent=nullptr; std::thread thread;
  static constexpr int numBuffers=4; int framesPerBuffer=512; std::atomic<bool> running{false},lost{false}; std::atomic<uint64_t> xruns_{0}; std::vector<float> inL,inR,outL,outR; std::atomic<int> outIndex{0};

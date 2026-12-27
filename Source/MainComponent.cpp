@@ -1531,7 +1531,13 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     ||engine.openConfig().output.id!=devices[(size_t)oo].id
     ||engine.openConfig().sampleRate!=rateBox.getText().getIntValue()
     ||engine.openConfig().bufferFrames!=bufferBox.getText().getIntValue();
-   if(diff){engine.stop();refreshDevices();openSelected();}}
+   if(diff){juce::String wi=(ii>=0&&ii<(int)devices.size())?devices[(size_t)ii].id:juce::String();
+    juce::String wo=(oo>=0&&oo<(int)devices.size())?devices[(size_t)oo].id:juce::String();
+    refreshDevices();
+    for(size_t i=0;i<devices.size();++i){
+     if(devices[i].id==wi)inputBox.setSelectedId((int)i+1,juce::dontSendNotification);
+     if(devices[i].id==wo)outputBox.setSelectedId((int)i+1,juce::dontSendNotification);}
+    openSelected();}}
   if(!engine.isOpen()){result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();return;}
   auto r=engine.start();
   status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
@@ -2380,13 +2386,24 @@ void MainComponent::deleteEngine(int idx,bool isTf){
  }else{
   for(int k=idx;k<count-1;++k){if(isTf)copyTf(k,k+1);else copySpec(k,k+1);}
   count--;
+  // Don slot cuoi vua trong: tao engine moi khong thua huong cau hinh cu.
+  int last=count; auto&st=engine.tfSettings[last];
+  if(isTf){st.delayMs=0;st.bandsPerOctave=6;st.phaseBandsPerOctave=12;st.avgDepth=16;
+   st.enabled=true;st.meaCh=0;st.refCh=1;st.deviceId={};
+   tfNames[last]="TF"+juce::String(last+1);tfColors[last]=last;
+   tfCardRunning[last]=true;lastTFs[last]={};}
+  else{st.specName="Spectrum "+juce::String(last+1);st.specColor=last;st.specChan=0;
+   st.specWeight=0;st.specAvg=4;st.specFft=8192;st.specBands=48;
+   specCardRunning[last]=true;specSmooth[last].clear();}
   int mx=juce::jmax(specEngineCount,tfEngineCount);
-  if(tfSelBox.getSelectedId()>mx)tfSelBox.setSelectedId(mx,juce::dontSendNotification);
+  if(tfSelBox.getSelectedId()>mx)tfSelBox.setSelectedId(juce::jmax(1,mx),juce::dontSendNotification);
  }
  syncEngineCount();refreshEngineCards();resized();repaint();saveSettings();
  result.setText(juce::String::fromUTF8("Đã xóa engine ")+gone,juce::dontSendNotification);}
 void MainComponent::syncEngineCount(){
  engineCount=juce::jlimit(1,4,juce::jmax(specEngineCount,tfEngineCount));
+ if(tfSelBox.getSelectedId()>engineCount)tfSelBox.setSelectedId(engineCount,juce::dontSendNotification);
+ if(tfSelBox.getSelectedId()<1)tfSelBox.setSelectedId(1,juce::dontSendNotification);
  engineBox.setSelectedId(engineCount,juce::dontSendNotification);}
 void MainComponent::refreshEngineCards(){
  static const juce::Colour cols[4]={juce::Colour(0xffe91e63),juce::Colour(0xff39ff14),
@@ -2418,6 +2435,7 @@ void MainComponent::createSpectrumEngine(const juce::String&name,int deviceIdx,i
  auto&st=engine.tfSettings[i];
  st.specName=name.isNotEmpty()?name:("Spectrum "+juce::String(i+1));
  st.specChan=juce::jlimit(0,1,ch);st.specColor=i;st.specAvg=avg?16:1;st.specBands=48;
+ st.specWeight=0;st.specFft=8192;specSmooth[i].clear();traceDbOffset[i]=0;
  if(deviceIdx>=0&&deviceIdx<(int)devices.size()){
   st.deviceId=devices[(size_t)deviceIdx].id;
   backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);
@@ -2434,6 +2452,7 @@ void MainComponent::createTfEngine(const juce::String&name,int deviceIdx,int mea
  tfNames[i]=name.isNotEmpty()?name:("TF"+juce::String(i+1));
  st.meaCh=juce::jlimit(0,1,mea);st.refCh=juce::jlimit(0,1,ref);
  st.avgDepth=avg?16:6;st.enabled=true;tfColors[i]=i;
+ st.delayMs=0;st.bandsPerOctave=6;st.phaseBandsPerOctave=12;lastTFs[i]={};
  if(st.specName.isEmpty())st.specName=tfNames[i]+" Spectrum";
  if(deviceIdx>=0&&deviceIdx<(int)devices.size()){
   st.deviceId=devices[(size_t)deviceIdx].id;
@@ -2518,16 +2537,27 @@ void MainComponent::showIoConfig(int initialTab){
   // Chi mo lai khi thiet bi/backend/rate/buffer doi; sua ten/trim/preset
   // khong duoc mo lai thiet bi (mat dong bo, giat tieng).
   if(mappedIn<0||mappedOut<0){
-   status.setText(juce::String::fromUTF8("I-O chưa đủ cặp thu/phát cùng một soundcard — tick đủ Input và Output của cùng thiết bị, rồi bấm Chạy"),juce::dontSendNotification);
-   result.setText(status.getText(),juce::dontSendNotification);}
+   engine.stop(); // thieu cap: dung engine cu, khong de do tiep cong cu im lang
+   status.setText(juce::String::fromUTF8("I-O chưa đủ cặp thu/phát cùng một soundcard — đã dừng engine cũ. Tick đủ Input và Output của cùng thiết bị, rồi bấm Chạy"),juce::dontSendNotification);
+   result.setText(status.getText(),juce::dontSendNotification);updateButtons();}
   if(mappedIn>=0&&mappedOut>=0){
    bool same=engine.isOpen()
     &&engine.openConfig().input.id==devices[(size_t)mappedIn].id
     &&engine.openConfig().output.id==devices[(size_t)mappedOut].id
     &&engine.openConfig().sampleRate==rateBox.getText().getIntValue()
     &&engine.openConfig().bufferFrames==bufferBox.getText().getIntValue();
-   if(!same){bool wasRunning=engine.meters().running.load();engine.stop();openSelected();
-    if(wasRunning&&engine.isOpen()){auto r=engine.start();
+   if(!same){bool wasRunning=engine.meters().running.load();
+    auto opened=openSelected(); // khong stop truoc: AudioEngine giu Pink/khoi phuc
+    if(opened.failed()){
+     // Giu nguyen thong bao loi + khoi phuc, khong ghi de bang start thanh cong.
+     juce::String msg=opened.getErrorMessage();
+     if(wasRunning&&engine.isOpen()&&!engine.meters().running.load()){
+      auto r=engine.start();
+      msg+=r.wasOk()?juce::String::fromUTF8(" — thiết bị cũ đang chạy lại")
+                    :juce::String::fromUTF8(" — chạy lại thiết bị cũ lỗi: ")+r.getErrorMessage();}
+     status.setText(msg,juce::dontSendNotification);
+     result.setText(msg,juce::dontSendNotification);updateButtons();}
+    else if(wasRunning){auto r=engine.start();
      status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
      result.setText(status.getText(),juce::dontSendNotification);updateButtons();}}}};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
@@ -2682,10 +2712,11 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
 }
 void MainComponent::refreshDevices(){
  // Giu lua chon theo id qua lam moi/rut-cam; khong nhay sang thiet bi khac.
- juce::String prevInId,prevOutId;
+ juce::String prevInId,prevOutId,prevInName,prevOutName; int prevBackend=-1;
  {int pi=inputBox.getSelectedId()-1,po=outputBox.getSelectedId()-1;
-  if(pi>=0&&pi<(int)devices.size())prevInId=devices[(size_t)pi].id;
-  if(po>=0&&po<(int)devices.size())prevOutId=devices[(size_t)po].id;}
+  if(pi>=0&&pi<(int)devices.size()){prevInId=devices[(size_t)pi].id;prevInName=devices[(size_t)pi].name;prevBackend=(int)devices[(size_t)pi].backend;}
+  if(po>=0&&po<(int)devices.size()){prevOutId=devices[(size_t)po].id;prevOutName=devices[(size_t)po].name;
+   if(prevBackend<0)prevBackend=(int)devices[(size_t)po].backend;}}
  devices=engine.listAllDevices(); inputBox.clear(juce::dontSendNotification); outputBox.clear(juce::dontSendNotification);
  auto wanted=(mn::BackendKind)juce::jlimit(0,3,backendBox.getSelectedId()-1);
  for(size_t i=0;i<devices.size();++i){auto&d=devices[i]; if(d.backend!=wanted) continue;
@@ -2699,7 +2730,15 @@ void MainComponent::refreshDevices(){
   return false;};
  bool inOk=prevInId.isNotEmpty()&&selectId(inputBox,prevInId,true);
  bool outOk=prevOutId.isNotEmpty()&&selectId(outputBox,prevOutId,false);
+ // Doi backend chu dong khong phai mat thiet bi: bo chon cu, chon cap mac dinh.
+ if(prevBackend>=0&&prevBackend!=(int)wanted){prevInId={};prevOutId={};}
  bool hadPrev=prevInId.isNotEmpty()||prevOutId.isNotEmpty();
+ juce::String lostMsg;
+ if(hadPrev&&(!inOk||!outOk))
+  lostMsg=juce::String::fromUTF8("Thiết bị đã mất/rút: ")
+   +(!inOk?prevInName+juce::String::fromUTF8(" (thu) "):juce::String())
+   +(!outOk?prevOutName+juce::String::fromUTF8(" (phát)"):juce::String())
+   +juce::String::fromUTF8(" — cắm lại rồi bấm Làm mới, chọn lại I-O, bấm Chạy");
  if(hadPrev&&(!inOk||!outOk)){
   if(!inOk)inputBox.setSelectedId(0,juce::dontSendNotification);
   if(!outOk)outputBox.setSelectedId(0,juce::dontSendNotification);
@@ -2729,22 +2768,27 @@ void MainComponent::refreshDevices(){
  if(!hadPrev&&outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
  int inCount=0,outCount=0;
  for(auto&d:devices)if(d.backend==wanted){if(d.inputChannels>0)++inCount;if(d.outputChannels>0)++outCount;}
- if(!engine.meters().running.load())
+ if(lostMsg.isNotEmpty()){status.setText(lostMsg,juce::dontSendNotification);
+  result.setText(lostMsg,juce::dontSendNotification);}
+ else if(!engine.meters().running.load())
   status.setText(mn::backendName(wanted)+juce::String::fromUTF8(": thấy ")+juce::String(inCount)
    +juce::String::fromUTF8(" thu / ")+juce::String(outCount)+juce::String::fromUTF8(" phát")
    +(inCount==0||outCount==0?juce::String::fromUTF8(" — kiểm tra USB/driver, thử backend khác"):juce::String()),
    juce::dontSendNotification);
 }
-void MainComponent::openSelected(){
+juce::Result MainComponent::openSelected(){
  int inIdx=inputBox.getSelectedId()-1,outIdx=outputBox.getSelectedId()-1;
  if(inIdx<0||outIdx<0||inIdx>=(int)devices.size()||outIdx>=(int)devices.size()){
-  status.setText(juce::String::fromUTF8("Chưa chọn đủ thiết bị thu/phát"),juce::dontSendNotification);return;}
+  status.setText(juce::String::fromUTF8("Chưa chọn đủ thiết bị thu/phát"),juce::dontSendNotification);
+  result.setText(status.getText(),juce::dontSendNotification);
+  return juce::Result::fail(status.getText());}
  mn::StreamConfig cfg; cfg.input=devices[(size_t)inIdx]; cfg.output=devices[(size_t)outIdx];
  // Mot thiet bi chung: khai cong moi o I-O thi moi engine theo cong moi,
  // khong de engine san (deviceId cu) chan mo thiet bi trong im lang.
  for(int i=0;i<4;++i)engine.tfSettings[i].deviceId=cfg.input.id;
  cfg.sampleRate=rateBox.getText().getIntValue(); cfg.bufferFrames=bufferBox.getText().getIntValue();
  auto r=engine.open(cfg); status.setText(r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage(),juce::dontSendNotification); result.setText(status.getText(),juce::dontSendNotification); updateButtons();
+ return r;
 }
 void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; if(lastHist!=capture.history.size()){lastHist=capture.history.size();rebuildTraceList();}
  pinkButton.setButtonText(engine.pinkEnabled()?juce::String::fromUTF8("Tắt Pink")
