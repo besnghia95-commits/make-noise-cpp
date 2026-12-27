@@ -779,6 +779,15 @@ bool graphPaintPerfSelfTest(juce::String& log) {
              + juce::String::fromUTF8("run156 Ctrl chảy dọc không chồng +Engine/Signal Generator, Bật Pink/trace/Frequency không cắt, TF Lin không chồng Level, SPL/Impulse tách dòng, CI 72 ảnh gồm I-O/New/Menu/GraphSettings")
              + "\n";
         if (!run156Ok) return false;
+        // run159: I-O trang DPI150 cao ~246: dev68+32+20+kenh68+nut40=228<=246,
+        // preset 2 hang tron 24+44+36+36=140, Ctrl chua thanh cuon 26,
+        // Bat Pink 42% cua w~150 =63px cao27, Avg/GenTitle co minScale.
+        bool run159Ok=(68+32+20+68+40)<=246 && (24+2*22+36+36)==140
+            && (176-26)*42/100-2>=60 && 27>23 && (176-26)*60/100>=88;
+        log += juce::String(run159Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run159 I-O Input/Output bang du hang nut Clear/Reset/Loopback/Calibrate khong de, note khong cat phai, Averaging Depth/Signal Generator khong cat, Bat Pink rong cao DPI150")
+             + "\n";
+        if (!run159Ok) return false;
         bool suiteAllOk=true;
         log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";

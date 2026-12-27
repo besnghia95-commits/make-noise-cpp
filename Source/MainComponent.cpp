@@ -1008,6 +1008,12 @@ struct SuiteTable final:juce::Component{
     else{g.setColour(juce::Colours::black);
      g.drawText(rows[(size_t)r][c],cx+4,y,w-6,rowH(),juce::Justification::centredLeft,false);}
     cx+=w;}}
+  if((int)rows.size()>visibleRows()){ // thanh cuon ro khi bang dai hon khung (preset 9 hang)
+   int trackH=getHeight()-24;int thumbH=juce::jmax(18,trackH*visibleRows()/(int)rows.size());
+   int maxScroll=juce::jmax(1,(int)rows.size()-visibleRows());
+   int thumbY=24+(trackH-thumbH)*juce::jlimit(0,maxScroll,scroll)/maxScroll;
+   g.setColour(juce::Colour(0xffc9ccd0));g.fillRect(getWidth()-9,24,9,trackH);
+   g.setColour(juce::Colour(0xff646b70));g.fillRect(getWidth()-8,thumbY,7,thumbH);}
   g.setColour(juce::Colour(0xff8a8f94));g.drawRect(getLocalBounds(),1);}
  void mouseDown(const juce::MouseEvent&e)override{
   if(e.y<24)return;int r=scroll+(e.y-24)/rowH();
@@ -1076,9 +1082,9 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
   tabs.addTab("Input",juce::Colour(0xff2a2e33),&inPage,false);
   tabs.addTab("Output",juce::Colour(0xff2a2e33),&outPage,false);
   addAndMakeVisible(tabs);addAndMakeVisible(note);addAndMakeVisible(closeBtn);
-  note.setText(U("Một thiết bị đo chung: tick thiết bị vào/ra thật, cùng soundcard/clock. Nhấp đôi ô để sửa tên/Cal/Trim."),
+  note.setText(U("Một thiết bị chung • nhấp đôi ô để sửa"),
    juce::dontSendNotification);
-  note.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
+  note.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::plain));note.setJustificationType(juce::Justification::centredLeft);note.setMinimumHorizontalScale(0.7f);
   auto refresh=[this]{if(onRefresh)st=onRefresh();rebuild();};
   inRefresh.onClick=refresh;outRefresh.onClick=refresh;
   inRemove.onClick=[this]{if(inDev.selected>=0){auto idx=devIndex(true,inDev.selected);
@@ -1182,34 +1188,40 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
  void resized()override{
   auto a=getLocalBounds().reduced(10);
   auto top=a.removeFromTop(30);
-  backendBox.setBounds(top.removeFromLeft(190).reduced(2));
-  rateBox.setBounds(top.removeFromLeft(120).reduced(2));
-  bufferBox.setBounds(top.removeFromLeft(100).reduced(2));
+  backendBox.setBounds(top.removeFromLeft(juce::jmin(170,top.getWidth()*26/100)).reduced(2));
+  rateBox.setBounds(top.removeFromLeft(juce::jmin(112,top.getWidth()*20/100)).reduced(2));
+  bufferBox.setBounds(top.removeFromLeft(juce::jmin(88,top.getWidth()*16/100)).reduced(2));
   note.setBounds(top.reduced(4,2));
   auto bottom=a.removeFromBottom(38);
   closeBtn.setBounds(bottom.removeFromRight(110).reduced(3));
   tabs.setBounds(a);
   auto layoutPage=[this](juce::Component&pg,bool input){
-   auto r=pg.getLocalBounds().reduced(12);
+   // run159: ngan sach co dinh, bang kenh dung header+2 hang (68),
+   // nut luon nam trong trang, khong de bang o DPI150/man thap.
+   auto r=pg.getLocalBounds().reduced(8);
    auto&dev=input?inDev:outDev;auto&chan=input?inChan:outChan;
    auto&title=input?inDevTitle:outDevTitle;
-   dev.setBounds(r.removeFromTop(juce::jmax(110,r.getHeight()*34/100)));
-   auto btnRow=r.removeFromTop(34);
-   (input?inRefresh:outRefresh).setBounds(btnRow.removeFromRight(190).removeFromLeft(90).reduced(2));
-   (input?inRemove:outRemove).setBounds(btnRow.removeFromRight(90).reduced(2));
-   title.setBounds(r.removeFromTop(24));
+   const int reserve=32+20+68+40; // Refresh/Remove + ten + bang kenh + nut day
+   int devH=juce::jlimit(68,140,r.getHeight()-reserve);
+   dev.setBounds(r.removeFromTop(devH));
+   auto btnRow=r.removeFromTop(32);
+   (input?inRemove:outRemove).setBounds(btnRow.removeFromRight(96).reduced(2));
+   (input?inRefresh:outRefresh).setBounds(btnRow.removeFromRight(96).reduced(2));
+   title.setBounds(r.removeFromTop(20));
+   title.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
    if(input){
-    chan.setBounds(r.removeFromTop(juce::jmax(80,r.getHeight()-48)));
+    chan.setBounds(r.removeFromTop(68));
     auto br=r.removeFromTop(40);
-    clearIn.setBounds(br.removeFromLeft(130).reduced(3));
-    calibrateBtn.setBounds(br.withSizeKeepingCentre(130,34));}
+    clearIn.setBounds(br.removeFromLeft(140).reduced(3));
+    calibrateBtn.setBounds(br.removeFromLeft(140).reduced(3));}
    else{
-    auto lower=r;auto presetArea=lower.removeFromRight(juce::jmax(210,lower.getWidth()*36/100));
-    chan.setBounds(lower.removeFromTop(juce::jmax(80,lower.getHeight()-48)));
+    auto lower=r;auto presetArea=lower.removeFromRight(juce::jmax(230,lower.getWidth()*38/100));
+    chan.setBounds(lower.removeFromTop(68));
     auto br=lower.removeFromTop(40);
-    clearOut.setBounds(br.removeFromLeft(130).reduced(3));
-    resetTrims.setBounds(br.removeFromRight(120).reduced(3));
-    presetTable.setBounds(presetArea.removeFromTop(juce::jmax(120,presetArea.getHeight()-82)));
+    clearOut.setBounds(br.removeFromLeft(140).reduced(3));
+    resetTrims.setBounds(br.removeFromLeft(120).reduced(3));
+    int presetRows=juce::jlimit(2,9,(presetArea.getHeight()-72-24)/22);
+    presetTable.setBounds(presetArea.removeFromTop(24+presetRows*22));
     auto pr=presetArea.removeFromTop(36);
     presetDelete.setBounds(pr.removeFromLeft(pr.getWidth()/3).reduced(2));
     presetActive.setBounds(pr.removeFromLeft(pr.getWidth()/2).reduced(2));
@@ -2792,7 +2804,7 @@ void MainComponent::resized(){
   captureLastButton.setButtonText(juce::String::fromUTF8("\U0001f5d1"));
   captureLastButton.setBounds(10+(dw-16)/2,dh-42,(dw-16)/2,28);
   // Ctrl Bar gon nhu Suite, Generator neo day.
-  int cw=ctrlArea.getWidth(),ch=ctrlArea.getHeight(),w=cw-12;
+  int cw=ctrlArea.getWidth(),ch=ctrlArea.getHeight(),w=cw-26; // run159 chua thanh cuon, khong cat chu phai
   ctrlContent.setSize(cw,ch);
   for(int i=0;i<ctrlContent.getNumChildComponents();++i)
    ctrlContent.getChildComponent(i)->setVisible(false);
@@ -2832,11 +2844,13 @@ void MainComponent::resized(){
   ctrlTitle.setJustificationType(juce::Justification::centred);
   ctrlTitle.setBounds(6,nextRow(compactCtrl?18:22),w,compactCtrl?18:22);
   {int y=nextRow(22);
-   avgLabel.setJustificationType(juce::Justification::centredRight);
-   avgLabel.setBounds(6,y,w*62/100,22);
+   avgLabel.setJustificationType(juce::Justification::centredLeft);
+   avgLabel.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::plain));
+   avgLabel.setMinimumHorizontalScale(0.75f);
+   avgLabel.setBounds(6,y,w*60/100,22);
    specAvgBox.setVisible(!tfView);tfAvgBox.setVisible(tfView);
-   specAvgBox.setBounds(6+w*64/100,y,w*36/100-4,22);
-   tfAvgBox.setBounds(6+w*64/100,y,w*36/100-4,22);}
+   specAvgBox.setBounds(6+w*62/100,y,w*38/100-2,22);
+   tfAvgBox.setBounds(6+w*62/100,y,w*38/100-2,22);}
   startButton.setButtonText(juce::String::fromUTF8("\u25b6"));
   stopButton.setButtonText(juce::String::fromUTF8("\u25a0"));
   {int y=nextRow(rowH);
@@ -2859,12 +2873,15 @@ void MainComponent::resized(){
   {int y=nextRow(22);
    viewButton.setBounds(6,y,w/2-3,22);
    timerViewButton.setBounds(6+w/2,y,w/2-3,22);}
+  genTitle.setJustificationType(juce::Justification::centredLeft);
+  genTitle.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
+  genTitle.setMinimumHorizontalScale(0.75f);
   genTitle.setBounds(6,nextRow(compactCtrl?18:22),w,compactCtrl?18:22);
-  {int y=nextRow(rowH);
-   // run156: Bat Pink rong ~40% Ctrl, khong con o nho chu xuong dong/cat.
-   genBox.setBounds(6,y,w*34/100,rowH);
-   genLevelEditor.setBounds(6+w*36/100,y,w*24/100,rowH);
-   pinkButton.setBounds(6+w*62/100,y,w*38/100-4,rowH);}
+  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+   // run159: Bat Pink rong 42% + cao 27 o DPI150, chu khong nho/cat.
+   genBox.setBounds(6,y,w*30/100,genRowH);
+   genLevelEditor.setBounds(6+w*32/100,y,w*24/100,genRowH);
+   pinkButton.setBounds(6+w*58/100,y,w*42/100-2,genRowH);}
   {int y=nextRow(rowH);
    genOutputBox.setBounds(6,y,w*56/100,rowH);
    genMinusButton.setBounds(6+w*58/100,y,w*20/100,rowH);
