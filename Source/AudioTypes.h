@@ -73,6 +73,11 @@ inline bool samePhysicalDevice(const DeviceInfo& a,const DeviceInfo& b){
  if(a.backend!=b.backend) return false;
  if(a.backend==BackendKind::Asio) return a.id==b.id;
  if(strongIdentity(a)&&strongIdentity(b)) return a.identity==b.identity;
+ // Identity phan cung khac (khong phai model WinMM, khong GUID 0):
+ // khac nhau la khac chiec/clock, chan du ten model trung.
+ auto hwId=[](const DeviceInfo&d){return d.identity.isNotEmpty()
+  &&!d.identity.startsWith("winmm:")&&!isZeroGuidIdentity(d.identity);};
+ if(hwId(a)&&hwId(b)) return a.identity==b.identity;
  // WinMM khong con identity wMid/wPid (ba86420): chi khop ten chat +
  // kiem mo ho trong danh sach that (findPairedDevice/validateDevicePair).
  // Identity WASAPI GUID toan 0 = rong, khong chung minh cung chiec.
