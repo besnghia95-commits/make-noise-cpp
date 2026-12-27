@@ -23,7 +23,7 @@ juce_generate_juce_header(MakeNoiseStage1)
 target_sources(MakeNoiseStage1 PRIVATE
   Source/Main.cpp Source/MainComponent.cpp Source/CommandBar.cpp Source/UiTheme.cpp Source/MenuBuilder.cpp Source/GraphPaint.cpp Source/Stage5.cpp Source/Stage6.cpp Source/Stage7.cpp Source/Stage8.cpp Source/Stage9.cpp Source/SettingsStore.cpp Source/CaptureStore.cpp Source/AudioEngine.cpp
   Source/WinMmBackend.cpp Source/WasapiBackend.cpp Source/AsioBackend.cpp
-  Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp Source/TFEngine.cpp) # PinkNoise header-only
+  Source/LoopbackAnalyzer.cpp Source/SpectrumEngine.cpp Source/TFEngine.cpp Source/LiveIR.cpp) # PinkNoise header-only
 # ASIO SDK (Steinberg, downloaded separately - not redistributed in this repo).
 # Pass -DASIO_SDK_PATH=<sdk root containing common/iasiodrv.h> (CI does this).
 set(ASIO_SDK_PATH "" CACHE PATH "Root of Steinberg ASIO SDK (contains common/iasiodrv.h)")
