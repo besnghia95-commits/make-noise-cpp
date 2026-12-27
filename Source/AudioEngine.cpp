@@ -56,7 +56,10 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  for(int i=0;i<frames;++i){
   peakL=juce::jmax(peakL,std::abs(inL[i])); peakR=juce::jmax(peakR,std::abs(inR[i]));
   sumL+=(double)inL[i]*inL[i]; sumR+=(double)inR[i]*inR[i];
-  float s=on?gen.next(config.sampleRate):0.0f; int om=genOutMask.load(); outL[i]=(om&1)?s:0.0f; outR[i]=(om&2)?s:0.0f;
+  float s=on?gen.next(config.sampleRate):0.0f; int om=genOutMask.load();
+  float gL=(float)std::pow(10.0,trimDb[0].load()/20.0),gR=(float)std::pow(10.0,trimDb[1].load()/20.0);
+  outL[i]=((om&1)?s:0.0f)*gL; outR[i]=((om&2)?s:0.0f)*gR;
+  if(loopbackOn.load()){outR[i]=s*gR;} // Make Noise Loopback: Ref phai la tin hieu phat goc
   outPeakL=juce::jmax(outPeakL,std::abs(outL[i])); outPeakR=juce::jmax(outPeakR,std::abs(outR[i]));
  }
  meter.inPeakL=peakL; meter.inPeakR=peakR;

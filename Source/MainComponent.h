@@ -8,6 +8,32 @@
 #include "Stage8.h"
 #include "Stage9.h"
 #include <atomic>
+// The engine o Ctrl Bar nhu anh Suite: cham mau, ten, nut chay, vach muc, vien do khi chon.
+struct EngineCard final:juce::Component{
+ juce::String name; juce::Colour colour{0xff39ff14};
+ bool selected=false,running=false; float level=0.0f;
+ std::function<void()> onSelect,onPlay;
+ void paint(juce::Graphics&g)override{
+  auto a=getLocalBounds();
+  g.setColour(juce::Colour(0xff2a2e33));g.fillRoundedRectangle(a.toFloat(),4.0f);
+  if(selected){g.setColour(juce::Colour(0xffe91e63));g.drawRoundedRectangle(a.toFloat().reduced(1.0f),4.0f,2.0f);}
+  g.setColour(colour);g.fillEllipse(8.0f,7.0f,16.0f,16.0f);
+  g.setColour(juce::Colours::white);g.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::plain));
+  g.drawText(name,a.reduced(30,4).withTrimmedRight(30),juce::Justification::centredLeft,false);
+  g.setColour(running?juce::Colour(0xff39ff14):juce::Colour(0xff9aa3ab));
+  auto tri=a.removeFromRight(28).reduced(7,9);
+  juce::Path p;if(running){p.addRectangle(tri.toFloat());}
+  else{p.startNewSubPath((float)tri.getX(),(float)tri.getY());
+   p.lineTo((float)tri.getRight(),(float)tri.getCentreY());
+   p.lineTo((float)tri.getX(),(float)tri.getBottom());p.closeSubPath();}
+  g.fillPath(p);
+  auto bar=getLocalBounds().reduced(6,3).removeFromBottom(5);
+  g.setColour(juce::Colours::black);g.fillRect(bar);
+  g.setColour(colour);g.fillRect(bar.withWidth((int)(bar.getWidth()*juce::jlimit(0.0f,1.0f,level))));}
+ void mouseDown(const juce::MouseEvent&e)override{
+  if(e.x>getWidth()-30){if(onPlay)onPlay();}
+  else if(onSelect)onSelect();}
+};
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
@@ -82,6 +108,19 @@ private:
  juce::ComboBox genOutputBox; juce::Label readoutUnit,readoutMax,avgLabel,genTitle,timerLabel,searchIcon;
  bool displayPaused=false,showTimer=false; double timerStartSec=0,timerElapsedSec=0,readoutPeakMax=0;
  void showIoConfig(); void styleGraphCombos();
+ void showNewSpectrum(bool avg); void showNewTf(bool avg);
+ void createSpectrumEngine(const juce::String& name,int deviceIdx,int ch,bool avg);
+ void createTfEngine(const juce::String& name,int deviceIdx,int mea,int ref,bool avg);
+ void refreshEngineCards(); void syncEngineCount();
+ void showManageConfigurations(); void showMeasurementConfig();
+ void showSplConfig(); void showCommandBarConfig(); void showAmplitudeCalibration();
+ EngineCard specCards[4],tfCards[4];
+ int specEngineCount=1,tfEngineCount=1;
+ bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
+ juce::TextButton trackButton{"Track"};
+ juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
+ double calOffsetCh[2]{0,0}; bool inChanUse[2]{true,true},outChanUse[2]{true,true};
+ juce::String outputPresetNames[9]; int activeOutputPreset=0;
  juce::String tfCursorText(double hz);
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

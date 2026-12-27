@@ -14,6 +14,7 @@ struct MenuState {
     std::vector<juce::String> backendItems, genItems, octItems, weightItems, fftItems;
     int backendId = 1, genId = 1, octId = 1, weightId = 1, fftId = 1;
     int engineCount = 1, mode = 0;   // mode: 0 Real Time, 1 Impulse, 2 SPL
+    int specEngineCount = 1, tfEngineCount = 1, tabCount = 1;
     bool tfEnabled = true, pinkOn = false;
     bool showData = true, showCtrl = true, showTab = true, showCommand = true;
     bool tfView = false, showMeters = true, lightSkin = false;

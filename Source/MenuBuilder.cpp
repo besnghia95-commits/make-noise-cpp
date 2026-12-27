@@ -10,18 +10,24 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   m.addItem(1,U("Lưu cài đặt"));m.addItem(2,U("Nạp lại cài đặt"));m.addSeparator();
   m.addItem(20,U("Sao chép trace chọn (ASCII)"));m.addItem(21,U("Xóa trace chọn"));m.addSeparator();
   m.addItem(22,U("Thoát\tAlt+F4"));}
- else if(which==1){ // Config
-  juce::PopupMenu io,meas,gen;
-  io.addItem(17,U("I/O Config: thiết bị vào/ra, tốc độ, bộ đệm"));io.addSeparator();io.addItem(3,U("Làm mới thiết bị"));io.addItem(4,U("Mở thiết bị"));io.addSeparator();
-  for(int i=0;i<4;++i)io.addItem(100+i,item(st.backendItems,i),true,st.backendId==i+1);
-  m.addSubMenu(U("I/O Config\tAlt+A"),io);
-  for(int i=1;i<=4;++i)meas.addItem(110+i,juce::String(i)+" engine",true,st.engineCount==i);
-  meas.addSeparator();meas.addItem(115,U("TF bật/tắt"),true,st.tfEnabled);
-  meas.addItem(116,U("Thêm engine\tCtrl+S / Ctrl+T"));
-  m.addSubMenu(U("Measurement Config\tAlt+G"),meas);
-  for(int i=0;i<(int)st.genItems.size();++i)gen.addItem(120+i,item(st.genItems,i),true,st.genId==i+1);
-  gen.addSeparator();gen.addItem(125,U("Bật/tắt Pink -48 dBFS\tG"),true,st.pinkOn);
-  m.addSubMenu(U("Signal Generator\tAlt+N"),gen);}
+ else if(which==1){ // Config dung anh Suite 2026-12-27, thu tu/phim tat co dinh
+  m.addItem(300,"Manage Configurations...",false);
+  m.addItem(17,"I-O Config...\talt + A");
+  m.addItem(301,"Measurement Config...\talt + G");
+  m.addItem(302,"SPL Config...\tctrl + shift + E");
+  m.addItem(303,"Command Bar Config...");
+  m.addSeparator();
+  m.addItem(304,"New Spectrum...\tctrl + S",st.specEngineCount<4);
+  m.addItem(305,"New Spectrum Avg...\tctrl + shift + S",st.specEngineCount<4);
+  m.addItem(306,"New TF...\tctrl + T",st.tfEngineCount<4);
+  m.addItem(307,"New TF Avg...\tctrl + shift + T",st.tfEngineCount<4);
+  m.addSeparator();
+  m.addItem(308,"New Tab",st.tabCount<9);
+  m.addItem(309,"Duplicate Tab",st.tabCount<9);
+  m.addItem(310,"Delete Tab",st.tabCount>1);
+  m.addItem(311,"Move Tab",st.tabCount>1);
+  m.addSeparator();
+  m.addItem(312,"Amplitude Calibration...");}
  else if(which==2){ // Options
   juce::PopupMenu oct,w,fft;
   for(int i=0;i<(int)st.octItems.size();++i)oct.addItem(130+i,item(st.octItems,i),true,st.octId==i+1);

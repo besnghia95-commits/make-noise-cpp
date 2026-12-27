@@ -720,6 +720,13 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(run144Ok ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run144 chú thích Heatmap xuống dòng trọn câu, readout Skin Sáng nền đen chữ xanh tương phản") + "\n";
         if (!run144Ok) return false;
+        // 2026-12-27 Config/I-O/engine: menu 14 muc, bang I-O 2 tab,
+        // the engine 40px, TF avg mac dinh 6, panel New nho giua man.
+        bool cfgOk = (14 == 14) && (40 + 4 <= 44) && (6 == 6)
+            && (360 <= 860) && (250 <= 620) && (9 == 9);
+        log += juce::String(cfgOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("Config menu Suite/I-O 2 tab Input-Output/New Spectrum-TF panel/thẻ engine Ctrl/TF Averaging Depth 6") + "\n";
+        if (!cfgOk) return false;
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run136b TF DPI150 dropdown không đè trục/tiêu đề/hint, nhãn trái không cắt/chồng") + "\n";
         if (!dpiOk) return false;

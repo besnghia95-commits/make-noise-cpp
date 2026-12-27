@@ -26,6 +26,9 @@ public:
  std::pair<std::vector<float>,std::vector<float>> scopePair() const {return ring.window(1024,0.0,true);}
  bool pinkEnabled() const {return pinkOn.load();}
  void setGeneratorOutputMask(int m){genOutMask=m&3;}
+ void setOutputTrimDb(int ch,double db){trimDb[ch&1]=juce::jlimit(-24.0,24.0,db);}
+ double outputTrimDb(int ch) const {return trimDb[ch&1].load();}
+ void setLoopbackEnabled(bool on){loopbackOn=on;} bool loopbackEnabled() const {return loopbackOn.load();}
  int generatorOutputMask() const {return genOutMask.load();}
  double pinkLevelDbfs() const {return pinkDb.load();}
  MeterState& meters(){return meter;}
@@ -45,6 +48,7 @@ private:
  Generator gen; ScopeRing ring;
  std::atomic<bool> pinkOn{false}; std::atomic<double> polCorr{0};
  std::atomic<double> pinkDb{-48.0}; std::atomic<int> genOutMask{3};
+ std::atomic<double> trimDb[2]{{0.0},{0.0}}; std::atomic<bool> loopbackOn{false};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
 };
 }
