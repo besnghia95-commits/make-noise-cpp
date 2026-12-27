@@ -1068,7 +1068,14 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
   for(auto*b:{&backendBox,&rateBox,&bufferBox})addAndMakeVisible(b);
   backendBox.setTooltip(U("Đường âm thanh (API/driver)"));
   rateBox.setTooltip(U("Tốc độ lấy mẫu"));bufferBox.setTooltip(U("Bộ đệm (mẫu)"));
-  backendBox.onChange=[this]{st.backendId=backendBox.getSelectedId();apply();rebuild();};
+  backendBox.onChange=[this]{st.backendId=backendBox.getSelectedId();
+   auto want=(mn::BackendKind)(st.backendId-1);
+   if(st.inIdx<0||st.inIdx>=(int)st.devices.size()||st.devices[(size_t)st.inIdx].backend!=want){
+    st.inIdx=-1;st.outIdx=-1;
+    for(size_t i=0;i<st.devices.size();++i)if(st.devices[i].backend==want&&st.devices[i].inputChannels>0){
+     int pair=mn::findPairedDevice(st.devices,(int)i,false);
+     if(pair>=0){st.inIdx=(int)i;st.outIdx=pair;break;}}}
+   apply();rebuild();};
   rateBox.onChange=[this]{st.rateId=rateBox.getSelectedId();apply();};
   bufferBox.onChange=[this]{st.bufferId=bufferBox.getSelectedId();apply();};
   for(auto*c:{(juce::Component*)&inDev,(juce::Component*)&inChan,(juce::Component*)&inDevTitle,
@@ -1107,13 +1114,14 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
   inDev.onTick=[this](int r){int idx=devIndex(true,r);if(idx<0)return;
    st.inIdx=inDev.ticks[(size_t)r]?idx:-1;
-   if(idx>=0){st.backendId=(int)st.devices[(size_t)idx].backend+1;
-    if(st.devices[(size_t)idx].outputChannels>0)st.outIdx=idx;}
+   if(st.inIdx>=0){st.backendId=(int)st.devices[(size_t)idx].backend+1;
+    // Ghep phat cung soundcard/clock, khong giu phat cua backend cu.
+    st.outIdx=mn::findPairedDevice(st.devices,idx,false);}
    apply();rebuild();};
   outDev.onTick=[this](int r){int idx=devIndex(false,r);if(idx<0)return;
    st.outIdx=outDev.ticks[(size_t)r]?idx:-1;
-   if(idx>=0){st.backendId=(int)st.devices[(size_t)idx].backend+1;
-    if(st.devices[(size_t)idx].inputChannels>0&&st.inIdx<0)st.inIdx=idx;}
+   if(st.outIdx>=0){st.backendId=(int)st.devices[(size_t)idx].backend+1;
+    st.inIdx=mn::findPairedDevice(st.devices,idx,true);}
    apply();rebuild();};
   inDev.onEdit=[this](int,int c,juce::String t){if(c==2){st.friendlyIn=t;apply();rebuild();}};
   outDev.onEdit=[this](int,int c,juce::String t){if(c==2){st.friendlyOut=t;apply();rebuild();}};
@@ -2459,7 +2467,16 @@ void MainComponent::showIoConfig(int initialTab){
   for(int i=0;i<9;++i)outputPresetNames[i]=s.presetNames[i];
   activeOutputPreset=s.activePreset;
   saveSettings();
-  if(!engine.meters().running.load()&&s.inIdx>=0&&s.outIdx>=0)openSelected();};
+  // Chi mo lai khi thiet bi/backend/rate/buffer doi; sua ten/trim/preset
+  // khong duoc mo lai thiet bi (mat dong bo, giat tieng).
+  if(!engine.meters().running.load()&&s.inIdx>=0&&s.outIdx>=0
+     &&s.inIdx<(int)devices.size()&&s.outIdx<(int)devices.size()){
+   bool same=engine.isOpen()
+    &&engine.openConfig().input.id==devices[(size_t)s.inIdx].id
+    &&engine.openConfig().output.id==devices[(size_t)s.outIdx].id
+    &&engine.openConfig().sampleRate==rateBox.getText().getIntValue()
+    &&engine.openConfig().bufferFrames==bufferBox.getText().getIntValue();
+   if(!same)openSelected();}};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
  o.dialogTitle="I-O Config";
  o.dialogBackgroundColour=lightSkin?juce::Colour(0xffe8eaec):juce::Colour(0xff202326);
@@ -2611,22 +2628,53 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
   default:return false;}
 }
 void MainComponent::refreshDevices(){
- devices=engine.listAllDevices(); inputBox.clear(); outputBox.clear();
- auto wanted=(mn::BackendKind)(backendBox.getSelectedId()-1); int inId=1,outId=1;
+ // Giu lua chon theo id qua lam moi/rut-cam; khong nhay sang thiet bi khac.
+ juce::String prevInId,prevOutId;
+ {int pi=inputBox.getSelectedId()-1,po=outputBox.getSelectedId()-1;
+  if(pi>=0&&pi<(int)devices.size())prevInId=devices[(size_t)pi].id;
+  if(po>=0&&po<(int)devices.size())prevOutId=devices[(size_t)po].id;}
+ devices=engine.listAllDevices(); inputBox.clear(juce::dontSendNotification); outputBox.clear(juce::dontSendNotification);
+ auto wanted=(mn::BackendKind)juce::jlimit(0,3,backendBox.getSelectedId()-1);
  for(size_t i=0;i<devices.size();++i){auto&d=devices[i]; if(d.backend!=wanted) continue;
   if(d.inputChannels>0) inputBox.addItem(d.name+" ("+juce::String(d.inputChannels)+juce::String::fromUTF8(" vào)"),(int)i+1);
-  if(d.outputChannels>0) outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)i+1);
-  if(d.backend==mn::BackendKind::Asio){inputBox.setSelectedId((int)i+1);outputBox.setSelectedId((int)i+1);} }
+  if(d.outputChannels>0) outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)i+1);}
  tfDeviceBox.clear(juce::dontSendNotification); tfDeviceBox.addItem(juce::String::fromUTF8("Thiết bị chung"),1); tfDeviceBox.setSelectedId(1,juce::dontSendNotification);
+ auto selectId=[this](juce::ComboBox&box,const juce::String&id){
+  for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return true;}
+  return false;};
+ bool inOk=prevInId.isNotEmpty()&&selectId(inputBox,prevInId);
+ bool outOk=prevOutId.isNotEmpty()&&selectId(outputBox,prevOutId);
+ if(!inOk||!outOk){
+  // Mac dinh: cap thu/phat cung soundcard dau tien cua backend dang chon.
+  int pairIn=-1,pairOut=-1;
+  for(size_t i=0;i<devices.size();++i){auto&d=devices[i];
+   if(d.backend!=wanted||d.inputChannels<=0)continue;
+   int pr=mn::findPairedDevice(devices,(int)i,false);
+   if(pr>=0){pairIn=(int)i;pairOut=pr;break;}}
+  if(pairIn>=0){
+   if(!inOk)inputBox.setSelectedId(pairIn+1,juce::dontSendNotification);
+   if(!outOk)outputBox.setSelectedId(pairOut+1,juce::dontSendNotification);
+   // Neu mot phia cu con nhung khong ghep duoc voi phia kia, uu tien cap dung clock.
+   int ci=inputBox.getSelectedId()-1,co=outputBox.getSelectedId()-1;
+   if(ci>=0&&co>=0&&mn::findPairedDevice(devices,ci,false)!=co){
+    inputBox.setSelectedId(pairIn+1,juce::dontSendNotification);
+    outputBox.setSelectedId(pairOut+1,juce::dontSendNotification);}}
+ }
  if(inputBox.getNumItems()==0){inputBox.addItem(
    juce::String::fromUTF8("Chưa thấy thiết bị thu — kiểm tra USB/driver"),999);
   inputBox.setSelectedId(999,juce::dontSendNotification);}
  if(outputBox.getNumItems()==0){outputBox.addItem(
    juce::String::fromUTF8("Chưa thấy thiết bị phát — kiểm tra USB/driver"),999);
   outputBox.setSelectedId(999,juce::dontSendNotification);}
- if(inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0);
- if(outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0);
- status.setText(juce::String::fromUTF8("Đã thấy ")+juce::String((int)devices.size())+juce::String::fromUTF8(" thiết bị/driver. Đường âm thanh: ")+mn::backendName(wanted),juce::dontSendNotification);
+ if(inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0,juce::dontSendNotification);
+ if(outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
+ int inCount=0,outCount=0;
+ for(auto&d:devices)if(d.backend==wanted){if(d.inputChannels>0)++inCount;if(d.outputChannels>0)++outCount;}
+ if(!engine.meters().running.load())
+  status.setText(mn::backendName(wanted)+juce::String::fromUTF8(": thấy ")+juce::String(inCount)
+   +juce::String::fromUTF8(" thu / ")+juce::String(outCount)+juce::String::fromUTF8(" phát")
+   +(inCount==0||outCount==0?juce::String::fromUTF8(" — kiểm tra USB/driver, thử backend khác"):juce::String()),
+   juce::dontSendNotification);
 }
 void MainComponent::openSelected(){
  int inIdx=inputBox.getSelectedId()-1,outIdx=outputBox.getSelectedId()-1;
@@ -2636,7 +2684,7 @@ void MainComponent::openSelected(){
  for(int i=0;i<engineCount;++i)if(engine.tfSettings[i].enabled&&engine.tfSettings[i].deviceId.isNotEmpty()&&engine.tfSettings[i].deviceId!=cfg.input.id){
   status.setText(tfNames[i]+juce::String::fromUTF8(" chọn thiết bị khác thiết bị thu đang mở: khác đồng hồ lấy mẫu, TF không hợp lệ. Chọn lại thiết bị chung cho ")+tfNames[i]+juce::String::fromUTF8(" hoặc tắt TF này."),juce::dontSendNotification);return;}
  cfg.sampleRate=rateBox.getText().getIntValue(); cfg.bufferFrames=bufferBox.getText().getIntValue();
- auto r=engine.open(cfg); status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification); updateButtons();
+ auto r=engine.open(cfg); status.setText(r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage(),juce::dontSendNotification); updateButtons();
 }
 void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; if(lastHist!=capture.history.size()){lastHist=capture.history.size();rebuildTraceList();}
  pinkButton.setButtonText(engine.pinkEnabled()?juce::String::fromUTF8("Tắt Pink")
@@ -2647,7 +2695,12 @@ void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; if(lastH
  startButton.setEnabled(!running); stopButton.setEnabled(running); pauseButton.setEnabled(running);
  addEngineButton.setEnabled(engineCount<4); pinkButton.setEnabled(running); pink24Button.setEnabled(running); analyzeButton.setEnabled(running&&!analyzing.load()); goldenButton.setEnabled(!analyzing.load());
 }
-void MainComponent::timerCallback(){updateButtons();refreshEngineCards();
+void MainComponent::timerCallback(){
+ if(engine.isOpen()&&engine.deviceLost()){
+  engine.close(); updateButtons();
+  status.setText(juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại USB, bấm Làm mới thiết bị, Mở thiết bị, Chạy"),juce::dontSendNotification);
+  result.setText(status.getText(),juce::dontSendNotification);}
+ updateButtons();refreshEngineCards();
  if(showTimer){timerElapsedSec=juce::Time::getMillisecondCounterHiRes()/1000.0-timerStartSec;
   int sec=(int)timerElapsedSec;
   timerLabel.setText(juce::String(sec/60).paddedLeft('0',2)+":"+juce::String(sec%60).paddedLeft('0',2),
@@ -3192,7 +3245,7 @@ void MainComponent::saveSettings(){ if(loadingSettings)return;
 }
 void MainComponent::loadSettings(){ loadingSettings=true;
  auto selectById=[this](juce::ComboBox&box,const juce::String&id){
-  for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
+  for(size_t i=0;i<devices.size();++i)if(devices[i].id==id&&box.indexOfItemId((int)i+1)>=0){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
  auto doc=settingsStore.load();
  if(!doc.exists){persistedLightSkin=false;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:false;loadingSettings=false;applyForcedSkin();return;}
  if(doc.corrupt){settingsCorrupt=true;persistedLightSkin=false;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:false;loadingSettings=false;applyForcedSkin();

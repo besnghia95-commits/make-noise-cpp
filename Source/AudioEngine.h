@@ -43,6 +43,9 @@ public:
  void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
+ bool isOpen() const {return backend!=nullptr;}
+ bool deviceLost() const {return backend&&backend->deviceLost();}
+ const StreamConfig& openConfig() const {return config;}
 private:
  void process(const float*,const float*,float*,float*,int,double);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
@@ -52,4 +55,5 @@ private:
  std::atomic<double> trimDb[2]{{0.0},{0.0}}; std::atomic<bool> loopbackOn{false};
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
 };
+bool audioBackendSelfTest(juce::String& log);
 }

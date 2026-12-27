@@ -20,17 +20,34 @@ public:
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
-  close(); config=cfg; callback=std::move(cb);
+  close(); config=cfg; callback=std::move(cb); lost=false; xruns_=0;
   WAVEFORMATEX fmt{}; fmt.wFormatTag=WAVE_FORMAT_PCM; fmt.nChannels=2; fmt.nSamplesPerSec=(DWORD)cfg.sampleRate;
   fmt.wBitsPerSample=16; fmt.nBlockAlign=4; fmt.nAvgBytesPerSec=fmt.nSamplesPerSec*4;
-  UINT inId=(UINT)cfg.input.id.fromFirstOccurrenceOf(":",false,false).getIntValue();
-  UINT outId=(UINT)cfg.output.id.fromFirstOccurrenceOf(":",false,false).getIntValue();
+  // id dang winmm-in:<index>|<ten>: index phai con dung ten sau rut/cam,
+  // neu khong bao lam moi thay vi mo nham thiet bi khac.
+  auto parseId=[&](const juce::String& id,const char* prefix,UINT count,bool input)->int{
+   if(!id.startsWith(prefix)) return -1;
+   int idx=id.fromFirstOccurrenceOf(":",false,false).getIntValue();
+   if(idx<0||(UINT)idx>=count) return -1;
+   juce::String want=id.fromFirstOccurrenceOf("|",false,false);
+   if(input){WAVEINCAPSW c{}; if(waveInGetDevCapsW((UINT)idx,&c,sizeof(c))!=MMSYSERR_NOERROR||juce::String(c.szPname)!=want) return -1;}
+   else{WAVEOUTCAPSW c{}; if(waveOutGetDevCapsW((UINT)idx,&c,sizeof(c))!=MMSYSERR_NOERROR||juce::String(c.szPname)!=want) return -1;}
+   return idx;};
+  int inIdx=parseId(cfg.input.id,"winmm-in:",waveInGetNumDevs(),true);
+  int outIdx=parseId(cfg.output.id,"winmm-out:",waveOutGetNumDevs(),false);
+  if(inIdx<0||outIdx<0) return juce::Result::fail(juce::String::fromUTF8("Thiết bị WinMM đã rút/đổi thứ tự — bấm Làm mới thiết bị rồi chọn lại"));
+  UINT inId=(UINT)inIdx, outId=(UINT)outIdx;
   inEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr); outEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
   if(!inEvent||!outEvent){close();return juce::Result::fail(juce::String::fromUTF8("WinMM không tạo được event"));}
-  if(waveInOpen(&inHandle,inId,&fmt,(DWORD_PTR)inEvent,0,CALLBACK_EVENT)!=MMSYSERR_NOERROR)
-   return juce::Result::fail(juce::String::fromUTF8("Không mở được WinMM thu: ")+cfg.input.name);
-  if(waveOutOpen(&outHandle,outId,&fmt,(DWORD_PTR)outEvent,0,CALLBACK_EVENT)!=MMSYSERR_NOERROR){
-   close(); return juce::Result::fail(juce::String::fromUTF8("Không mở được WinMM phát: ")+cfg.output.name);}
+  auto errText=[](MMRESULT r,bool input){wchar_t buf[256]{}; 
+   if(input)waveInGetErrorTextW(r,buf,256);else waveOutGetErrorTextW(r,buf,256);
+   return juce::String(buf)+" ("+juce::String((int)r)+")";};
+  MMRESULT mr=waveInOpen(&inHandle,inId,&fmt,(DWORD_PTR)inEvent,0,CALLBACK_EVENT);
+  if(mr!=MMSYSERR_NOERROR){inHandle=nullptr;close();
+   return juce::Result::fail(juce::String::fromUTF8("Không mở được WinMM thu ")+cfg.input.name+" "+juce::String(cfg.sampleRate)+juce::String::fromUTF8(" Hz 2 kênh 16-bit: ")+errText(mr,true)+juce::String::fromUTF8(" — kiểm tra USB, chương trình khác đang giữ, tốc độ trong Windows"));}
+  mr=waveOutOpen(&outHandle,outId,&fmt,(DWORD_PTR)outEvent,0,CALLBACK_EVENT);
+  if(mr!=MMSYSERR_NOERROR){outHandle=nullptr;close();
+   return juce::Result::fail(juce::String::fromUTF8("Không mở được WinMM phát ")+cfg.output.name+" "+juce::String(cfg.sampleRate)+juce::String::fromUTF8(" Hz 2 kênh 16-bit: ")+errText(mr,false));}
   framesPerBuffer=juce::jmax(256,cfg.bufferFrames); inL.assign(framesPerBuffer,0);inR.assign(framesPerBuffer,0);outL.assign(framesPerBuffer,0);outR.assign(framesPerBuffer,0);
   for(int i=0;i<numBuffers;++i){
    inData[i].assign((size_t)framesPerBuffer*2,0); outData[i].assign((size_t)framesPerBuffer*2,0);
@@ -39,11 +56,11 @@ public:
    outHdr[i]={}; outHdr[i].lpData=(LPSTR)outData[i].data(); outHdr[i].dwBufferLength=(DWORD)(outData[i].size()*sizeof(int16_t));
    if(waveOutPrepareHeader(outHandle,&outHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){close();return juce::Result::fail(juce::String::fromUTF8("WinMM chuẩn bị buffer phát lỗi"));}
   }
-  statusText=juce::String::fromUTF8("WinMM đã mở ")+juce::String(cfg.sampleRate)+" Hz"; return juce::Result::ok();
+  statusText=juce::String::fromUTF8("WinMM đã mở ")+cfg.input.name+" "+juce::String(cfg.sampleRate)+juce::String::fromUTF8(" Hz 16-bit"); return juce::Result::ok();
  }
  juce::Result start() override{ if(!inHandle||!outHandle) return juce::Result::fail(juce::String::fromUTF8("WinMM chưa mở"));
   if(running.load()) return juce::Result::ok();
-  running=true; thread=std::thread([this]{runLoop();});
+  lost=false; running=true; thread=std::thread([this]{runLoop();});
   if(waveInStart(inHandle)!=MMSYSERR_NOERROR){running=false; if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); return juce::Result::fail(juce::String::fromUTF8("WinMM start thu lỗi"));}
   return juce::Result::ok(); }
  void stop() override{ bool was=running.exchange(false); if(inHandle) waveInStop(inHandle); if(outHandle) waveOutReset(outHandle);
@@ -61,9 +78,14 @@ private:
   while(running.load()){
    DWORD w=WaitForMultipleObjects(2,events,FALSE,50);
    if(w==WAIT_FAILED){lost=true;break;}
+   if(w==WAIT_TIMEOUT){ // rut USB: buffer khong DONE nua, hoi vi tri de phat hien
+    MMTIME mt{}; mt.wType=TIME_SAMPLES;
+    if((inHandle&&waveInGetPosition(inHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)||
+       (outHandle&&waveOutGetPosition(outHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)){lost=true;break;}
+    continue;}
    for(auto& hdr:inHdr) if(hdr.dwFlags&WHDR_DONE){ hdr.dwFlags&=~WHDR_DONE;
      if(running.load()) processBuffer(&hdr);
-     if(inHandle&&running.load()) waveInAddBuffer(inHandle,&hdr,sizeof(WAVEHDR)); }
+     if(inHandle&&running.load()&&waveInAddBuffer(inHandle,&hdr,sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;break;} }
   } }
  void processBuffer(WAVEHDR* hdr){
   int frames=(int)(hdr->dwBytesRecorded/4); if(frames<=0) return;
