@@ -1359,8 +1359,13 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  genFreqEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tần số phát (Hz)"),juce::Colours::grey); genFreqEditor.setTooltip(juce::String::fromUTF8("Tần số bộ phát (Hz)"));
  genFreqEditor.onReturnKey=applyGen; genFreqEditor.onFocusLost=applyGen;
  genLevelEditor.setText("-48 dB",juce::dontSendNotification);
- genLevelEditor.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
- genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Mức phát RMS (dBFS)"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS)"));
+ // run163: o muc la TextEditor sua duoc that (khong read-only), chu can
+ // giua va le nho de "-48 dB" khong bi cat o DPI100/125/150.
+ genLevelEditor.setReadOnly(false);
+ genLevelEditor.setJustification(juce::Justification::centred);
+ genLevelEditor.setIndents(2,2);
+ genLevelEditor.setFont(juce::FontOptions("Segoe UI",14.0f,juce::Font::bold));
+ genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("-48 dB"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS): bấm vào sửa số, Enter áp dụng, giới hạn -60 đến -6 dB"));
  genLevelEditor.onReturnKey=applyGen; genLevelEditor.onFocusLost=applyGen;
  genPlayButton.setButtonText(juce::String::fromUTF8("Phát bộ phát"));
  genPlayButton.onClick=[this,applyGen]{applyGen();
@@ -1809,7 +1814,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    timerButton.setToggleState(showTimer,juce::dontSendNotification);
    if(showTimer){timerStartSec=juce::Time::getMillisecondCounterHiRes()/1000.0;timerElapsedSec=0;}
    resized();repaint();};
-  genMinusButton.setButtonText("-");genPlusButton.setButtonText("+");
+  genMinusButton.setButtonText(juce::String::fromUTF8("\u2212"));genPlusButton.setButtonText("+");
+  genMinusButton.setTooltip(U("Giảm mức phát 1 dB"));genPlusButton.setTooltip(U("Tăng mức phát 1 dB"));
   auto stepLevel=[this](double d){double lv=juce::jlimit(-60.0,-6.0,genLevelEditor.getText().getDoubleValue()+d);
    genLevelEditor.setText(juce::String(lv,0)+" dB",juce::dontSendNotification);
    if(genLevelEditor.onFocusLost)genLevelEditor.onFocusLost();
@@ -2412,6 +2418,11 @@ void MainComponent::showIoConfig(int initialTab){
   for(int i=0;i<9;++i)s.presetNames[i]=outputPresetNames[i];
   s.activePreset=activeOutputPreset;return s;};
  auto*dlg=new IoConfigDialog(makeState());
+ // run163 bo sung: note nam ngoai tabs tren nen dialog; skin sang nen
+ // sang ma Label mac dinh chu trang nen khong doc duoc. Doi mau chu
+ // theo skin (sang: lightText, toi: trang), khong doi font/vi tri.
+ dlg->note.setColour(juce::Label::textColourId,
+  lightSkin?juce::Colour(mn::ui::lightText):juce::Colours::white);
  dlg->tabs.setCurrentTabIndex(juce::jlimit(0,1,initialTab));
  dlg->onRefresh=[this,makeState]{refreshDevices();return makeState();};
  dlg->onCalibrate=[this]{showAmplitudeCalibration();};
@@ -2888,15 +2899,19 @@ void MainComponent::resized(){
   genTitle.setMinimumHorizontalScale(0.75f);
   genTitle.setBounds(6,nextRow(compactCtrl?18:22),w,compactCtrl?18:22);
   {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
-   // run161: o loai tin hieu 50% Ctrl (75px DPI150, 85px DPI100) hien
-   // ro "Noise/Pink Sweep", khong con "..." nhu o 30% (45-51px) run159.
-   // Muc -48 dB 26%, nut -/+ muc moi nut 10%.
-   genBox.setBounds(6,y,w*50/100,genRowH);
-   genLevelEditor.setBounds(6+w*52/100,y,w*26/100,genRowH);
-   genMinusButton.setBounds(6+w*79/100,y,w*10/100,genRowH);
-   genPlusButton.setBounds(6+w*90/100,y,w*10/100-2,genRowH);}
+   // run163: tach Generator thanh 3 hang de khong o nao bi "..." o
+   // DPI100/125/150. Hang 1: loai tin hieu tron chieu rong Ctrl
+   // (150px DPI150, 170px DPI100) hien ro Noise/Pink Sweep.
+   genBox.setBounds(6,y,w-2,genRowH);}
   {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
-   // Hang 2: Output 52% + Bat/Tat Pink 46% (67px DPI150) cao 27.
+   // Hang 2: nut - 20% (30px DPI150) + o muc sua duoc 58% (87px
+   // DPI150, 98px DPI100) + nut + 20%; truoc day o muc chi 39px va
+   // nut + chi 13px nen "-48 dB"/"+" bi cat thanh "...".
+   genMinusButton.setBounds(6,y,w*20/100,genRowH);
+   genLevelEditor.setBounds(6+w*21/100,y,w*58/100,genRowH);
+   genPlusButton.setBounds(6+w*80/100,y,w*20/100-2,genRowH);}
+  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+   // Hang 3: Output 52% + Bat/Tat Pink 46% (67px DPI150) cao 27.
    genOutputBox.setBounds(6,y,w*52/100,genRowH);
    pinkButton.setBounds(6+w*54/100,y,w*46/100-2,genRowH);}
   ctrlContent.setSize(cw,juce::jmax(ch,cy+4));

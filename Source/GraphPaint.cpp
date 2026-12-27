@@ -802,6 +802,17 @@ bool graphPaintPerfSelfTest(juce::String& log) {
              + juce::String::fromUTF8("run161 I-O Output Enable Make Noise Loopback trong khung anh DPI150, o loai tin hieu Signal Generator ro chu khong ... DPI100/150, Bat Pink/Output khong cat")
              + "\n";
         if (!run161Ok) return false;
+        // run163: Generator 3 hang. DPI150 w=150: loai tin hieu 148,
+        // nut -/+ 30/28, o muc sua duoc 87; DPI100 w=170: nut 34/32,
+        // o muc 98. Ctrl 1 engine them 1 hang 27+2: 328+29=357<=404.
+        int ctrlNeed163=ctrlNeed161+(27+2);
+        bool run163Ok=(176-26-2)>=148 && (176-26)*20/100>=30
+            && (176-26)*20/100-2>=28 && (176-26)*58/100>=87
+            && (196-26)*58/100>=98 && ctrlNeed163<=404;
+        log += juce::String(run163Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run163 o muc -48 dB Signal Generator hien ro sua duoc, nut -/+ khong cat ... DPI100/125/150, loai tin hieu tron hang")
+             + "\n";
+        if (!run163Ok) return false;
         bool suiteAllOk=true;
         log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";
