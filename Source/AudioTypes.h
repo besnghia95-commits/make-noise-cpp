@@ -16,10 +16,10 @@ inline std::set<juce::String> deviceNameTokens(juce::String n){
  n=n.toLowerCase(); juce::String clean;
  for(auto c:n) clean+=juce::CharacterFunctions::isLetterOrDigit(c)?juce::String::charToString(c):" ";
  std::set<juce::String> out;
- for(auto& t:juce::StringArray::fromTokens(clean," ",""))
-  static const char* generic[]={"headset","input","output","line","mic","microphone","speakers","speaker","headphones","device","audio","wave","usb","hd","192k","192khz","96k","96khz","48k","48khz","44k","sound","card","soundcard","interface","digital","analog","stereo","mono","pro","plus","mini","usb2","usb3"};
-  bool bad=false; for(auto g:generic) if(t==g) bad=true;
-  if(t.length()>=2&&!bad) out.insert(t);
+ for(auto& t:juce::StringArray::fromTokens(clean," ","")){
+  static const char* genericTokens[]={"headset","input","output","line","mic","microphone","speakers","speaker","headphones","device","audio","wave","usb","hd","192k","192khz","96k","96khz","48k","48khz","44k","sound","card","soundcard","interface","digital","analog","stereo","mono","pro","plus","mini","usb2","usb3"};
+  bool bad=false; for(auto g:genericTokens) if(t==g) bad=true;
+  if(t.length()>=2&&!bad) out.insert(t);}
  return out;
 }
 inline bool sameDeviceName(const juce::String& a,const juce::String& b){
