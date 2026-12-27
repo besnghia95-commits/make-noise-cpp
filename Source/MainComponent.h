@@ -39,7 +39,7 @@ public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
- void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override;
+ void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
@@ -96,6 +96,15 @@ private:
  int spectrumFrameType[2]{0,1},tfFrameType[3]{0,1,2};
  juce::Label ctrlReadout,sessionLabel,traceTreeLabel;
  juce::TextButton closeSpecButton{"X"};
+ juce::TextButton closeTfSlotButton[3]; juce::ComboBox traceBox;
+ bool tfSlotVisible[3]{true,true,true}; double tfMagTop=18,tfMagBottom=-18;
+ bool draggingTfMag=false; double dragTfMagTop=18,dragTfMagBottom=-18;
+ juce::StringArray dataFolders; std::vector<int> traceFolder; std::vector<bool> traceArchived;
+ bool showArchived=false; std::unique_ptr<juce::FileChooser> dataChooser;
+ void syncTraceMeta(); void showDataMenu(); void showTraceMenu(int);
+ void exportTraces(bool); void confirmDeleteTrace(int); void renameTrace(int);
+ void averageTrace(int); void recaptureTrace(int); void saveTraceAs(int);
+ void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
  juce::TextButton gdButton,unwrapButton,trackButton,mtwButton;
  juce::ComboBox cohBlankBox;

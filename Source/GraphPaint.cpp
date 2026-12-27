@@ -1,4 +1,5 @@
 #include "GraphPaint.h"
+#include "MenuBuilder.h"
 #include "UiTheme.h"
 #include "Stage9.h"
 #include <chrono>
@@ -272,7 +273,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
   g.setColour(juce::Colours::white);g.drawRect(plot,2);
  }
  if(!s.tfArea.isEmpty()){
-  auto fr=tfFrameAreas(s.tfArea);
+  auto fr=tfSlotAreas(s.tfArea,s.tfSlotVisible);
   juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
   // --- Khung Lin: IR suy tu TF, Level (%) / Time (ms) ---
   auto drawLin=[&](juce::Rectangle<int> frame){
@@ -360,12 +361,14 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    auto magPlot=tfPlotArea(frame,true);
    tfFrameShell(frame,magPlot,juce::String::fromUTF8("Level dB / Coh %"));
    g.setFont(juce::FontOptions("Segoe UI",magPlot.getHeight()<90?11.0f:12.5f,juce::Font::plain));
-   for(double db=-18;db<=18;db+=(magPlot.getHeight()<70?18:(magPlot.getHeight()<110?9:(magPlot.getHeight()<170?6:3)))){
-    int y=magPlot.getY()+(int)((18.0-db)/36.0*magPlot.getHeight());
+   double magSpan=juce::jmax(6.0,s.tfMagTop-s.tfMagBottom);
+   double magStep=magSpan>30?6:(magSpan>18?3:1.5);
+   for(double db=std::ceil(s.tfMagBottom/magStep)*magStep;db<=s.tfMagTop+0.01;db+=magStep){
+    int y=magPlot.getY()+(int)((s.tfMagTop-db)/magSpan*magPlot.getHeight());
     g.setColour(db==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,magPlot.getX(),magPlot.getRight());
     g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)db),frame.getX()+2,
+    g.drawText(juce::String(db,magStep<3?1:0),frame.getX()+2,
                juce::jlimit(frame.getY(),juce::jmax(frame.getY(),magPlot.getBottom()-15),y-7),48,15,
                juce::Justification::centredRight);}
    for(double coh:(magPlot.getHeight()<70?std::initializer_list<double>{0.0,100.0}:magPlot.getHeight()<110?std::initializer_list<double>{0.0,50.0,100.0}:std::initializer_list<double>{0.0,20.0,40.0,60.0,80.0,100.0})){
@@ -377,7 +380,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    drawTfHzAxis(frame,magPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
    auto magY=[&](double db){
-    return magPlot.getY()+(int)((18.0-juce::jlimit(-18.0,18.0,db))/36.0
+    return magPlot.getY()+(int)((s.tfMagTop-juce::jlimit(s.tfMagBottom,s.tfMagTop,db))/magSpan
                                 *magPlot.getHeight());};
    auto drawMag=[&](const mn::TFFrame& tf,juce::Colour c,double off){
     if(!tf.valid||tf.centerHz.empty())return;
@@ -445,7 +448,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      juce::Justification::centredRight);}
    tfEmptyHint(magPlot);
   };
-  for(int i=0;i<3;++i){
+  for(int i=0;i<3;++i){ if(!s.tfSlotVisible[i]||slots[i].isEmpty())continue;
    if(s.tfFrameType[i]==0)drawLin(slots[i]);
    else if(s.tfFrameType[i]==1)drawPhaseFrame(slots[i]);
    else drawMagFrame(slots[i]);}
@@ -727,6 +730,21 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(cfgOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Config menu Suite/I-O 2 tab Input-Output/New Spectrum-TF panel/thẻ engine Ctrl/TF Averaging Depth 6") + "\n";
         if (!cfgOk) return false;
+        {MenuState ms;ms.hasTrace=true;ms.tabNames={"Default Tab","Tab 2"};
+         ms.tabCount=2;ms.activeTab=1;ms.showSpectro=true;
+         bool menuOk=true;int counts[7]={0,0,0,0,0,0,0};
+         for(int w=0;w<7;++w){auto mm=buildMenu(w,ms);
+          counts[w]=mm.getNumItems();menuOk=menuOk&&counts[w]>=3;}
+         bool showAll[3]={true,true,true},hideLin[3]={false,true,true};
+         auto a1=tfSlotAreas({0,0,1000,600},showAll);
+         auto a2=tfSlotAreas({0,0,1000,600},hideLin);
+         bool slotOk=!a1.lin.isEmpty()&&a2.lin.isEmpty()
+          &&a2.phase.getY()==0&&a2.mag.getBottom()==600;
+         bool quickOk=menuOk&&slotOk&&counts[0]>=8&&counts[3]>=10;
+         log+=juce::String(quickOk?"PASS ":"FAIL ")
+          +juce::String::fromUTF8("nhóm nhanh menu File/Options/View/Command/Window/Help + X đóng khung TF giãn khung còn lại")
+          +"\n";
+         if(!quickOk)return false;}
         log += juce::String(dpiOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("run136b TF DPI150 dropdown không đè trục/tiêu đề/hint, nhãn trái không cắt/chồng") + "\n";
         if (!dpiOk) return false;

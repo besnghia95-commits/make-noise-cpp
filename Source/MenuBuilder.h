@@ -19,6 +19,8 @@ struct MenuState {
     bool showData = true, showCtrl = true, showTab = true, showCommand = true;
     bool tfView = false, showMeters = true, lightSkin = false;
     bool readoutSpl = false, peakHoldOn = true;
+    bool hasTrace=false, traceVisible=true, showArchived=false, showSpectro=false;
+    bool tfSlot[3]{true,true,true}; int tabNamesCount=1; juce::StringArray tabNames; int activeTab=0;
     std::array<bool, 9> presetValid{};
 };
 juce::PopupMenu buildMenu(int which, const MenuState& st);

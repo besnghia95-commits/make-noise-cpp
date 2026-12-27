@@ -52,6 +52,7 @@ struct GraphPaintState {
     bool cursorInSpectrum = false;
     int spectrumFrameType[2]{0,1}; // 0 RTA, 1 Spectrograph
     int tfFrameType[3]{0,1,2}; // 0 Lin, 1 Phase, 2 Magnitude
+    bool tfSlotVisible[3]{true,true,true}; double tfMagTop=18,tfMagBottom=-18;
     double cursorHz = 1000, cursorDb = -120;
 };
 // Khung ve ben trong Spectrum View: dai nhan truc trai 46px + dai nhan
@@ -87,6 +88,17 @@ inline TfFrameAreas tfFrameAreas(juce::Rectangle<int> area) {
     t.mag = area;
     return t;
 }
+inline TfFrameAreas tfSlotAreas(juce::Rectangle<int> a,const bool show[3]){
+ TfFrameAreas r; if(a.isEmpty())return r;
+ int n=(show[0]?1:0)+(show[1]?1:0)+(show[2]?1:0); if(n==0)n=1;
+ int h=a.getHeight(),linH=show[0]?juce::jmax(56,h*24/100):0;
+ int rest=h-linH-(n>1?6*(n-1):0);
+ int phaseH=show[1]?(show[2]?rest*47/100:rest):0;
+ int magH=show[2]?rest-phaseH:0; int y=a.getY();
+ if(show[0]){r.lin={a.getX(),y,a.getWidth(),linH};y+=linH+6;}
+ if(show[1]){r.phase={a.getX(),y,a.getWidth(),phaseH};y+=phaseH+6;}
+ if(show[2]){r.mag={a.getX(),y,a.getWidth(),magH};}
+ return r;}
 inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame) {
     if (frame.isEmpty()) return frame;
     return frame.withTrimmedLeft(52).withTrimmedBottom(28)
