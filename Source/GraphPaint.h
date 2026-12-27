@@ -76,9 +76,12 @@ inline double spectrumFracToHz(double frac, double fMin, double fMax) {
 }
 // TF View chuan Suite (anh Nguyen 2026-12-26): 3 khung rieng
 // Lin (tren, thap) / Phase (giua) / Magnitude (duoi), moi khung co
-// dai nhan truc trai 52px + dai nhan duoi 20px (1 dong Hz/ms); Magnitude them dai
-// Coherence phai 34px. Oscilloscope la lua chon rieng, khong chiem
-// khung Lin mac dinh.
+// dai nhan truc trai 52px + dai nhan duoi 20px (1 dong Hz/ms).
+// Nguyen 2026-12-27: 3 khung thang hang doc — ca 3 cung chua dai
+// phai 34px (Magnitude de nhan Coherence % ngoai khung, Lin/Phase
+// de trong) nen mep trai/phai va truc Hz Phase/Magnitude trung
+// thang dung, khong con khung Magnitude hut vao 32px nhu truoc.
+// Oscilloscope la lua chon rieng, khong chiem khung Lin mac dinh.
 struct TfFrameAreas { juce::Rectangle<int> lin, phase, mag; };
 inline TfFrameAreas tfFrameAreas(juce::Rectangle<int> area) {
     TfFrameAreas t;
@@ -101,9 +104,10 @@ inline TfFrameAreas tfSlotAreas(juce::Rectangle<int> a,const bool show[3]){
  if(show[2]){r.mag={a.getX(),y,a.getWidth(),magH};}
  return r;}
 inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame) {
+    juce::ignoreUnused(magFrame); // dai phai 34px chung cho moi loai khung
     if (frame.isEmpty()) return frame;
     return frame.withTrimmedLeft(52).withTrimmedBottom(20)
-                .withTrimmedTop(2).withTrimmedRight(magFrame ? 34 : 2);
+                .withTrimmedTop(2).withTrimmedRight(34);
 }
 inline double tfHzToFrac(double hz) {
     return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / 20.0) / std::log(1000.0));

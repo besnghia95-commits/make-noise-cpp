@@ -697,6 +697,15 @@ bool graphPaintPerfSelfTest(juce::String& log) {
             && fr.phase.getBottom() < fr.mag.getY()
             && tfPlotArea(fr.mag, true).getX() - fr.mag.getX() == 52
             && fr.mag.getBottom() - tfPlotArea(fr.mag, true).getBottom() == 20
+            // Nguyen 2026-12-27: 3 khung TF thang hang doc — mep
+            // trai/phai va be rong plot Lin/Phase/Magnitude trung
+            // nhau, dai phai 34px chung chua nhan Coherence.
+            && tfPlotArea(fr.lin, false).getX() == tfPlotArea(fr.phase, false).getX()
+            && tfPlotArea(fr.phase, false).getX() == tfPlotArea(fr.mag, true).getX()
+            && tfPlotArea(fr.lin, false).getRight() == tfPlotArea(fr.phase, false).getRight()
+            && tfPlotArea(fr.phase, false).getRight() == tfPlotArea(fr.mag, true).getRight()
+            && tfPlotArea(fr.lin, false).getWidth() == tfPlotArea(fr.mag, true).getWidth()
+            && fr.mag.getRight() - tfPlotArea(fr.mag, true).getRight() == 34
             && std::abs(tfHzToFrac(1000) - std::log(50.0) / std::log(1000.0)) < 1e-9;
         // Ve TF chua co du lieu ca 2 skin: 3 khung truc/luoi/hint,
         // khong den trong mot mau.
@@ -722,7 +731,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         { juce::Graphics g(img3); paintGraphs(g, st); }
         tfOk = tfOk && distinct3 > 6;
         log += juce::String(tfOk ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("TF View 3 khung Lin/Phase/Magnitude truc 52/20 Hz-ms 1 dong + hint Sang/Toi") + "\n";
+             + juce::String::fromUTF8("TF View 3 khung Lin/Phase/Magnitude thang hang doc mep trai/phai trung nhau, truc 52/20/34 Hz-ms 1 dong + hint Sang/Toi") + "\n";
         if (!tfOk) return false;
     }
     {
@@ -789,6 +798,9 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                  && fr2.lin.getHeight() > 24 && fr2.phase.getHeight() > 24
                  && fr2.mag.getHeight() > 24
                  && tfPlotArea(fr2.mag, true).getWidth() > 200
+                 && tfPlotArea(fr2.lin, false).getRight() == tfPlotArea(fr2.phase, false).getRight()
+                 && tfPlotArea(fr2.phase, false).getRight() == tfPlotArea(fr2.mag, true).getRight()
+                 && tfPlotArea(fr2.lin, false).getX() == tfPlotArea(fr2.mag, true).getX()
                  && (sz.x >= 760 || (L.commandTwoRows
                      && L.command.getHeight() == 64
                      && L.data.getWidth() <= 128
@@ -942,7 +954,10 @@ bool graphPaintPerfSelfTest(juce::String& log) {
          auto a1=tfSlotAreas({0,0,1000,600},showAll);
          auto a2=tfSlotAreas({0,0,1000,600},hideLin);
          bool slotOk=!a1.lin.isEmpty()&&a2.lin.isEmpty()
-          &&a2.phase.getY()==0&&a2.mag.getBottom()==600;
+          &&a2.phase.getY()==0&&a2.mag.getBottom()==600
+          &&tfPlotArea(a1.lin,false).getRight()==tfPlotArea(a1.mag,true).getRight()
+          &&tfPlotArea(a2.phase,false).getRight()==tfPlotArea(a2.mag,true).getRight()
+          &&tfPlotArea(a1.phase,false).getX()==tfPlotArea(a1.mag,true).getX();
          bool quickOk=menuOk&&slotOk&&counts[0]>=8&&counts[3]>=10;
          log+=juce::String(quickOk?"PASS ":"FAIL ")
           +juce::String::fromUTF8("nhóm nhanh menu File/Options/View/Command/Window/Help + X đóng khung TF giãn khung còn lại")
