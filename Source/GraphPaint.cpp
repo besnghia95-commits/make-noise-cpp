@@ -754,7 +754,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                 && m.centerHz.size() > prevMag
                 && ph.centerHz.size() > prevPhase
                 && ph.phaseDeg.size() == ph.centerHz.size()
-                && m.magnitudeDb.size() == m.centerHz.size();
+                && m.magDb.size() == m.centerHz.size();
             prevMag = m.centerHz.size(); prevPhase = ph.centerHz.size();
         }
         log += juce::String(phaseOctOk ? "PASS " : "FAIL ")
