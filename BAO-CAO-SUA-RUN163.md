@@ -58,6 +58,17 @@ DPI150, ô mức ≥87px DPI150 và ≥98px DPI100, tổng Ctrl 1 engine
 - Số ảnh theo workflow hiện tại (72 ảnh) trừ khi workflow đổi;
   `screenshot-count.txt` của CI là số thật để đối chiếu.
 
+## Bổ sung: chữ I-O skin sáng
+
+Dòng "Một thiết bị chung • nhấp đôi ô để sửa" trong I-O Config nằm
+ngoài tabs, trên nền dialog: skin sáng nền sáng nhưng Label mặc định
+chữ trắng nên không đọc được. Đã đổi màu chữ theo skin khi mở dialog
+(`Source/MainComponent.cpp`, `showIoConfig`): skin sáng dùng
+`mn::ui::lightText` (0xff11151a), skin tối giữ chữ trắng. Không đổi
+font/vị trí dòng này và không đổi phần Signal Generator vừa sửa.
+Kỳ vọng CI: ảnh `screenshot-ioinput/iooutput-dpi150-light.png` đọc rõ
+dòng trên chữ đen trên nền sáng; ảnh tối chữ trắng như cũ.
+
 ## Giới hạn
 
 Ảnh DPI là mô phỏng global scale, không phải DPI Windows/per-monitor/
