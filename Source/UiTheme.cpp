@@ -103,6 +103,10 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             e->setColour(juce::TextEditor::outlineColourId,
                          light ? juce::Colour(0xff8a939c) : juce::Colour(0xff11151a));
             e->setColour(juce::TextEditor::highlightedTextColourId, txt);
+            // JUCE: setColour(textColourId) khong doi mau chu DA co san
+            // trong editor (chu trang skin Toi giu nguyen tren nen trang
+            // skin Sang). Phai to lai toan bo chu hien co.
+            e->applyColourToAllText(txt);
             e->setFont(juce::FontOptions("Segoe UI", 15.0f, juce::Font::plain));
         }
         if (auto* s = dynamic_cast<juce::Slider*>(c)) {
@@ -132,6 +136,14 @@ void styleGenLevelEditor(juce::TextEditor& editor, bool light) {
     editor.setReadOnly(false);
     if (editor.getText().trim().isEmpty())
         editor.setText("-48 dB", juce::dontSendNotification);
+    // Nguyen nhan chu trang tren nen trang skin Sang: "-48 dB" duoc
+    // setText luc khoi tao (LookAndFeel chu trang); setColour o tren
+    // chi doi mau chu GO MOI, chu da co giu mau trang cu. To lai
+    // toan bo chu hien co theo skin moi thi moi thay duoc.
+    editor.applyColourToAllText(txt);
+    editor.setTextToShowWhenEmpty("-48 dB",
+        light ? juce::Colour(0xff5b6670) : juce::Colours::grey);
     editor.setVisible(true);
+    editor.repaint();
 }
 } // namespace mn::ui

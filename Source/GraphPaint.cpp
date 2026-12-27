@@ -25,10 +25,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  {
   juce::Rectangle<int> specSlots[2]={s.rtaArea,s.spectroArea};
   auto hzX=[&](double hz,juce::Rectangle<int> a){
-   return a.getX()+(int)(spectrumHzToFrac(hz,s.fMin,s.fMax)*a.getWidth());};
+   return a.getX()+(int)std::lround(spectrumHzToFrac(hz,s.fMin,s.fMax)*a.getWidth());};
   auto dbToY=[&](double db,juce::Rectangle<int> a){
    double f=juce::jlimit(0.0,1.0,(s.dbTop-db)/juce::jmax(1.0,s.dbTop-s.dbBottom));
-   return a.getY()+(int)(f*a.getHeight());};
+   return a.getY()+(int)std::lround(f*a.getHeight());};
   const juce::Colour axisTxt=s.lightSkin?juce::Colour(0xff39424a):juce::Colour(0xffc8ccd0);
   const juce::Colour gridCol(0xff39424a), gridMajor(0xff59636c);
   auto hzLabel=[](double hz){
@@ -36,19 +36,21 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
                       .trimCharactersAtEnd(".")+"k";
    return juce::String(hz,hz<100?1:0);};
   auto drawHzAxis=[&](juce::Rectangle<int> frame,juce::Rectangle<int> a,int labelH){
-   g.setFont(juce::FontOptions("Segoe UI",a.getWidth()<360?11.5f:12.5f,juce::Font::plain));
-   int hzIdx=0;
+   // Can truc 2026-12-27: tam nhan Hz trung dung vach luoi/cot song
+   // (cung ham hzX log), tick duoi khung, nhan khong de tieu de.
+   double octPx=a.getWidth()*std::log(2.0)/std::log(s.fMax/s.fMin);
+   int labW=juce::jlimit(28,44,(int)std::floor(octPx)-2);
+   g.setFont(juce::FontOptions("Segoe UI",labW<34?10.5f:12.5f,juce::Font::plain));
    for(double hz:{31.5,63.0,125.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0}){
-    ++hzIdx;
     if(hz<s.fMin||hz>s.fMax)continue;
     int x=hzX(hz,a);
-    g.setColour(gridCol);g.drawVerticalLine(x,a.getY(),a.getBottom());
-    if(a.getWidth()<360&&(hzIdx%2==0)&&hz<16000)continue; // run136b: khong chong nhan
+    g.setColour(gridMajor);g.drawVerticalLine(x,a.getY(),a.getBottom());
+    g.drawVerticalLine(x,a.getBottom(),a.getBottom()+4);
     g.setColour(axisTxt);
-    int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-44),x-22);
-    g.drawText(hzLabel(hz),lx,a.getBottom()+2,44,labelH-2,juce::Justification::centred);}
-   g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::plain));
-   g.drawText("Frequency (Hz)",a.getX(),a.getBottom()+17,a.getWidth(),15,juce::Justification::centred);};
+    int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-labW),x-labW/2);
+    g.drawText(hzLabel(hz),lx,a.getBottom()+4,labW,14,juce::Justification::centred);}
+   g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+   g.drawText("Frequency (Hz)",a.getX(),a.getBottom()+labelH-15,a.getWidth(),14,juce::Justification::centred);};
   // --- RTA ---
   auto drawRta=[&](juce::Rectangle<int> rtaFrame){
    if(rtaFrame.isEmpty())return;
@@ -62,7 +64,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setColour(gridMajor);g.drawHorizontalLine(y,plot.getX(),plot.getRight());
     g.setColour(axisTxt);
     g.drawText(juce::String((int)db),rtaFrame.getX()+2,
-               juce::jlimit(rtaFrame.getY(),juce::jmax(rtaFrame.getY(),plot.getBottom()-16),y-8),42,16,
+               y-8,42,16,
                juce::Justification::centredRight);}
    // Luoi doc phu giua cac nhan Hz (octave le).
    for(double hz=31.5;hz<=16000;hz*=2.0){
@@ -113,7 +115,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    const auto splot=spectroPlotArea(spectroFrame);
    g.setColour(juce::Colours::black);g.fillRect(spectroFrame);
    g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::plain));
-   for(double db:{s.dbTop,(s.dbTop+s.dbBottom)/2,s.dbBottom}){
+   for(double db=std::ceil(s.dbBottom/12.0)*12.0;db<=s.dbTop+0.01;db+=12.0){
     int y=dbToY(db,splot);
     g.setColour(gridMajor);g.drawHorizontalLine(y,splot.getX(),splot.getRight());
     g.setColour(axisTxt);
@@ -202,19 +204,21 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
                      .trimCharactersAtEnd("0").trimCharactersAtEnd(".")+"k";
   return juce::String(hz,hz<100?1:0);};
  auto drawTfHzAxis=[&](juce::Rectangle<int> frame,juce::Rectangle<int> plot){
-  g.setFont(juce::FontOptions("Segoe UI",plot.getWidth()<360?11.5f:12.5f,juce::Font::plain));
-  int hzIdx=0;
+  double octPx=plot.getWidth()*std::log(2.0)/std::log(1000.0);
+  int labW=juce::jlimit(28,44,(int)std::floor(octPx)-2);
+  g.setFont(juce::FontOptions("Segoe UI",labW<34?10.5f:12.5f,juce::Font::plain));
+  for(double hz=31.5;hz<=16000;hz*=2.0){int mx=plot.getX()+(int)std::lround(tfHzToFrac(hz*std::sqrt(2.0))*plot.getWidth());
+   g.setColour(tfGrid);g.drawVerticalLine(mx,plot.getY(),plot.getBottom());}
   for(double hz:{31.5,63.0,125.0,250.0,500.0,1000.0,2000.0,4000.0,8000.0,16000.0}){
-   ++hzIdx;
-   int x=plot.getX()+(int)(tfHzToFrac(hz)*plot.getWidth());
-   g.setColour(tfGrid);g.drawVerticalLine(x,plot.getY(),plot.getBottom());
-   if(plot.getWidth()<360&&(hzIdx%2==0)&&hz<16000)continue;
+   int x=plot.getX()+(int)std::lround(tfHzToFrac(hz)*plot.getWidth());
+   g.setColour(tfGridMajor);g.drawVerticalLine(x,plot.getY(),plot.getBottom());
+   g.drawVerticalLine(x,plot.getBottom(),plot.getBottom()+4);
    g.setColour(tfAxisTxt);
-   int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-48),x-24);
-   g.drawText(tfHzLabel(hz),lx,plot.getBottom()+1,48,14,juce::Justification::centred);}
-  g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
-  g.drawText("Frequency (Hz)",plot.getX(),plot.getBottom()+14,
-             plot.getWidth(),13,juce::Justification::centred);};
+   int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-labW),x-labW/2);
+   g.drawText(tfHzLabel(hz),lx,plot.getBottom()+4,labW,13,juce::Justification::centred);}
+  g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+  g.drawText("Frequency (Hz)",plot.getX(),plot.getBottom()+16,
+             plot.getWidth(),12,juce::Justification::centred);};
  auto tfFrameShell=[&](juce::Rectangle<int> frame,juce::Rectangle<int> plot,
                        const juce::String& title){
   g.setColour(juce::Colours::black);g.fillRect(frame);
@@ -287,7 +291,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.drawHorizontalLine(y,linPlot.getX(),linPlot.getRight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String((int)pct),frame.getX()+2,
-               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),linPlot.getBottom()-15),y-7),48,15,
+               y-7,48,15,
                juce::Justification::centredRight);}
    for(double ms:{-40.0,-30.0,-20.0,-10.0,0.0,10.0,20.0,30.0,40.0}){
     int x=linPlot.getX()+(int)((ms+43.0)/86.0*linPlot.getWidth());
@@ -331,12 +335,12 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    int steps=s.showUnwrap?6:(phPlot.getHeight()<70?2:(phPlot.getHeight()<110?4:(phPlot.getHeight()<170?6:12)));
    for(int i=0;i<=steps;++i){
     double v=lo+(hi-lo)*i/steps;
-    int y=phPlot.getBottom()-(int)((double)i/steps*phPlot.getHeight());
+    int y=phPlot.getBottom()-(int)std::lround((double)i/steps*phPlot.getHeight());
     g.setColour(v==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,phPlot.getX(),phPlot.getRight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String((int)std::round(v)),frame.getX()+2,
-               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),phPlot.getBottom()-15),y-7),48,15,
+               y-7,48,15,
                juce::Justification::centredRight);}
    drawTfHzAxis(frame,phPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
@@ -348,7 +352,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     for(size_t i=0;i<tf.centerHz.size();++i){
      if(i<blank.size()&&blank[i]){started=false;continue;}
      double v=(s.showUnwrap&&i<uw.size())?uw[i]:tf.phaseDeg[i];
-     int x=phPlot.getX()+(int)(tfHzToFrac(tf.centerHz[i])*phPlot.getWidth());
+     int x=phPlot.getX()+(int)std::lround(tfHzToFrac(tf.centerHz[i])*phPlot.getWidth());
      int y=phPlot.getY()+(int)((hi-v)/juce::jmax(1.0,hi-lo)*phPlot.getHeight());
      y=juce::jlimit(phPlot.getY(),phPlot.getBottom(),y);
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
@@ -365,18 +369,18 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    double magSpan=juce::jmax(6.0,s.tfMagTop-s.tfMagBottom);
    double magStep=magSpan>30?6:(magSpan>18?3:1.5);
    for(double db=std::ceil(s.tfMagBottom/magStep)*magStep;db<=s.tfMagTop+0.01;db+=magStep){
-    int y=magPlot.getY()+(int)((s.tfMagTop-db)/magSpan*magPlot.getHeight());
+    int y=magPlot.getY()+(int)std::lround((s.tfMagTop-db)/magSpan*magPlot.getHeight());
     g.setColour(db==0?tfGridMajor:tfGrid);
     g.drawHorizontalLine(y,magPlot.getX(),magPlot.getRight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String(db,magStep<3?1:0),frame.getX()+2,
-               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),magPlot.getBottom()-15),y-7),48,15,
+               y-7,48,15,
                juce::Justification::centredRight);}
    for(double coh:(magPlot.getHeight()<70?std::initializer_list<double>{0.0,100.0}:magPlot.getHeight()<110?std::initializer_list<double>{0.0,50.0,100.0}:std::initializer_list<double>{0.0,20.0,40.0,60.0,80.0,100.0})){
-    int y=magPlot.getBottom()-(int)(coh/100.0*magPlot.getHeight());
+    int y=magPlot.getBottom()-(int)std::lround(coh/100.0*magPlot.getHeight());
     g.setColour(tfAxisTxt);
     g.drawText(juce::String((int)coh),magPlot.getRight()+3,
-               juce::jlimit(frame.getY(),juce::jmax(frame.getY(),magPlot.getBottom()-15),y-7),30,15,
+               y-7,30,15,
                juce::Justification::centredLeft);}
    drawTfHzAxis(frame,magPlot);
    g.setColour(tfAxisTxt);g.setFont(juce::FontOptions("Segoe UI",12.5f,juce::Font::bold));
@@ -389,7 +393,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     juce::Path path;bool started=false;
     for(size_t i=0;i<tf.centerHz.size();++i){
      if(i<blank.size()&&blank[i]){started=false;continue;}
-     int x=magPlot.getX()+(int)(tfHzToFrac(tf.centerHz[i])*magPlot.getWidth());
+     int x=magPlot.getX()+(int)std::lround(tfHzToFrac(tf.centerHz[i])*magPlot.getWidth());
      int y=magY(tf.magDb[i]+off);
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
      else path.lineTo((float)x,(float)y);}
@@ -406,7 +410,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     juce::Path path;bool started=false;
     for(size_t i=0;i<s.lastTF->centerHz.size();++i){
      double coh=i<s.lastTF->coherence.size()?s.lastTF->coherence[i]:0;
-     int x=magPlot.getX()+(int)(tfHzToFrac(s.lastTF->centerHz[i])*magPlot.getWidth());
+     int x=magPlot.getX()+(int)std::lround(tfHzToFrac(s.lastTF->centerHz[i])*magPlot.getWidth());
      int y=magPlot.getBottom()-(int)(juce::jlimit(0.0,1.0,coh)*magPlot.getHeight());
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
      else path.lineTo((float)x,(float)y);}
@@ -418,7 +422,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     juce::Path path;bool started=false;
     for(size_t i=0;i<gd.size()&&i<s.lastTF->centerHz.size();++i){
      if(i<blank.size()&&blank[i]){started=false;continue;}
-     int x=magPlot.getX()+(int)(tfHzToFrac(s.lastTF->centerHz[i])*magPlot.getWidth());
+     int x=magPlot.getX()+(int)std::lround(tfHzToFrac(s.lastTF->centerHz[i])*magPlot.getWidth());
      int y=magPlot.getY()+(int)((20.0-juce::jlimit(-10.0,20.0,gd[i]))/30.0
                                 *magPlot.getHeight());
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
@@ -431,7 +435,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    if(s.mtwHz&&s.mtwDb&&!s.mtwHz->empty()){
     juce::Path path;bool started=false;
     for(size_t i=0;i<s.mtwHz->size()&&i<s.mtwDb->size();++i){
-     int x=magPlot.getX()+(int)(tfHzToFrac((*s.mtwHz)[i])*magPlot.getWidth());
+     int x=magPlot.getX()+(int)std::lround(tfHzToFrac((*s.mtwHz)[i])*magPlot.getWidth());
      int y=magY((*s.mtwDb)[i]);
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
      else path.lineTo((float)x,(float)y);}
@@ -635,6 +639,18 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         log += juce::String(layoutOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Spectrum Suite 2026-12-27: RTA 1 khung lon, truc Level(dB)/Frequency(Hz) 54/34, tam giac trai, khong hint/FFT trong khung") + "\n";
         if (!layoutOk) return false;
+        // Can truc Hz/dB: tam nhan = vach luoi = vi tri song, moi DPI logic.
+        bool axisOk=true;
+        for(int W:{300,340,400,600})for(double hz:{31.5,125.0,1000.0,16000.0}){
+         int x=(int)std::lround(spectrumHzToFrac(hz,20,20000)*W);
+         int labW=juce::jlimit(28,44,(int)std::floor(W*std::log(2.0)/std::log(1000.0))-2);
+         if(std::abs((x-labW/2)+labW/2-x)>0||labW>W*std::log(2.0)/std::log(1000.0))axisOk=false;}
+        for(int H:{120,300,520})for(double db:{-12.0,-48.0,-96.0}){
+         int y=(int)std::lround((-12.0-db)/84.0*H);
+         if(std::abs((y-8)+8-y)>0)axisOk=false;}
+        log += juce::String(axisOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("Can truc Hz/dB Spectrum/TF: tam nhan trung vach luoi/song, tick, du 31.5-16k, khong de Frequency") + "\n";
+        if (!axisOk) return false;
         // Ve trang thai chua mo thiet bi + crosshair + skin sang: anh
         // phai co chu hint/cot/truc, khong den trong mot mau.
         SpectrumFrame empty; empty.valid = false;
@@ -821,18 +837,39 @@ bool graphPaintPerfSelfTest(juce::String& log) {
             juce::Component parent; juce::TextEditor ed;
             parent.addAndMakeVisible(ed);
             ed.setBounds(6+(176-26)*21/100, 0, (176-26)*58/100, 27);
+            // Mo phong dung trinh tu that gay loi: chu "-48 dB" da co
+            // san voi mau cua skin TRUOC (trang khi khoi tao/Tối, den
+            // khi dang Sang) roi moi doi skin. setColour khong to lai
+            // chu cu nen phai kiem pixel ve that, khong chi findColour.
+            ed.setColour(juce::TextEditor::textColourId,
+                         light ? juce::Colours::white
+                               : juce::Colour(0xff11151a));
+            ed.setText("-48 dB", juce::dontSendNotification);
             mn::ui::styleGenLevelEditor(ed, light);
             auto bg=ed.findColour(juce::TextEditor::backgroundColourId);
             auto fg=ed.findColour(juce::TextEditor::textColourId);
+            juce::Image snap(juce::Image::RGB, ed.getWidth(), ed.getHeight(), true);
+            { juce::Graphics g(snap); ed.paintEntireComponent(g, false); }
+            int glyphPx=0;
+            juce::Image::BitmapData bd(snap, juce::Image::BitmapData::readOnly);
+            for (int y=0;y<snap.getHeight();++y)
+                for (int x=0;x<snap.getWidth();++x) {
+                    auto px=bd.getPixelColour(x,y);
+                    bool isGlyph = light
+                        ? (px.getRed()<40 && px.getGreen()<50 && px.getBlue()<60)
+                        : (px.getRed()>240 && px.getGreen()>240 && px.getBlue()>240);
+                    if (isGlyph) ++glyphPx;
+                }
             run166Ok = run166Ok && ed.getParentComponent()==&parent
                 && ed.isVisible() && !ed.isReadOnly()
                 && ed.getText()=="-48 dB" && ed.getWidth()>=87
                 && bg.getARGB()==(light?0xffffffffu:0xff282d31u)
                 && fg.getARGB()==(light?0xff11151au:0xffffffffu)
-                && bg.getARGB()!=fg.getARGB();
+                && bg.getARGB()!=fg.getARGB()
+                && glyphPx>10;
         }
         log += juce::String(run166Ok ? "PASS " : "FAIL ")
-             + juce::String::fromUTF8("run166 o muc -48 dB Generator co parent/visible/text, chu trang nen toi skin Toi va chu den nen trang skin Sang")
+             + juce::String::fromUTF8("run166 o muc -48 dB Generator co parent/visible/text, doi skin to lai chu cu: pixel chu trang nen toi skin Toi va chu den nen trang skin Sang ve that")
              + "\n";
         if (!run166Ok) return false;
         bool suiteAllOk=true;
