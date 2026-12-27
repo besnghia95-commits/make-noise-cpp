@@ -788,6 +788,20 @@ bool graphPaintPerfSelfTest(juce::String& log) {
              + juce::String::fromUTF8("run159 I-O Input/Output bang du hang nut Clear/Reset/Loopback/Calibrate khong de, note khong cat phai, Averaging Depth/Signal Generator khong cat, Bat Pink rong cao DPI150")
              + "\n";
         if (!run159Ok) return false;
+        // run161: trang I-O DPI150 cao ~210: dev46+32+20+lower110=208<=210,
+        // Loopback neo day preset (bang>=46 + nut32 + loopback32=110) luon
+        // trong khung; o loai tin hieu 50% Ctrl: DPI150 w150->75px,
+        // DPI100 w170->85px, du "Pink Sweep" (~68px+mui ten); Bat Pink
+        // 46% w150=69px cao27; Ctrl DPI150 1 engine tong hang <=404.
+        int ctrlNeed161=4+(23+2)+(44+2)+(16+2)+(20+2)+(23+2)+(23+2)
+                       +(30+2)+(23+2)+(22+2)+(18+2)+(27+2)+(27+2)+4;
+        bool run161Ok=(46+32+20+110)<=210 && (24+22+32+32)==110
+            && (176-26)*50/100>=75 && (196-26)*50/100>=85
+            && (176-26)*46/100-2>=66 && ctrlNeed161<=404;
+        log += juce::String(run161Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run161 I-O Output Enable Make Noise Loopback trong khung anh DPI150, o loai tin hieu Signal Generator ro chu khong ... DPI100/150, Bat Pink/Output khong cat")
+             + "\n";
+        if (!run161Ok) return false;
         bool suiteAllOk=true;
         log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";

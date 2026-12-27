@@ -1201,8 +1201,12 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    auto r=pg.getLocalBounds().reduced(8);
    auto&dev=input?inDev:outDev;auto&chan=input?inChan:outChan;
    auto&title=input?inDevTitle:outDevTitle;
-   const int reserve=32+20+68+40; // Refresh/Remove + ten + bang kenh + nut day
-   int devH=juce::jlimit(68,140,r.getHeight()-reserve);
+   // run161: trang DPI150 chi cao ~210 (dialog kep WorkingArea), ngan
+   // sach cu 228 tran trang nen Loopback nam ngoai khung anh. Nay bang
+   // thiet bi co toi header+1 hang (46, cuon chuot xem tiep), phan duoi
+   // Input can 68+36=104, Output can max(104, preset 46+32+32=110).
+   const int lowerNeed=input?104:110;
+   int devH=juce::jlimit(46,140,r.getHeight()-32-20-lowerNeed);
    dev.setBounds(r.removeFromTop(devH));
    auto btnRow=r.removeFromTop(32);
    (input?inRemove:outRemove).setBounds(btnRow.removeFromRight(96).reduced(2));
@@ -1211,22 +1215,25 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    title.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
    if(input){
     chan.setBounds(r.removeFromTop(68));
-    auto br=r.removeFromTop(40);
+    auto br=r.removeFromTop(36);
     clearIn.setBounds(br.removeFromLeft(140).reduced(3));
     calibrateBtn.setBounds(br.removeFromLeft(140).reduced(3));}
    else{
     auto lower=r;auto presetArea=lower.removeFromRight(juce::jmax(230,lower.getWidth()*38/100));
     chan.setBounds(lower.removeFromTop(68));
-    auto br=lower.removeFromTop(40);
+    auto br=lower.removeFromTop(36);
     clearOut.setBounds(br.removeFromLeft(140).reduced(3));
     resetTrims.setBounds(br.removeFromLeft(120).reduced(3));
-    int presetRows=juce::jlimit(2,9,(presetArea.getHeight()-72-24)/22);
-    presetTable.setBounds(presetArea.removeFromTop(24+presetRows*22));
-    auto pr=presetArea.removeFromTop(36);
+    // Loopback neo day trang preset + hang nut preset ngay tren, bang
+    // preset lay phan con lai tron hang: Loopback luon trong khung anh
+    // o moi chieu cao trang, keo gian dialog thi bang hien them hang.
+    loopbackTgl.setBounds(presetArea.removeFromBottom(32).reduced(2));
+    auto pr=presetArea.removeFromBottom(32);
     presetDelete.setBounds(pr.removeFromLeft(pr.getWidth()/3).reduced(2));
     presetActive.setBounds(pr.removeFromLeft(pr.getWidth()/2).reduced(2));
     presetStore.setBounds(pr.reduced(2));
-    loopbackTgl.setBounds(presetArea.removeFromTop(36).reduced(2));}};
+    int presetRows=juce::jlimit(1,9,(presetArea.getHeight()-24)/22);
+    presetTable.setBounds(presetArea.removeFromTop(24+presetRows*22));}};
   layoutPage(inPage,true);layoutPage(outPage,false);}
 };
 struct NewMeasurementDialog final:juce::Component{
@@ -1340,7 +1347,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  tfDeviceBox.setEnabled(false); tfDeviceBox.setTextWhenNothingSelected(juce::String::fromUTF8("Thiết bị chung"));
  tfEnableButton.onClick=[this]{int i=tfSelBox.getSelectedId()-1; engine.tfSettings[i].enabled=!engine.tfSettings[i].enabled;
   tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?juce::String::fromUTF8(" bật"):juce::String::fromUTF8(" tắt")),juce::dontSendNotification); saveSettings();};
- genBox.addItemList({"Noise","White","Sine",juce::String::fromUTF8("Vuông (cảnh báo)"),"Sweep log 10s one-shot","WAV","Pink Sweep 10s","SMPTE 60Hz+7kHz"},1); genBox.setSelectedId(1);
+ // run161: ten ngan vua o chon Ctrl hep (khong con "..."), chi tiet o tooltip.
+ genBox.addItemList({"Noise","White","Sine",juce::String::fromUTF8("Vuông"),"Sweep log","WAV","Pink Sweep","SMPTE"},1); genBox.setSelectedId(1);
+ genBox.setTooltip(juce::String::fromUTF8("Loại tín hiệu phát: Noise/White/Sine/Vuông (cảnh báo)/Sweep log 10s one-shot/WAV/Pink Sweep 10s/SMPTE 60Hz+7kHz"));
  auto applyGen=[this]{double f=juce::jlimit(10.0,20000.0,genFreqEditor.getText().getDoubleValue());
   double lv=juce::jlimit(-60.0,-6.0,genLevelEditor.getText().getDoubleValue());
   engine.setGenerator(genBox.getSelectedId()-1,f,lv);
@@ -1350,6 +1359,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  genFreqEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tần số phát (Hz)"),juce::Colours::grey); genFreqEditor.setTooltip(juce::String::fromUTF8("Tần số bộ phát (Hz)"));
  genFreqEditor.onReturnKey=applyGen; genFreqEditor.onFocusLost=applyGen;
  genLevelEditor.setText("-48 dB",juce::dontSendNotification);
+ genLevelEditor.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::plain));
  genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Mức phát RMS (dBFS)"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS)"));
  genLevelEditor.onReturnKey=applyGen; genLevelEditor.onFocusLost=applyGen;
  genPlayButton.setButtonText(juce::String::fromUTF8("Phát bộ phát"));
@@ -2830,27 +2840,27 @@ void MainComponent::resized(){
   // (DPI150 ch~404 tung de +Engine len Signal Generator). Cao thu gon
   // khi ch<460; nhieu engine thi noi dung dai hon va cuon doc that.
   const bool compactCtrl=ch<460;
-  const int rowH=compactCtrl?23:26, gap=compactCtrl?3:5;
+  const int rowH=compactCtrl?23:26, gap=compactCtrl?2:5; // run161 gap 2 lay cho hang Generator thu 2
   int cy=4; auto nextRow=[&](int h){int y=cy;cy+=h+gap;return y;};
   int bw=w/3;
   {int y=nextRow(rowH);for(int i=0;i<3;++i)modeButtons[i].setBounds(6+i*bw,y,bw-3,rowH);}
-  {int y=nextRow(compactCtrl?50:62);
-   ctrlReadout.setBounds(6,y,w*52/100,compactCtrl?50:62);
+  {int y=nextRow(compactCtrl?44:62);
+   ctrlReadout.setBounds(6,y,w*52/100,compactCtrl?44:62);
    ctrlReadout.setFont(juce::FontOptions("Segoe UI",compactCtrl?30.0f:34.0f,juce::Font::bold));
    ctrlReadout.setJustificationType(juce::Justification::centredRight);
    specWeightBox.setBounds(6+w*54/100,y+2,w*46/100-4,20);
-   readoutUnit.setBounds(6+w*54/100,y+(compactCtrl?24:28),w*46/100-4,16);
-   readoutMax.setBounds(6+w*54/100,y+(compactCtrl?40:46),w*46/100-4,16);}
+   readoutUnit.setBounds(6+w*54/100,y+(compactCtrl?21:28),w*46/100-4,15);
+   readoutMax.setBounds(6+w*54/100,y+(compactCtrl?35:46),w*46/100-4,15);}
   ctrlTitle.setJustificationType(juce::Justification::centred);
-  ctrlTitle.setBounds(6,nextRow(compactCtrl?18:22),w,compactCtrl?18:22);
-  {int y=nextRow(22);
+  ctrlTitle.setBounds(6,nextRow(compactCtrl?16:22),w,compactCtrl?16:22);
+  {int y=nextRow(compactCtrl?20:22);
    avgLabel.setJustificationType(juce::Justification::centredLeft);
    avgLabel.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::plain));
    avgLabel.setMinimumHorizontalScale(0.75f);
-   avgLabel.setBounds(6,y,w*60/100,22);
+   avgLabel.setBounds(6,y,w*60/100,compactCtrl?20:22);
    specAvgBox.setVisible(!tfView);tfAvgBox.setVisible(tfView);
-   specAvgBox.setBounds(6+w*62/100,y,w*38/100-2,22);
-   tfAvgBox.setBounds(6+w*62/100,y,w*38/100-2,22);}
+   specAvgBox.setBounds(6+w*62/100,y,w*38/100-2,compactCtrl?20:22);
+   tfAvgBox.setBounds(6+w*62/100,y,w*38/100-2,compactCtrl?20:22);}
   startButton.setButtonText(juce::String::fromUTF8("\u25b6"));
   stopButton.setButtonText(juce::String::fromUTF8("\u25a0"));
   {int y=nextRow(rowH);
@@ -2864,7 +2874,7 @@ void MainComponent::resized(){
     timerButton.setBounds(6,y,w/2-3,rowH);ctrlGearButton.setBounds(6+w/2,y,w/2-3,rowH);}}
   {int cnt=tfView?tfEngineCount:specEngineCount;
    for(int i=0;i<cnt;++i){auto&card=tfView?tfCards[i]:specCards[i];
-    card.setBounds(6,nextRow(compactCtrl?34:40),w,compactCtrl?34:40);}
+    card.setBounds(6,nextRow(compactCtrl?30:40),w,compactCtrl?30:40);}
    addEngineButton.setButtonText(tfView?"+ TF Engine":"+ Spectrum Engine");
    addEngineButton.setEnabled(cnt<4);
    addEngineButton.setBounds(6,nextRow(rowH),w,rowH);}
@@ -2878,14 +2888,17 @@ void MainComponent::resized(){
   genTitle.setMinimumHorizontalScale(0.75f);
   genTitle.setBounds(6,nextRow(compactCtrl?18:22),w,compactCtrl?18:22);
   {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
-   // run159: Bat Pink rong 42% + cao 27 o DPI150, chu khong nho/cat.
-   genBox.setBounds(6,y,w*30/100,genRowH);
-   genLevelEditor.setBounds(6+w*32/100,y,w*24/100,genRowH);
-   pinkButton.setBounds(6+w*58/100,y,w*42/100-2,genRowH);}
-  {int y=nextRow(rowH);
-   genOutputBox.setBounds(6,y,w*56/100,rowH);
-   genMinusButton.setBounds(6+w*58/100,y,w*20/100,rowH);
-   genPlusButton.setBounds(6+w*80/100,y,w*20/100-4,rowH);}
+   // run161: o loai tin hieu 50% Ctrl (75px DPI150, 85px DPI100) hien
+   // ro "Noise/Pink Sweep", khong con "..." nhu o 30% (45-51px) run159.
+   // Muc -48 dB 26%, nut -/+ muc moi nut 10%.
+   genBox.setBounds(6,y,w*50/100,genRowH);
+   genLevelEditor.setBounds(6+w*52/100,y,w*26/100,genRowH);
+   genMinusButton.setBounds(6+w*79/100,y,w*10/100,genRowH);
+   genPlusButton.setBounds(6+w*90/100,y,w*10/100-2,genRowH);}
+  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+   // Hang 2: Output 52% + Bat/Tat Pink 46% (67px DPI150) cao 27.
+   genOutputBox.setBounds(6,y,w*52/100,genRowH);
+   pinkButton.setBounds(6+w*54/100,y,w*46/100-2,genRowH);}
   ctrlContent.setSize(cw,juce::jmax(ch,cy+4));
   ctrlViewport.setScrollBarsShown(cy+4>ch,false);
  }else{
