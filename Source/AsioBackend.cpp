@@ -25,14 +25,15 @@ public:
   device.reset(type->createDevice(name,name));
   if(!device) return juce::Result::fail(juce::String::fromUTF8("Không mở được ASIO driver: ")+name
    +juce::String::fromUTF8(" — kiểm tra USB, driver 64-bit của hãng, chương trình khác đang giữ"));
-  if(device->getInputChannelNames().size()<2||device->getOutputChannelNames().size()<2){
+  int availIn=device->getInputChannelNames().size(),availOut=device->getOutputChannelNames().size();
+  if(availIn<1||availOut<1){
    auto msg=juce::String::fromUTF8("ASIO ")+name+juce::String::fromUTF8(" chỉ có ")
-    +juce::String(device->getInputChannelNames().size())+juce::String::fromUTF8(" vào/")
-    +juce::String(device->getOutputChannelNames().size())
-    +juce::String::fromUTF8(" ra, cần 2 vào + 2 ra"); device.reset();
+    +juce::String(availIn)+juce::String::fromUTF8(" vào/")
+    +juce::String(availOut)
+    +juce::String::fromUTF8(" ra, cần ít nhất 1 vào + 1 ra (Spectrum mono chạy, TF cần Mea+Ref)"); device.reset();
    return juce::Result::fail(msg);}
-  juce::BigInteger inMask,outMask; inMask.setRange(0,2,true); outMask.setRange(0,2,true);
-  silence.assign(8192,0); auto err=device->open(inMask,outMask,(double)cfg.sampleRate,cfg.bufferFrames);
+  juce::BigInteger inMask,outMask; inMask.setRange(0,juce::jmin(2,availIn),true); outMask.setRange(0,juce::jmin(2,availOut),true);
+  int bufCap=juce::jmax(8192,cfg.bufferFrames*2); silence.assign((size_t)bufCap,0); scratchOut.assign((size_t)bufCap,0); auto err=device->open(inMask,outMask,(double)cfg.sampleRate,cfg.bufferFrames);
   if(err.isNotEmpty()){device.reset();return juce::Result::fail(juce::String::fromUTF8("ASIO open lỗi: ")+err);}
   if((int)device->getCurrentSampleRate()!=cfg.sampleRate){
    auto msg=juce::String::fromUTF8("ASIO ")+name+juce::String::fromUTF8(" đang chạy ")
@@ -53,11 +54,14 @@ public:
  uint64_t xruns() const override{return xruns_.load();} bool deviceLost() const override{return lost.load();}
  void audioDeviceIOCallbackWithContext(const float* const* in,int numIn,float* const* out,int numOut,int frames,
                                        const juce::AudioIODeviceCallbackContext&) override{
-  if((int)silence.size()<frames){xruns_.fetch_add(1);return;} // preallocated in open
-  const float* inL=numIn>0?in[0]:silence.data(); const float* inR=numIn>1?in[1]:silence.data();
-  float* outL=numOut>0?out[0]:nullptr; float* outR=numOut>1?out[1]:nullptr;
+  if(frames>(int)silence.size()){ // buffer driver lon hon du tru: im lang MOI kenh ra, khong de tieng cu
+   xruns_.fetch_add(1);
+   for(int ch=0;ch<numOut;++ch) if(out[ch]) std::fill(out[ch],out[ch]+frames,0.0f);
+   return;}
+  const float* inL=numIn>0?in[0]:silence.data(); const float* inR=numIn>1?in[1]:inL; // mono nhan doi cho Spectrum
+  float* outL=numOut>0?out[0]:scratchOut.data(); float* outR=numOut>1?out[1]:scratchOut.data();
   for(int ch=0;ch<numOut;++ch) if(out[ch]) std::fill(out[ch],out[ch]+frames,0.0f);
-  if(callback&&outL&&outR) callback(inL,inR,outL,outR,frames,0);
+  if(callback) callback(inL,inR,outL,outR,frames,0);
  }
  void audioDeviceAboutToStart(juce::AudioIODevice*) override{}
  void audioDeviceStopped() override{ if(!expectStop.load()) lost=true; } // rut USB/driver dung ngoai y muon
@@ -65,7 +69,7 @@ public:
 private:
  void ensureType(){ if(type) return; type.reset(juce::AudioIODeviceType::createAudioIODeviceType_ASIO()); }
  std::unique_ptr<juce::AudioIODeviceType> type; std::unique_ptr<juce::AudioIODevice> device;
- StreamConfig config; AudioCallback callback; std::vector<float> silence; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false},expectStop{true}; juce::String lastError; juce::String statusText{juce::String::fromUTF8("ASIO chưa mở")};
+ StreamConfig config; AudioCallback callback; std::vector<float> silence,scratchOut; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false},expectStop{true}; juce::String lastError; juce::String statusText{juce::String::fromUTF8("ASIO chưa mở")};
 };
 std::unique_ptr<IAudioBackend> makeAsioBackend(){return std::make_unique<AsioBackend>();}
 }
