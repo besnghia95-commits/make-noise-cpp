@@ -115,4 +115,23 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
     };
     walk(&root);
 }
+
+void styleGenLevelEditor(juce::TextEditor& editor, bool light) {
+    const auto field = light ? juce::Colour(lightField) : juce::Colour(0xff282d31);
+    const auto txt = light ? juce::Colour(lightText) : juce::Colours::white;
+    editor.setColour(juce::TextEditor::backgroundColourId, field);
+    editor.setColour(juce::TextEditor::textColourId, txt);
+    editor.setColour(juce::TextEditor::outlineColourId,
+                     light ? juce::Colour(0xff5b6670) : juce::Colour(0xff9aa3ab));
+    editor.setColour(juce::TextEditor::highlightedTextColourId, txt);
+    editor.setColour(juce::TextEditor::highlightColourId,
+                     light ? juce::Colour(0xffbfe3f2) : juce::Colour(0xff3a4147));
+    editor.setFont(juce::FontOptions("Segoe UI", 14.0f, juce::Font::bold));
+    editor.setJustification(juce::Justification::centred);
+    editor.setIndents(2, 2);
+    editor.setReadOnly(false);
+    if (editor.getText().trim().isEmpty())
+        editor.setText("-48 dB", juce::dontSendNotification);
+    editor.setVisible(true);
+}
 } // namespace mn::ui

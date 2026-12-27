@@ -38,4 +38,6 @@ namespace mn::ui {
 // Ap skin de quy len cay component (nut/nhan/combo/editor/slider).
 // cursorLabel (readout cam) duoc giu nguyen mau rieng.
 void applySkinToTree(juce::Component& root, bool light, juce::Component* keepReadout);
+// run166: o muc Generator luon co text/mau tuong phan ca 2 skin.
+void styleGenLevelEditor(juce::TextEditor& editor, bool light);
 } // namespace mn::ui

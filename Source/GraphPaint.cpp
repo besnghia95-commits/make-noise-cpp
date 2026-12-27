@@ -813,6 +813,28 @@ bool graphPaintPerfSelfTest(juce::String& log) {
              + juce::String::fromUTF8("run163 o muc -48 dB Signal Generator hien ro sua duoc, nut -/+ khong cat ... DPI100/125/150, loai tin hieu tron hang")
              + "\n";
         if (!run163Ok) return false;
+        // run166: o muc trong anh run166 vi genLevelEditor chua duoc
+        // gan vao ctrlContent (setBounds/setVisible khong co parent thi
+        // khong ve). Kiem that component: parent+visible+text+mau 2 skin.
+        bool run166Ok=true;
+        for (bool light : {false, true}) {
+            juce::Component parent; juce::TextEditor ed;
+            parent.addAndMakeVisible(ed);
+            ed.setBounds(6+(176-26)*21/100, 0, (176-26)*58/100, 27);
+            mn::ui::styleGenLevelEditor(ed, light);
+            auto bg=ed.findColour(juce::TextEditor::backgroundColourId);
+            auto fg=ed.findColour(juce::TextEditor::textColourId);
+            run166Ok = run166Ok && ed.getParentComponent()==&parent
+                && ed.isVisible() && !ed.isReadOnly()
+                && ed.getText()=="-48 dB" && ed.getWidth()>=87
+                && bg.getARGB()==(light?0xffffffffu:0xff282d31u)
+                && fg.getARGB()==(light?0xff11151au:0xffffffffu)
+                && bg.getARGB()!=fg.getARGB();
+        }
+        log += juce::String(run166Ok ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("run166 o muc -48 dB Generator co parent/visible/text, chu trang nen toi skin Toi va chu den nen trang skin Sang")
+             + "\n";
+        if (!run166Ok) return false;
         bool suiteAllOk=true;
         log += juce::String(suiteAllOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("Suite toàn màn Spectrum/TF/Impulse/SPL Data-Ctrl gọn, SPL ẩn Command, I-O meter sống, Config dialog thật, Manage Configurations 9 ô, chuột phải thẻ engine") + "\n";
