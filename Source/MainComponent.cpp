@@ -1071,10 +1071,7 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
   backendBox.onChange=[this]{st.backendId=backendBox.getSelectedId();
    auto want=(mn::BackendKind)(st.backendId-1);
    if(st.inIdx<0||st.inIdx>=(int)st.devices.size()||st.devices[(size_t)st.inIdx].backend!=want){
-    st.inIdx=-1;st.outIdx=-1;
-    for(size_t i=0;i<st.devices.size();++i)if(st.devices[i].backend==want&&st.devices[i].inputChannels>0){
-     int pair=mn::findPairedDevice(st.devices,(int)i,false);
-     if(pair>=0){st.inIdx=(int)i;st.outIdx=pair;break;}}}
+    st.inIdx=-1;st.outIdx=-1;}
    apply();rebuild();};
   rateBox.onChange=[this]{st.rateId=rateBox.getSelectedId();apply();};
   bufferBox.onChange=[this]{st.bufferId=bufferBox.getSelectedId();apply();};
@@ -1528,7 +1525,13 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  startButton.onClick=[this]{
   // Bam Chay la chay: chua mo thi tu mo dung cong da khai I-O truoc,
   // khong bat nguoi dung tim nut Mo thiet bi an trong Ctrl cuon.
-  if(!engine.isOpen()){refreshDevices();openSelected();}
+  {int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
+   bool diff=!engine.isOpen()||ii<0||oo<0||ii>=(int)devices.size()||oo>=(int)devices.size()
+    ||engine.openConfig().input.id!=devices[(size_t)ii].id
+    ||engine.openConfig().output.id!=devices[(size_t)oo].id
+    ||engine.openConfig().sampleRate!=rateBox.getText().getIntValue()
+    ||engine.openConfig().bufferFrames!=bufferBox.getText().getIntValue();
+   if(diff){engine.stop();refreshDevices();openSelected();}}
   if(!engine.isOpen()){result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();return;}
   auto r=engine.start();
   status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
@@ -2356,20 +2359,29 @@ void MainComponent::deleteEngine(int idx,bool isTf){
  int&count=isTf?tfEngineCount:specEngineCount;
  if(idx<0||idx>=count)return;
  juce::String gone=isTf?tfNames[idx]:engine.tfSettings[idx].specName;
+ auto copySpec=[this](int dst,int src){auto&a=engine.tfSettings[dst];auto&b=engine.tfSettings[src];
+  a.specName=b.specName;a.specColor=b.specColor;a.specChan=b.specChan;a.specWeight=b.specWeight;
+  a.specAvg=b.specAvg;a.specFft=b.specFft;a.specBands=b.specBands;
+  specCardRunning[dst]=specCardRunning[src];specSmooth[dst]=specSmooth[src];};
+ auto copyTf=[this](int dst,int src){auto&a=engine.tfSettings[dst];auto&b=engine.tfSettings[src];
+  a.delayMs=b.delayMs;a.bandsPerOctave=b.bandsPerOctave;a.phaseBandsPerOctave=b.phaseBandsPerOctave;
+  a.avgDepth=b.avgDepth;a.enabled=b.enabled;a.meaCh=b.meaCh;a.refCh=b.refCh;a.deviceId=b.deviceId;
+  tfNames[dst]=tfNames[src];tfColors[dst]=tfColors[src];tfCardRunning[dst]=tfCardRunning[src];lastTFs[dst]=lastTFs[src];};
  if(count==1){
-  // Xoa engine san cuoi cung: xoa sach ten/cai dat cu, ve 1 engine mac
-  // dinh sach (khong con engine "8678" ket lai khong xoa duoc).
-  engine.tfSettings[idx]=mn::AudioEngine::TFSettings{};
-  tfNames[idx]="TF1";tfColors[idx]=0;specCardRunning[idx]=true;tfCardRunning[idx]=true;
-  specSmooth[idx].clear();lastTFs[idx]={};
+  if(isTf){auto keep=engine.tfSettings[idx];engine.tfSettings[idx]=mn::AudioEngine::TFSettings{};
+   engine.tfSettings[idx].specName=keep.specName;engine.tfSettings[idx].specColor=keep.specColor;
+   engine.tfSettings[idx].specChan=keep.specChan;engine.tfSettings[idx].specWeight=keep.specWeight;
+   engine.tfSettings[idx].specAvg=keep.specAvg;engine.tfSettings[idx].specFft=keep.specFft;engine.tfSettings[idx].specBands=keep.specBands;
+   tfNames[idx]="TF1";tfColors[idx]=0;tfCardRunning[idx]=true;lastTFs[idx]={};}
+  else{engine.tfSettings[idx].specName="Spectrum 1";engine.tfSettings[idx].specColor=0;
+   engine.tfSettings[idx].specChan=0;engine.tfSettings[idx].specWeight=0;engine.tfSettings[idx].specAvg=4;
+   engine.tfSettings[idx].specFft=8192;engine.tfSettings[idx].specBands=48;
+   specCardRunning[idx]=true;specSmooth[idx].clear();}
  }else{
-  for(int k=idx;k<count-1;++k){
-   engine.tfSettings[k]=engine.tfSettings[k+1];
-   tfNames[k]=tfNames[k+1];tfColors[k]=tfColors[k+1];
-   specCardRunning[k]=specCardRunning[k+1];tfCardRunning[k]=tfCardRunning[k+1];
-   specSmooth[k]=specSmooth[k+1];lastTFs[k]=lastTFs[k+1];}
+  for(int k=idx;k<count-1;++k){if(isTf)copyTf(k,k+1);else copySpec(k,k+1);}
   count--;
-  if(tfSelBox.getSelectedId()>count)tfSelBox.setSelectedId(count,juce::dontSendNotification);
+  int mx=juce::jmax(specEngineCount,tfEngineCount);
+  if(tfSelBox.getSelectedId()>mx)tfSelBox.setSelectedId(mx,juce::dontSendNotification);
  }
  syncEngineCount();refreshEngineCards();resized();repaint();saveSettings();
  result.setText(juce::String::fromUTF8("Đã xóa engine ")+gone,juce::dontSendNotification);}
@@ -2505,16 +2517,19 @@ void MainComponent::showIoConfig(int initialTab){
   saveSettings();
   // Chi mo lai khi thiet bi/backend/rate/buffer doi; sua ten/trim/preset
   // khong duoc mo lai thiet bi (mat dong bo, giat tieng).
-  if(!engine.meters().running.load()&&(mappedIn<0||mappedOut<0)){
+  if(mappedIn<0||mappedOut<0){
    status.setText(juce::String::fromUTF8("I-O chưa đủ cặp thu/phát cùng một soundcard — tick đủ Input và Output của cùng thiết bị, rồi bấm Chạy"),juce::dontSendNotification);
    result.setText(status.getText(),juce::dontSendNotification);}
-  if(!engine.meters().running.load()&&mappedIn>=0&&mappedOut>=0){
+  if(mappedIn>=0&&mappedOut>=0){
    bool same=engine.isOpen()
     &&engine.openConfig().input.id==devices[(size_t)mappedIn].id
     &&engine.openConfig().output.id==devices[(size_t)mappedOut].id
     &&engine.openConfig().sampleRate==rateBox.getText().getIntValue()
     &&engine.openConfig().bufferFrames==bufferBox.getText().getIntValue();
-   if(!same)openSelected();}};
+   if(!same){bool wasRunning=engine.meters().running.load();engine.stop();openSelected();
+    if(wasRunning&&engine.isOpen()){auto r=engine.start();
+     status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
+     result.setText(status.getText(),juce::dontSendNotification);updateButtons();}}}};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
  o.dialogTitle="I-O Config";
  o.dialogBackgroundColour=lightSkin?juce::Colour(0xffe8eaec):juce::Colour(0xff202326);
@@ -2677,12 +2692,18 @@ void MainComponent::refreshDevices(){
   if(d.inputChannels>0) inputBox.addItem(d.name+" ("+juce::String(d.inputChannels)+juce::String::fromUTF8(" vào)"),(int)i+1);
   if(d.outputChannels>0) outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)i+1);}
  tfDeviceBox.clear(juce::dontSendNotification); tfDeviceBox.addItem(juce::String::fromUTF8("Thiết bị chung"),1); tfDeviceBox.setSelectedId(1,juce::dontSendNotification);
- auto selectId=[this](juce::ComboBox&box,const juce::String&id){
-  for(size_t i=0;i<devices.size();++i)if(devices[i].id==id){box.setSelectedId((int)i+1,juce::dontSendNotification);return true;}
+ auto selectId=[this,wanted](juce::ComboBox&box,const juce::String&id,bool input){
+  for(size_t i=0;i<devices.size();++i)if(devices[i].id==id&&devices[i].backend==wanted
+   &&(input?devices[i].inputChannels>0:devices[i].outputChannels>0)){
+   box.setSelectedId((int)i+1,juce::dontSendNotification);return true;}
   return false;};
- bool inOk=prevInId.isNotEmpty()&&selectId(inputBox,prevInId);
- bool outOk=prevOutId.isNotEmpty()&&selectId(outputBox,prevOutId);
- if(!inOk||!outOk){
+ bool inOk=prevInId.isNotEmpty()&&selectId(inputBox,prevInId,true);
+ bool outOk=prevOutId.isNotEmpty()&&selectId(outputBox,prevOutId,false);
+ bool hadPrev=prevInId.isNotEmpty()||prevOutId.isNotEmpty();
+ if(hadPrev&&(!inOk||!outOk)){
+  if(!inOk)inputBox.setSelectedId(0,juce::dontSendNotification);
+  if(!outOk)outputBox.setSelectedId(0,juce::dontSendNotification);
+ }else if(!inOk||!outOk){
   // Mac dinh: cap thu/phat cung soundcard dau tien cua backend dang chon.
   int pairIn=-1,pairOut=-1;
   for(size_t i=0;i<devices.size();++i){auto&d=devices[i];
@@ -2704,8 +2725,8 @@ void MainComponent::refreshDevices(){
  if(outputBox.getNumItems()==0){outputBox.addItem(
    juce::String::fromUTF8("Chưa thấy thiết bị phát — kiểm tra USB/driver"),999);
   outputBox.setSelectedId(999,juce::dontSendNotification);}
- if(inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0,juce::dontSendNotification);
- if(outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
+ if(!hadPrev&&inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0,juce::dontSendNotification);
+ if(!hadPrev&&outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
  int inCount=0,outCount=0;
  for(auto&d:devices)if(d.backend==wanted){if(d.inputChannels>0)++inCount;if(d.outputChannels>0)++outCount;}
  if(!engine.meters().running.load())

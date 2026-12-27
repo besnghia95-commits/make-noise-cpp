@@ -39,6 +39,7 @@ public:
         if (cmd.contains("selftest")) {
             juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); bool ok9 = mn::stage9SelfTest(log); bool okA = mn::audioBackendSelfTest(log); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8; (void)ok9; (void)okA;
             juce::File::getCurrentWorkingDirectory().getChildFile("selftest.log").replaceWithText(log);
+            setApplicationReturnValue((ok&&ok5&&ok6&&ok7&&ok8&&ok9&&okA&&!log.contains("FAIL "))?0:1);
             quit(); return;
         }
         const double scale = dpiScaleFromCmd(cmd);

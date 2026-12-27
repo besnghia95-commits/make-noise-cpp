@@ -60,7 +60,12 @@ public:
  }
  juce::Result start() override{ if(!inHandle||!outHandle) return juce::Result::fail(juce::String::fromUTF8("WinMM chưa mở"));
   if(running.load()) return juce::Result::ok();
-  lost=false; running=true; thread=std::thread([this]{runLoop();});
+  lost=false;
+  if(outHandle)waveOutReset(outHandle); outIndex=0;
+  for(auto&h:inHdr){h.dwFlags&=~WHDR_DONE;h.dwBytesRecorded=0;
+   if(!(h.dwFlags&WHDR_INQUEUE)&&waveInAddBuffer(inHandle,&h,sizeof(WAVEHDR))!=MMSYSERR_NOERROR)
+    return juce::Result::fail(juce::String::fromUTF8("WinMM nạp lại buffer thu lỗi"));}
+  running=true; thread=std::thread([this]{runLoop();});
   if(waveInStart(inHandle)!=MMSYSERR_NOERROR){running=false; if(inEvent)SetEvent(inEvent); if(thread.joinable())thread.join(); return juce::Result::fail(juce::String::fromUTF8("WinMM start thu lỗi"));}
   return juce::Result::ok(); }
  void stop() override{ bool was=running.exchange(false); if(inHandle) waveInStop(inHandle); if(outHandle) waveOutReset(outHandle);
@@ -93,10 +98,13 @@ private:
   if(frames>framesPerBuffer){xruns_.fetch_add(1);return;} // scratch preallocated in open(), no alloc in callback
   for(int i=0;i<frames;++i){inL[(size_t)i]=src[i*2]/32768.0f; inR[(size_t)i]=src[i*2+1]/32768.0f;}
   if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),frames,0);
-  int idx=outIndex.fetch_add(1)%numBuffers; auto& dst=outData[idx];
+  int idx=-1; for(int k=0;k<numBuffers;++k){int c=(outIndex.load()+k)%numBuffers;
+   if(!(outHdr[c].dwFlags&WHDR_INQUEUE)){idx=c;outIndex=c+1;break;}}
+  if(idx<0){xruns_.fetch_add(1);return;}
+  auto& dst=outData[idx];
   for(int i=0;i<frames;++i){dst[(size_t)i*2]=(int16_t)juce::jlimit(-32768,32767,(int)(outL[(size_t)i]*32767));
    dst[(size_t)i*2+1]=(int16_t)juce::jlimit(-32768,32767,(int)(outR[(size_t)i]*32767));}
-  outHdr[idx].dwBufferLength=(DWORD)(frames*4); if(outHdr[idx].dwFlags&WHDR_INQUEUE){xruns_.fetch_add(1); return;} if(waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;xruns_.fetch_add(1);}
+  outHdr[idx].dwBufferLength=(DWORD)(frames*4); outHdr[idx].dwFlags&=~WHDR_DONE; if(waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;xruns_.fetch_add(1);}
  }
  StreamConfig config; AudioCallback callback; HWAVEIN inHandle=nullptr; HWAVEOUT outHandle=nullptr; HANDLE inEvent=nullptr,outEvent=nullptr; std::thread thread;
  static constexpr int numBuffers=4; int framesPerBuffer=512; std::atomic<bool> running{false},lost{false}; std::atomic<uint64_t> xruns_{0}; std::vector<float> inL,inR,outL,outR; std::atomic<int> outIndex{0};

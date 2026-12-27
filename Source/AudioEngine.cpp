@@ -21,17 +21,27 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  if(cfg.input.backend!=cfg.output.backend) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác backend/clock — chọn cùng một soundcard"));
  if(cfg.input.backend==BackendKind::Asio&&cfg.input.id!=cfg.output.id) return juce::Result::fail(juce::String::fromUTF8("Chặn: ASIO thu/phát phải cùng driver/clock"));
  if(cfg.input.backend!=BackendKind::Asio&&!sameDeviceName(cfg.input.name,cfg.output.name)) return juce::Result::fail(juce::String::fromUTF8("Chặn: thu/phát khác thiết bị, khác clock (loopback yêu cầu cùng soundcard): ")+cfg.input.name+" / "+cfg.output.name);
- close();
- config=cfg; analyzer.prepare(cfg.sampleRate); analyzer.clear(); for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
- switch(cfg.input.backend){
-  case BackendKind::WinMM: backend=makeWinMmBackend(); break;
-  case BackendKind::WasapiShared: backend=makeWasapiBackend(false); break;
-  case BackendKind::WasapiExclusive: backend=makeWasapiBackend(true); break;
-  case BackendKind::Asio: backend=makeAsioBackend(); break;
- }
- if(!backend){lastStatus=juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này");return juce::Result::fail(lastStatus);}
- auto r=backend->open(cfg,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);});
- if(r.failed()){backend->close();backend.reset();meter.running=false;lastStatus=r.getErrorMessage();return r;}
+ auto makeBackend=[](BackendKind k)->std::unique_ptr<IAudioBackend>{
+  switch(k){case BackendKind::WinMM:return makeWinMmBackend();
+   case BackendKind::WasapiShared:return makeWasapiBackend(false);
+   case BackendKind::WasapiExclusive:return makeWasapiBackend(true);
+   case BackendKind::Asio:return makeAsioBackend();}return nullptr;};
+ auto trial=makeBackend(cfg.input.backend);
+ if(!trial){lastStatus=juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này");return juce::Result::fail(lastStatus);}
+ bool hadOld=backend!=nullptr,wasRunning=meter.running.load(); StreamConfig old=config;
+ close(); // dong cu de tranh Exclusive/ASIO tu chan chinh minh khi mo thu
+ auto r=trial->open(cfg,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);});
+ if(r.failed()){
+  trial->close(); juce::String err=r.getErrorMessage();
+  if(hadOld){auto restore=makeBackend(old.input.backend);
+   if(restore&&restore->open(old,[this](auto* a,auto* b,auto* c,auto* d,int n,double t){process(a,b,c,d,n,t);}).wasOk()){
+    backend=std::move(restore);config=old;
+    if(wasRunning)start();
+    lastStatus=err+juce::String::fromUTF8(" — đã khôi phục thiết bị cũ");
+    return juce::Result::fail(lastStatus);}}
+  meter.running=false;lastStatus=err;return r;}
+ backend=std::move(trial);config=cfg;analyzer.prepare(cfg.sampleRate);analyzer.clear();
+ for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);for(auto&e:tfEngines)e.prepare(cfg.sampleRate);
  lastStatus=backend->status(); return r;
 }
 juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
@@ -97,6 +107,11 @@ bool audioBackendSelfTest(juce::String& log){
  check(U("WinMM tên cắt XS SoundCar/SoundCard ghép thu->phát"),findPairedDevice(devs,7,false)==8);
  check(U("WinMM tên cắt XS ghép phát->thu"),findPairedDevice(devs,8,true)==7);
  check(U("XS không ghép nhầm UMC204HD"),findPairedDevice(devs,7,false)!=1);
+ mk(BackendKind::WinMM,"winmm-in:3|Line (USB HD 192k)","Line (USB HD 192k)",2,0);
+ mk(BackendKind::WinMM,"winmm-out:3|Speakers (USB HD 192k)","Speakers (USB HD 192k)",0,2);
+ check(U("Token chung USB/HD/192k không ghép"),findPairedDevice(devs,9,false)==-1);
+ mk(BackendKind::WinMM,"winmm-out:4|Speakers (XS SoundCard)","Speakers (XS SoundCard)",0,2);
+ check(U("Ghép mơ hồ hai ứng viên bị chặn"),findPairedDevice(devs,7,false)==-1);
  // Mo cau hinh sai bi chan, khong de backend nua vo
  AudioEngine eng; StreamConfig bad; bad.input=devs[0]; bad.output=devs[3];
  check(U("Mở khác backend bị chặn"),eng.open(bad).failed()&&!eng.isOpen());

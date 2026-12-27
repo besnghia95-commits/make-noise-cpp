@@ -17,7 +17,9 @@ inline std::set<juce::String> deviceNameTokens(juce::String n){
  for(auto c:n) clean+=juce::CharacterFunctions::isLetterOrDigit(c)?juce::String::charToString(c):" ";
  std::set<juce::String> out;
  for(auto& t:juce::StringArray::fromTokens(clean," ",""))
-  if(t.length()>=2&&t!="headset"&&t!="input"&&t!="output"&&t!="line"&&t!="mic"&&t!="microphone"&&t!="speakers"&&t!="speaker"&&t!="headphones"&&t!="device"&&t!="audio"&&t!="wave") out.insert(t);
+  static const char* generic[]={"headset","input","output","line","mic","microphone","speakers","speaker","headphones","device","audio","wave","usb","hd","192k","192khz","96k","96khz","48k","48khz","44k","sound","card","soundcard","interface","digital","analog","stereo","mono","pro","plus","mini","usb2","usb3"};
+  bool bad=false; for(auto g:generic) if(t==g) bad=true;
+  if(t.length()>=2&&!bad) out.insert(t);
  return out;
 }
 inline bool sameDeviceName(const juce::String& a,const juce::String& b){
@@ -38,13 +40,13 @@ inline int findPairedDevice(const std::vector<DeviceInfo>& devs,int idx,bool wan
  auto& src=devs[(size_t)idx];
  if(src.backend==BackendKind::Asio)
   return (wantInput?src.inputChannels:src.outputChannels)>0?idx:-1;
- int tokenMatch=-1;
+ int tokenMatch=-1,exact=-1;
  for(size_t i=0;i<devs.size();++i){auto&d=devs[i];
   if(d.backend!=src.backend) continue;
   if(wantInput?d.inputChannels<=0:d.outputChannels<=0) continue;
-  if(d.name.equalsIgnoreCase(src.name)) return (int)i;
-  if(tokenMatch<0&&sameDeviceName(d.name,src.name)) tokenMatch=(int)i;}
- return tokenMatch;
+  if(d.name.equalsIgnoreCase(src.name)){if(exact>=0)return -1;exact=(int)i;continue;}
+  if(sameDeviceName(d.name,src.name)){if(tokenMatch>=0)return -1;tokenMatch=(int)i;}}
+ return exact>=0?exact:tokenMatch;
 }
 struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFrames=512; };
 struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},outPeakL{0},outPeakR{0};

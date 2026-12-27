@@ -8,8 +8,15 @@ public:
   std::vector<DeviceInfo> out; ensureType(); if(!type) return out;
   type->scanForDevices();
   for(auto& name:type->getDeviceNames(true)){
-   DeviceInfo d; d.backend=kind(); d.id="asio:"+name; d.name=name; d.inputChannels=2; d.outputChannels=2; // provisional 2/2 for UI; real counts read on open
-   d.sampleRates={44100,48000,96000}; d.note=juce::String::fromUTF8("ASIO 64-bit; driver 32-bit không nạp trong app 64-bit"); out.push_back(d);}
+   DeviceInfo d; d.backend=kind(); d.id="asio:"+name; d.name=name;
+   std::unique_ptr<juce::AudioIODevice> probe(type->createDevice(name,name));
+   if(probe){d.inputChannels=probe->getInputChannelNames().size();
+    d.outputChannels=probe->getOutputChannelNames().size();
+    for(auto r:probe->getAvailableSampleRates())d.sampleRates.push_back((int)r);
+    d.note=juce::String(d.inputChannels)+juce::String::fromUTF8(" vào/")+juce::String(d.outputChannels)
+     +juce::String::fromUTF8(" ra thật; ASIO 64-bit");}
+   else d.note=juce::String::fromUTF8("Không đọc được kênh/Hz ASIO thật — kiểm tra driver 64-bit");
+   out.push_back(d);}
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{

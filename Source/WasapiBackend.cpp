@@ -34,8 +34,16 @@ public:
    for(UINT i=0;i<count;++i){ComPtr<IMMDevice> dev; if(FAILED(col->Item(i,dev.put()))) continue;
     LPWSTR id=nullptr; dev->GetId(&id); DeviceInfo d; d.backend=kind();
     d.id=(flow==eCapture?"wasapi-in:":"wasapi-out:")+juce::String(id?id:L""); if(id)CoTaskMemFree(id);
-    d.name=deviceName(dev.p); if(flow==eCapture)d.inputChannels=2; else d.outputChannels=2;
-    d.sampleRates={44100,48000,96000}; d.note=exclusive?juce::String::fromUTF8("Exclusive tự viết"):juce::String::fromUTF8("Shared tự viết"); out.push_back(d);}
+    d.name=deviceName(dev.p);
+    ComPtr<IAudioClient> client; WAVEFORMATEX* mix=nullptr;
+    if(SUCCEEDED(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)client.put()))
+       &&SUCCEEDED(client->GetMixFormat(&mix))&&mix){
+     if(flow==eCapture)d.inputChannels=(int)mix->nChannels; else d.outputChannels=(int)mix->nChannels;
+     d.sampleRates={(int)mix->nSamplesPerSec};
+     d.note=juce::String(mix->nChannels)+juce::String::fromUTF8(" kênh mix ")+juce::String((int)mix->nSamplesPerSec)+" Hz "+juce::String(mix->wBitsPerSample)+"-bit";
+     CoTaskMemFree(mix);
+    }else{d.note=juce::String::fromUTF8("Không đọc được mix format thật");}
+    out.push_back(d);}
   }
   return out;
  }
@@ -119,8 +127,10 @@ private:
   if(exclusive){REFERENCE_TIME def=0,minP=0;
    if(SUCCEEDED(client->GetDevicePeriod(&def,&minP))&&bufferDuration<minP)bufferDuration=minP;}
   // Exclusive event-callback: periodicity phai bang buffer duration.
+  DWORD flags=AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+  if(!exclusive)flags|=AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
   HRESULT hr=client->Initialize(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
-                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,bufferDuration,exclusive?bufferDuration:0,&fmt.Format,nullptr);
+                        flags,bufferDuration,exclusive?bufferDuration:0,&fmt.Format,nullptr);
   if(hr==AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED){
    UINT32 aligned=0; if(SUCCEEDED(client->GetBufferSize(&aligned))&&aligned>0){
     REFERENCE_TIME alignedDuration=(REFERENCE_TIME)((double)aligned*10000000.0/config.sampleRate+0.5);
