@@ -23,41 +23,21 @@ struct ComInit{ HRESULT hr; ComInit():hr(CoInitializeEx(nullptr,COINIT_MULTITHRE
 static juce::String deviceName(IMMDevice* dev){
  ComPtr<IPropertyStore> store; if(FAILED(dev->OpenPropertyStore(STGM_READ,store.put()))) return "WASAPI";
  PROPVARIANT v; PropVariantInit(&v); juce::String name="WASAPI";
- if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&v))&&v.vt==VT_LPWSTR&&v.pwszVal) name=juce::String(v.pwszVal);
+ if(SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName,&v))&&v.pwszVal) name=juce::String(v.pwszVal);
  PropVariantClear(&v); return name;
-}
-// IPropertyStore::GetValue nhan PROPERTYKEY, con DEVPKEY_* la DEVPROPKEY
-// (kieu khac nhau du cung fmtid/pid) -> truyen thang la C2664. Chuyen doi
-// giu nguyen fmtid/pid de doc dung khoa trong property store cua endpoint.
-static PROPERTYKEY toPropertyKey(const DEVPROPKEY& k){
- PROPERTYKEY pk{}; pk.fmtid=k.fmtid; pk.pid=k.pid; return pk;
 }
 static juce::String deviceIdentity(IMMDevice* dev){
  ComPtr<IPropertyStore> store; if(FAILED(dev->OpenPropertyStore(STGM_READ,store.put()))) return {};
- // ContainerId gom cac endpoint cua cung mot thiet bi vat ly; Parent la
- // devnode cha chung. KHONG dung InstanceId cua endpoint: thu/phat la
- // hai endpoint khac nhau nen fallback do chan moi cap hop le. Thieu ca
- // hai thi tra rong de ghep bang ten + kiem mo ho trong danh sach.
- {PROPVARIANT v; PropVariantInit(&v); juce::String id;
-  if(SUCCEEDED(store->GetValue(toPropertyKey(DEVPKEY_Device_ContainerId),&v))){
-   if(v.vt==VT_CLSID&&v.puuid){
-    wchar_t buf[64]{}; if(StringFromGUID2(*v.puuid,buf,64)>0) id=juce::String(buf);}
-   else if(v.vt==VT_LPWSTR&&v.pwszVal) id=juce::String(v.pwszVal);}
-  PropVariantClear(&v); if(id.isNotEmpty()) return "wasapi:container:"+id;}
- {PROPVARIANT v; PropVariantInit(&v); juce::String id;
-  if(SUCCEEDED(store->GetValue(toPropertyKey(DEVPKEY_Device_Parent),&v))
-     &&v.vt==VT_LPWSTR&&v.pwszVal)
-   id=juce::String(v.pwszVal);
-  PropVariantClear(&v); if(id.isNotEmpty()) return "wasapi:parent:"+id;}
+ // Parent = thiet bi vat ly chung cua endpoint thu+phat cung soundcard.
+ // Chi Parent moi chung cho thu+phat cung soundcard. InstanceId la
+ // cua tung endpoint: dung lam du phong se chan moi cap cung card
+ // khi Parent vang mat. Thieu Parent -> identity rong, ghep bang ten.
+ const PROPERTYKEY* keys[]={reinterpret_cast<const PROPERTYKEY*>(&DEVPKEY_Device_Parent)};
+ for(auto* key:keys){
+  PROPVARIANT v; PropVariantInit(&v); juce::String id;
+  if(SUCCEEDED(store->GetValue(*key,&v))&&v.pwszVal) id=juce::String(v.pwszVal);
+  PropVariantClear(&v); if(id.isNotEmpty()) return "wasapi:"+id;}
  return {};
-}
-static DWORD channelMaskFor(int channels){
- static const DWORD bits[]={SPEAKER_FRONT_LEFT,SPEAKER_FRONT_RIGHT,
-  SPEAKER_FRONT_CENTER,SPEAKER_LOW_FREQUENCY,SPEAKER_BACK_LEFT,
-  SPEAKER_BACK_RIGHT,SPEAKER_SIDE_LEFT,SPEAKER_SIDE_RIGHT};
- if(channels<=1) return SPEAKER_FRONT_CENTER;
- DWORD mask=0; for(int i=0;i<channels&&i<8;++i) mask|=bits[i];
- return mask;
 }
 static bool probeFormat(IAudioClient* client,bool exclusive,int rate,int channels,int bits,bool isFloat){
  WAVEFORMATEXTENSIBLE f{}; f.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
@@ -65,7 +45,7 @@ static bool probeFormat(IAudioClient* client,bool exclusive,int rate,int channel
  f.Format.wBitsPerSample=(WORD)bits; f.Format.nBlockAlign=(WORD)(channels*bits/8);
  f.Format.nAvgBytesPerSec=f.Format.nSamplesPerSec*f.Format.nBlockAlign; f.Format.cbSize=22;
  f.Samples.wValidBitsPerSample=(WORD)(bits==32&&!isFloat?24:bits);
- f.dwChannelMask=channelMaskFor(channels);
+ f.dwChannelMask=(DWORD)channelMaskForChannels(channels);
  f.SubFormat=isFloat?KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:KSDATAFORMAT_SUBTYPE_PCM;
  WAVEFORMATEX* closest=nullptr;
  HRESULT hr=client->IsFormatSupported(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
@@ -97,26 +77,9 @@ public:
      // Exclusive chi rate/kenh driver chap nhan (IsFormatSupported).
      for(int rate:{44100,48000,96000}){
       bool ok=false;
-      if(exclusive){
-       for(int ch:{2,mixCh}) for(auto cand:{std::pair<int,bool>{32,true},{32,false},{16,false}})
-        if(probeFormat(client.p,true,rate,ch,cand.first,cand.second)) ok=true;
-      }else{
-       // Shared: probe THAT bang Initialize AUTOCONVERTPCM+SRC tren
-       // client rieng (khong Start), khong tu khai moi rate deu duoc.
-       ComPtr<IAudioClient> probe;
-       if(SUCCEEDED(dev->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)probe.put()))){
-        int probeCh=mixCh>=1?mixCh:2;
-        WAVEFORMATEXTENSIBLE f{};f.Format.wFormatTag=WAVE_FORMAT_EXTENSIBLE;
-        f.Format.nChannels=(WORD)probeCh;f.Format.nSamplesPerSec=(DWORD)rate;
-        f.Format.wBitsPerSample=32;f.Format.nBlockAlign=(WORD)(probeCh*4);
-        f.Format.nAvgBytesPerSec=(DWORD)rate*probeCh*4;f.Format.cbSize=22;
-        f.Samples.wValidBitsPerSample=32;f.dwChannelMask=channelMaskFor(probeCh);
-        f.SubFormat=KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-        REFERENCE_TIME dur=(REFERENCE_TIME)(10000000.0*512.0/rate+0.5);
-        ok=SUCCEEDED(probe->Initialize(AUDCLNT_SHAREMODE_SHARED,
-          AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM|AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-          dur,0,&f.Format,nullptr));
-        if(ok)probe->Stop();}}
+      for(int ch:{2,mixCh}) for(auto cand:{std::pair<int,bool>{32,true},{32,false},{16,false}})
+       if(probeFormat(client.p,exclusive,rate,ch,cand.first,cand.second)) ok=true;
+      if(!exclusive) ok=true; // AUTOCONVERTPCM+SRC doi rate/kenh o Initialize
       if(ok)d.sampleRates.push_back(rate);}
      if(d.sampleRates.empty())d.sampleRates={mixRate};
      d.note=juce::String(mixCh)+juce::String::fromUTF8(" kênh mix ")+juce::String(mixRate)+" Hz "+juce::String(mix->wBitsPerSample)+"-bit "
@@ -130,7 +93,7 @@ public:
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
   close(); config=cfg; callback=std::move(cb); lost=false; lostHr=0; xruns_=0;
-  auto result=initEndpoint(cfg.input.id,true); if(result.failed()) return result;
+  auto result=initEndpoint(cfg.input.id,true); if(result.failed()){close();return result;}
   result=initEndpoint(cfg.output.id,false); if(result.failed()){close();return result;}
   statusText=backendName(kind())+juce::String::fromUTF8(" đã mở ")+cfg.input.name+" "+juce::String(cfg.sampleRate)+juce::String::fromUTF8(" Hz thu ")+(captureFloat?"float32":juce::String(captureBytes*8)+"-bit")+juce::String::fromUTF8("/phát ")+(renderFloat?"float32":juce::String(renderBytes*8)+"-bit"); return juce::Result::ok();
  }
@@ -142,12 +105,9 @@ public:
     renderService->ReleaseBuffer(renderFrames,AUDCLNT_BUFFERFLAGS_SILENT);} // prefill im lang
   running=true; thread=std::thread([this]{runLoop();});
   HRESULT hr=renderClient->Start(); if(SUCCEEDED(hr)) hr=captureClient->Start();
-  if(FAILED(hr)){running=false; if(captureEvent)SetEvent(captureEvent);
-   if(renderEvent)SetEvent(renderEvent); if(thread.joinable())thread.join();
-   // Start do dang: render da Start ma capture hong (hoac nguoc lai)
-   // phai Stop ca hai, khong de mot phia chay tiep.
-   if(captureClient.p)captureClient->Stop();
-   if(renderClient.p)renderClient->Stop();
+  if(FAILED(hr)){running=false; if(captureEvent)SetEvent(captureEvent); if(renderEvent)SetEvent(renderEvent);
+   if(thread.joinable())thread.join();
+   if(captureClient.p)captureClient->Stop(); if(renderClient.p)renderClient->Stop(); // start do: dung ca hai
    return juce::Result::fail(juce::String::fromUTF8("WASAPI Start lỗi HRESULT ")+juce::String::toHexString((int)hr));}
   return juce::Result::ok();
  }
@@ -188,7 +148,7 @@ private:
    f.Format.wBitsPerSample=(WORD)c.bits;f.Format.nBlockAlign=(WORD)(channels*c.bits/8);
    f.Format.nAvgBytesPerSec=f.Format.nSamplesPerSec*f.Format.nBlockAlign;f.Format.cbSize=22;
    f.Samples.wValidBitsPerSample=(WORD)c.valid;
-   f.dwChannelMask=channelMaskFor(channels);
+   f.dwChannelMask=(DWORD)channelMaskForChannels(channels);
    f.SubFormat=c.isFloat?KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:KSDATAFORMAT_SUBTYPE_PCM;return f;};
   for(int channels:{2,mixChannels}){ if(fmtOk)break;
    for(auto c:cands){auto f=buildFmt(c,channels);WAVEFORMATEX* closest=nullptr;
@@ -267,8 +227,7 @@ private:
     else{
      std::fill(outL.begin(),outL.begin()+frames,0.0f);std::fill(outR.begin(),outR.begin()+frames,0.0f);
      bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
-     for(UINT32 i=0;i<frames;++i){inL[i]=silent?0:readSample(data,i,0);
-      inR[i]=silent?0:(captureChannels>1?readSample(data,i,1):inL[i]);} // mono: nhan doi, khong doc kenh 2 cua frame sau
+     for(UINT32 i=0;i<frames;++i){inL[i]=silent?0:readSample(data,i,0);inR[i]=silent?0:readSample(data,i,captureChannels>1?1:0); // mono khong doc kenh 2 khong ton tai}
      if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),(int)frames,0);
      captureService->ReleaseBuffer(frames); didWork=true;
      UINT32 padding=0; HRESULT padHr=renderClient->GetCurrentPadding(&padding);

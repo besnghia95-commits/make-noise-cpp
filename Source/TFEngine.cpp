@@ -84,3 +84,21 @@ std::string TFEngine::goldenSelfTest(){
  return std::string(buf);
 }
 }
+
+namespace mn {
+LiveIrResult TFEngine::liveIr() const{
+ if(!avgInit) return LiveIrResult{};
+ int bins=fftSize/2+1;
+ std::vector<std::complex<double>> h((size_t)bins);
+ std::vector<double> coh((size_t)bins,0.0);
+ // Chinh quy tuong doi: mau so nho (Ref yeu) khong khuech dai nhieu.
+ double maxSxx=0; for(double v:avgSxx)maxSxx=std::max(maxSxx,v);
+ double eps=maxSxx*1e-6;
+ for(int k=0;k<bins;++k){
+  std::complex<double> sxy(avgSxyRe[(size_t)k],avgSxyIm[(size_t)k]);
+  h[(size_t)k]=sxy/(avgSxx[(size_t)k]+eps);
+  coh[(size_t)k]=std::min(1.0,std::norm(sxy)/
+      std::max(1e-30,avgSxx[(size_t)k]*avgSyy[(size_t)k]));}
+ return computeLiveIr(h,coh,sr,fftSize);
+}
+} // namespace mn

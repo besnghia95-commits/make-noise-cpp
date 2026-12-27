@@ -137,8 +137,8 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!stringIn(root, "tfDeviceId" + s, 512, true, error)) return false;
         if (!intIn(root, "specWeight" + s, 0, 2, error)) return false;
         if (!intIn(root, "specChan" + s, 0, 1, error)) return false;
-        if (!intOneOf(root, "specAvg" + s, {1, 4, 16}, error)) return false;
-        if (!intOneOf(root, "specFft" + s, {8192, 16384}, error)) return false;
+        if (!intOneOf(root, "specAvg" + s, {1, 4, 16, 64}, error)) return false;
+        if (!intOneOf(root, "specFft" + s, {4096, 8192, 16384, 32768}, error)) return false;
         if (!stringIn(root, "captureMeta" + s, 1024, true, error)) return false;
         if (!stringIn(root, "tfName" + s, 64, false, error)) return false;
         if (!intIn(root, "tfColor" + s, 0, 3, error)) return false;
@@ -461,7 +461,7 @@ bool settingsSelfTest(juce::String& log) {
           !SettingsStore::validate(juce::JSON::parse("{\"engines\":2}")));
     check(juce::String::fromUTF8("JSON hỏng bị từ chối"), !SettingsStore::validate(juce::JSON::parse("hong")));
     auto outOfRange = makeGoodSettings(2);
-    outOfRange.getDynamicObject()->setProperty("specFft0", 4096);
+    outOfRange.getDynamicObject()->setProperty("specFft0", 2048);
     check(juce::String::fromUTF8("giá trị ngoài khoảng bị từ chối"), !SettingsStore::validate(outOfRange));
     auto extra = makeGoodSettings(2);
     extra.getDynamicObject()->setProperty("truongLa", 1);

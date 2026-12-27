@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include "LiveIR.h"
 namespace mn {
 struct TFFrame{
  std::vector<double> centerHz,magDb,phaseDeg,coherence;
@@ -18,6 +19,9 @@ public:
  void computePair(int magBandsPerOctave,int phaseBandsPerOctave,
                   double delayMs,int avgDepth,TFFrame& mag,TFFrame& phase);
  std::string goldenSelfTest();
+ // Live IR tu pho phuc trung binh Sxy/Sxx (khong bu delayMs: dinh
+ // IR la delay tong that). Chua co du lieu -> valid=false.
+ LiveIrResult liveIr() const;
 private:
  int sr=48000; static constexpr int fftSize=8192; static constexpr int ringSize=1<<17;
  std::vector<float> ringMea{std::vector<float>(ringSize,0.0f)},ringRef{std::vector<float>(ringSize,0.0f)};

@@ -27,6 +27,13 @@ struct AlignConfig {
     double tempC = 25.0;                  // -> c = 331.3 + 0.606*T (v0625)
     double delayScanMs = 20.0;            // quet delay them vao Sub +-gia tri nay
     int slopeDbOct = 24;                  // slope X-over dang xet (v0623)
+    // Auto Align nhu clip (2026-12-27): dai tan nguoi dung keo chon/
+    // nhap so. customBand=false giu che do Full-Sub tu tim diem giao
+    // trong fLow..fHigh nhu truoc; true thi tinh dung bandLow..bandHigh
+    // cho hai vet TF bat ky (full=TF1, sub=TF2).
+    bool customBand = false;
+    double bandLowHz = 80.0, bandHighHz = 160.0;
+    juce::String trace1Name{"Full"}, trace2Name{"Sub"};
 };
 struct AlignResult {
     bool valid = false;
@@ -47,7 +54,75 @@ struct AlignResult {
     // Duong ve: Full/Sub/Tong du doan truoc-sau tren luoi log.
     std::vector<double> gridHz, fullDb, subDb, totalBeforeDb, totalAfterDb;
     std::vector<double> phaseDiffGridDeg;
+    // The ket qua Auto Align + kiem chung sau nhap DSP.
+    double bandLowHz = 0, bandHighHz = 0; // dai thuc te da tinh
+    double phaseBeforeDeg = 0, phaseAfterDeg = 0; // trung binh |lech pha| co trong so; after = delay TOI UU
+    double matchBeforePct = 0, matchAfterPct = 0; // 100 = dong pha; after = delay TOI UU
+    double sumGainDb = 0;                 // SUM du doan o delay TOI UU hon vet manh hon
+    // Tach ro delay toi uu (the/Copy/bao cao) voi xem truoc slider:
+    double optimalPhaseAfterDeg = 0, optimalMatchAfterPct = 0, optimalSumGainDb = 0;
+    double previewDelayMs = 0; bool previewInvert = false; // trang thai slider xem truoc
+    double previewPhaseAfterDeg = 0, previewMatchAfterPct = 0, previewSumGainDb = 0;
+    // Do tin cay % = 100 x [trung binh sqrt(Coh1*Coh2) tren diem dung]
+    //                 x [so diem dung / 61 diem luoi dai].
+    double confidencePct = 0;
+    double verifyDelayMs = 0; bool verifyInvert = false; // delay DA CHOT (toi uu), khong theo slider
+    double verifyRmsDb = 0, verifyMeanDb = 0; // Tong that - Tong du doan o delay da chot
+    bool verifyPass = false;              // RMS <= 1.5 dB va |mean| <= 1.0 dB
+    std::vector<double> phaseBeforeGridDeg, phaseAfterGridDeg;
     juce::StringArray warnings;
+};
+// Predicted Sum / Smart Sum (C++, tich hop Giao Thoa 2026-12-27):
+// tong phuc du doan cua hai vet, DeltaPhase/Match/RMS va hai phuong an
+// A giu cuc vet 2 (Sub) / B dao cuc vet 2, quet delay tuong doi
+// 0-12 ms (delay vet 1 hoac vet 2) uu tien tong delay nho.
+enum class SmartSumVerdict { InPhase, Partial, OutOfPhase, InsufficientData };
+struct SmartSumCandidate {
+    bool valid = false;
+    bool invertSub = false;               // A=false, B=true
+    double addedDelaySubMs = 0;           // am = delay vet 1 (Full)
+    juce::String speakerToDelay;          // vet can delay + gia tri duong
+    double delayMs = 0, delayMetres = 0;
+    double matchPct = 0;                  // % trong so diem DeltaPhase <= 30 do
+    double rmsPhaseDeg = 0, meanPhaseDeg = 0;
+    double sumGainDb = 0;                 // SUM du doan hon vet manh hon
+    double confidencePct = 0;
+    double score = 0;                     // RMS + 1.6*delay - 0.08*Match
+};
+struct SmartSumResult {
+    bool valid = false;
+    juce::String error;
+    bool autoBand = false;                // true: vung giao tu magnitude+Coherence
+    double bandLowHz = 0, bandHighHz = 0, crossoverHz = 0;
+    SmartSumVerdict verdict = SmartSumVerdict::InsufficientData;
+    juce::String verdictText;
+    // Trang thai hien tai (chua delay/dao cuc):
+    double currentMatchPct = 0, currentRmsPhaseDeg = 0;
+    double currentMeanPhaseDeg = 0, currentSumGainDb = 0;
+    double confidencePct = 0;
+    SmartSumCandidate keepPolarity;       // A: giu cuc vet 2
+    SmartSumCandidate invertSub;          // B: dao cuc vet 2
+    bool recommendInvert = false;         // phuong an diem tot hon
+    bool recommendValid = false;          // false khi Coherence thap: khong khuyen nghi
+    bool candidatesValid = false;         // chi true khi du tin cay de tao A/B that
+    bool bandReliable = false;            // vung giao dat nguong Coherence
+    double meanCoherencePct = 0;          // trung binh sqrt(Coh1*Coh2) toan luoi dai
+    double coveragePct = 0;               // % diem luoi co sqrt(Coh1*Coh2) >= 50%
+    int positionsUsed = 0;                // toi da 4 mic phan biet
+    int duplicatesIgnored = 0;            // vi tri trung noi dung bi bo
+    int overLimitIgnored = 0;             // vi tri phan biet vuot 4 mic bi bo
+    double autoBandPeakDb = 0;            // muc manh hon cao nhat khi quet tu nhan
+    double autoBandFloorDb = 0;           // san magnitude = dinh - 24 dB
+    juce::StringArray positionNames;
+    std::vector<int> positionIndices;     // tap mic phan biet dung chung tinh/ve/the/bao cao
+    double previewDelayMs = 0; bool previewInvert = false;
+    // Duong Tong du doan tren luoi 20-20000 Hz, gop TOI DA 4 mic phan
+    // biet o positionIndices bang cung trong so interaction x
+    // (0.05+0.95*sqrt(Coh1*Coh2)) nhu loi tinh Smart Sum. A/B rong
+    // khi thieu du lieu/Coherence yeu/vung giao khong tin cay.
+    std::vector<double> gridHz, predictedCurrentDb, predictedPreviewDb;
+    std::vector<double> predictedADb, predictedBDb;
+    std::vector<double> deltaPhaseDeg;
 };
 struct AlignSessionResult {
     bool valid = false;
@@ -57,8 +132,9 @@ struct AlignSessionResult {
     int positionsUsed = 0;
 };
 // Phan tich 1 vi tri + quet delay/polarity. previewDelayMs/previewInvert
-// chi anh huong duong Tong du doan "sau" khi nguoi dung keo xem truoc;
-// ket qua Auto Phase van la addedDelaySubMs/invertSub toi uu.
+// chi anh huong duong Tong/Phase xem truoc + preview* metrics khi keo
+// slider; the/Copy/bao cao/kiem chung dung delay toi uu da chot
+// (addedDelaySubMs/invertSub, verifyDelayMs/verifyInvert).
 AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
                              double previewDelayMs, bool previewInvert,
                              bool usePreview);
@@ -66,6 +142,20 @@ AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
 // van uu tien delay nho; canh bao vi tri nao xau di voi delay chung.
 AlignSessionResult analyzeAlignSession(const std::vector<AlignPosition>& positions,
                                        const AlignConfig& cfg);
+// Predicted/Smart Sum tren toi da 4 vi tri mic phan biet (quet het
+// dau vao de bo trung truoc khi dem 4). cfg.customBand=true dung dai
+// chon tay; false tu nhan vung giao magnitude lech <=12 dB, muc manh
+// hon khong thap hon dinh quet -24 dB va Coherence hinh hoc >=50%.
+SmartSumResult analyzeSmartSum(const std::vector<AlignPosition>& positions,
+                               const AlignConfig& cfg,
+                               double previewDelayMs = 0.0,
+                               bool previewInvert = false);
+// Chu Copy A/B doc lap slider/trang thai ap dung ao: dung candidate
+// da tinh (vet/ms/met/cuc tinh), khong doc trang thai giao dien.
+// Tra rong khi chua du tin cay Coherence (recommendValid=false):
+// khong cho copy delay A/B de nhap DSP tu du lieu yeu.
+bool smartSumReliable(const SmartSumResult& r);
+juce::String smartSumCopyText(const SmartSumResult& r, bool invert);
 // Auto X-over (v0623): thu fc 60-160Hz x slope 12/18/24/36/48 dB/oct
 // (LR cho bac chan, Butterworth 18), mo phong HP cho Full + LP cho Sub
 // cong phuc + quet delay, chon phang nhat vung fc/2..2fc.
@@ -109,7 +199,7 @@ private:
     struct Candidate {
         double hz = 0, levelDb = -120, prominenceDb = 0;
         double sustainedSec = 0, sinceSeenSec = 0, firstLevelDb = -120;
-        bool ringOut = false;
+        bool ringOut = false; bool seenPrevFrame = false;
     };
     std::vector<Candidate> candidates_;
     std::vector<FeedbackMark> confirmed_;
@@ -122,7 +212,14 @@ bool alignSessionParse(const juce::String& text,
                        std::vector<AlignPosition>& positions, AlignConfig& cfg);
 juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
                          const XoverResult* xover,
-                         const std::vector<FeedbackMark>& marks);
+                         const std::vector<FeedbackMark>& marks,
+                         const SmartSumResult* smartSum = nullptr);
 juce::String feedbackNotchCsv(const std::vector<FeedbackMark>& marks);
+bool sameAlignTraceContent(const AlignTrace& a, const AlignTrace& b);
+// Tao duong AVG: trung binh phuc co trong so Coherence cua toi da 4
+// trace phan biet DA CHON tren luoi log chung; trung chi tinh mot lan.
+// Tra trace rong (frame.valid=false) neu duoi 2 trace phan biet dung duoc.
+AlignTrace averageAlignTraces(const std::vector<AlignTrace>& traces,
+                              const juce::String& name);
 bool stage8SelfTest(juce::String& log);
 } // namespace mn

@@ -116,7 +116,7 @@ private:
  juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;
- mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0;
+ mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0; bool feedbackDemo=false;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::unique_ptr<juce::FileChooser> wavChooser;
  // Giai doan 9 controls/state
@@ -143,6 +143,8 @@ private:
  mn::Curve micCurve; bool micCorrOn=false;
  mn::MtwResult mtw;
  mn::DelayTracker delayTracker; bool delayTracking=false; int trackTick=0;
+ mn::LiveIrResult liveIr; mn::IrDelayTracker irTracker; bool irDemo=false;
+ juce::TextButton applyIrButton;
  std::unique_ptr<juce::FileChooser> micChooser,importChooser;
  juce::TextButton pauseButton,timerButton,ctrlGearButton,addEngineButton,viewButton,timerViewButton,genMinusButton,genPlusButton,dataInfoButton;
  juce::ComboBox genOutputBox; juce::Label readoutUnit,readoutMax,avgLabel,genTitle,timerLabel,searchIcon;
@@ -156,7 +158,6 @@ private:
  void showSplConfig(); void showCommandBarConfig(); void showAmplitudeCalibration();
  EngineCard specCards[4],tfCards[4];
  int specEngineCount=1,tfEngineCount=1;
- bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};

@@ -17,8 +17,6 @@ public:
  void setGenerator(int type,double freqHz,double levelDbfs){
    gen.type=type;gen.freq=freqHz;gen.levelDb=levelDbfs;}
  int generatorType() const {return gen.type.load();}
- double generatorFreq() const {return gen.freq.load();}
- double generatorLevelDb() const {return gen.levelDb.load();}
  bool sweepFinished(){bool d=gen.sweepDone.load(); if(d)gen.sweepDone=false; return d;}
  void setWav(std::vector<float> s,double rate){gen.wav=std::move(s);gen.wavRate=rate;
    double e=0; for(auto v:gen.wav)e+=(double)v*v;
@@ -40,6 +38,7 @@ public:
  TFSettings tfSettings[4];
  TFFrame tf(int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
  void tfPair(int idx,TFFrame& mag,TFFrame& phase){auto&st=tfSettings[idx&3]; tfEngines[idx&3].computePair(st.bandsPerOctave,st.phaseBandsPerOctave,st.delayMs,st.avgDepth,mag,phase);}
+ LiveIrResult liveIr(int idx=0){return tfEngines[idx&3].liveIr();}
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size())fr.peakDb[i]+=w==1?a:c;}return fr;}
  void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
