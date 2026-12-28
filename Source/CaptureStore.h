@@ -5,10 +5,20 @@
 
 // Lưu trữ Capture tách khỏi giao diện: trace hiện tại, trace từng engine,
 // lịch sử tối đa 32 trace và việc ghi/đọc các trường Capture trong settings.
+// Nguyen 2026-12-28: Capture Spectrum va Capture TF la hai loai rieng —
+// chup o Spectrum chi hien tren RTA, chup o TF chi hien tren TF View,
+// khong chong len nhau. Moi capture co mau rieng + offset dB rieng.
 namespace mn {
 class CaptureStore {
 public:
     static constexpr int maxHistory = 32;
+    enum Kind { kindSpectrum = 0, kindTF = 1 };
+    static constexpr int numColours = 8;
+    // Bang mau capture: khac cot RTA live xanh #009B05 va duong TF live
+    // (lime/cam/magenta/trang, Phase cyan) de phan biet dong bang/live.
+    static juce::Colour captureColour(int colourIndex);
+    static juce::String captureColourName(int colourIndex);
+    static juce::String kindLabel(int kind); // "[Spectrum]" / "[TF]"
 
     TFFrame current;
     TFFrame perEngine[4];
@@ -16,9 +26,14 @@ public:
     std::vector<TFFrame> history;
     std::vector<juce::String> histMeta;
     std::vector<bool> histVisible;
+    std::vector<int> histKind;      // Kind tung capture, song song history
+    std::vector<int> histColour;    // 0..numColours-1
+    std::vector<double> histOffset; // lech dB rieng tung capture
     bool hasCapture = false;
 
-    void addToHistory(const TFFrame& frame, const juce::String& frameMeta);
+    // colourIndex < 0: tu chon mau ke tiep chua dung nhieu nhat.
+    void addToHistory(const TFFrame& frame, const juce::String& frameMeta,
+                      int kind = kindTF, int colourIndex = -1);
     void eraseHistory(int index);
     // Logic chon/an-hien trace tach khoi UI de selftest duoc khong can cua so.
     bool isValidIndex(int index) const { return index >= 0 && index < (int)history.size(); }
@@ -27,7 +42,19 @@ public:
     int visibleCount() const;
     void clearAll();
 
-    // Ghi captureMeta/captureMag/.../histMag/... vào object settings.
+    int kindAt(int index) const;            // mac dinh TF cho du lieu cu
+    int colourAt(int index) const;
+    double offsetAt(int index) const;
+    bool setOffset(int index, double offsetDb); // kep -60..60, false neu index sai
+    // Capture co duoc ve o view nay khong: Spectrum View chi kindSpectrum,
+    // TF View chi kindTF. Day la cho loc chong chong cheo Spectrum/TF.
+    bool shownInView(int index, bool tfView) const;
+    std::vector<int> indicesForView(bool tfView) const;
+    int countKind(int kind) const;
+    // Dong bo do dai cac mang song song (du lieu cu thieu truong -> mac dinh).
+    void syncParallel();
+
+    // Ghi captureMeta/captureMag/.../histMag/.../histKind/... vào object settings.
     void writeTo(juce::DynamicObject& obj) const;
     // Đọc lại từ object settings đã qua kiểm tra schema.
     void readFrom(const juce::var& root);
@@ -40,4 +67,7 @@ public:
     static juce::String joinCsv(const std::vector<double>& values, int decimals);
     static std::vector<double> splitCsv(const juce::String& text);
 };
+// Selftest Capture Spectrum/TF: dong bang khong doi theo live, loc theo
+// view, an/hien/xoa, offset, luu-nap round-trip giu loai/mau/offset.
+bool captureKindSelfTest(juce::String& log);
 }

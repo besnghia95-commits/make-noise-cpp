@@ -43,9 +43,9 @@ public:
     const juce::String getApplicationVersion() override { return "0.9.0"; }
     void initialise(const juce::String& cmd) override {
         if (cmd.contains("selftest")) {
-            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); bool ok9 = mn::stage9SelfTest(log); bool okA = mn::audioBackendSelfTest(log); bool okC = mn::configSnapshotSelfTest(log); bool okCal = mn::splCalibratorSelfTest(log); std::string irLog; bool okIr = mn::liveIrSelfTest(irLog); log += juce::String(irLog); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8; (void)ok9; (void)okA; (void)okC; (void)okCal;
+            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); bool ok9 = mn::stage9SelfTest(log); bool okA = mn::audioBackendSelfTest(log); bool okC = mn::configSnapshotSelfTest(log); bool okCal = mn::splCalibratorSelfTest(log); bool okCard = engineCardVisibilitySelfTest(log); bool okCtrl = mn::ui::ctrlRepaintSelfTest(log); bool okCap = mn::captureKindSelfTest(log); std::string irLog; bool okIr = mn::liveIrSelfTest(irLog); log += juce::String(irLog); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8; (void)ok9; (void)okA; (void)okC; (void)okCal; (void)okCard; (void)okCtrl; (void)okCap;
             juce::File::getCurrentWorkingDirectory().getChildFile("selftest.log").replaceWithText(log);
-            setApplicationReturnValue((ok&&ok5&&ok6&&ok7&&ok8&&ok9&&okA&&okC&&okCal&&okIr&&!log.contains("\nFAIL")&&!log.startsWith("FAIL"))?0:1);
+            setApplicationReturnValue((ok&&ok5&&ok6&&ok7&&ok8&&ok9&&okA&&okC&&okCal&&okCard&&okCtrl&&okCap&&okIr&&!log.contains("\nFAIL")&&!log.startsWith("FAIL"))?0:1);
             quit(); return;
         }
         const double scale = dpiScaleFromCmd(cmd);

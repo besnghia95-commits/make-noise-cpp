@@ -3,18 +3,98 @@
 
 namespace mn {
 
-void CaptureStore::addToHistory(const TFFrame& frame, const juce::String& frameMeta) {
-    history.push_back(frame);
+juce::Colour CaptureStore::captureColour(int colourIndex) {
+    static const juce::Colour cols[numColours] = {
+        juce::Colour(0xffffff00), juce::Colour(0xff00c8ff),
+        juce::Colour(0xffff4fd8), juce::Colour(0xffff8c1a),
+        juce::Colour(0xffb6ff00), juce::Colour(0xffc792ff),
+        juce::Colour(0xffffffff), juce::Colour(0xff00ffd0)};
+    return cols[((colourIndex % numColours) + numColours) % numColours];
+}
+juce::String CaptureStore::captureColourName(int colourIndex) {
+    static const char* names[numColours] = {"Vàng", "Xanh trời", "Hồng",
+        "Cam", "Xanh chanh", "Tím nhạt", "Trắng", "Ngọc"};
+    int i = ((colourIndex % numColours) + numColours) % numColours;
+    return juce::String::fromUTF8(names[i]);
+}
+juce::String CaptureStore::kindLabel(int kind) {
+    return kind == kindSpectrum ? "[Spectrum]" : "[TF]";
+}
+void CaptureStore::syncParallel() {
+    while (histMeta.size() < history.size()) histMeta.push_back(juce::String());
+    while (histVisible.size() < history.size()) histVisible.push_back(true);
+    while (histKind.size() < history.size()) histKind.push_back(kindTF);
+    while (histColour.size() < history.size())
+        histColour.push_back((int)histColour.size() % numColours);
+    while (histOffset.size() < history.size()) histOffset.push_back(0.0);
+    histMeta.resize(history.size()); histVisible.resize(history.size());
+    histKind.resize(history.size()); histColour.resize(history.size());
+    histOffset.resize(history.size());
+}
+int CaptureStore::kindAt(int index) const {
+    return (index >= 0 && index < (int)histKind.size()
+            && histKind[(size_t)index] == kindSpectrum) ? kindSpectrum : kindTF;
+}
+int CaptureStore::colourAt(int index) const {
+    int c = (index >= 0 && index < (int)histColour.size())
+                ? histColour[(size_t)index] : index;
+    return ((c % numColours) + numColours) % numColours;
+}
+double CaptureStore::offsetAt(int index) const {
+    return (index >= 0 && index < (int)histOffset.size())
+               ? histOffset[(size_t)index] : 0.0;
+}
+bool CaptureStore::setOffset(int index, double offsetDb) {
+    if (!isValidIndex(index) || !std::isfinite(offsetDb)) return false;
+    if ((int)histOffset.size() <= index) histOffset.resize(history.size(), 0.0);
+    histOffset[(size_t)index] = juce::jlimit(-60.0, 60.0, offsetDb);
+    return true;
+}
+bool CaptureStore::shownInView(int index, bool tfView) const {
+    if (!isValidIndex(index)) return false;
+    if (index < (int)histVisible.size() && !histVisible[(size_t)index]) return false;
+    return tfView ? kindAt(index) == kindTF : kindAt(index) == kindSpectrum;
+}
+std::vector<int> CaptureStore::indicesForView(bool tfView) const {
+    std::vector<int> out;
+    for (int i = 0; i < (int)history.size(); ++i)
+        if (shownInView(i, tfView)) out.push_back(i);
+    return out;
+}
+int CaptureStore::countKind(int kind) const {
+    int n = 0;
+    for (int i = 0; i < (int)history.size(); ++i) if (kindAt(i) == kind) ++n;
+    return n;
+}
+void CaptureStore::addToHistory(const TFFrame& frame, const juce::String& frameMeta,
+                                int kind, int colourIndex) {
+    syncParallel();
+    if (colourIndex < 0) { // mau it dung nhat trong cac capture dang hien
+        int used[numColours] = {};
+        for (size_t i = 0; i < history.size(); ++i)
+            if (histVisible[i]) used[colourAt((int)i)]++;
+        colourIndex = 0;
+        for (int c = 1; c < numColours; ++c)
+            if (used[c] < used[colourIndex]) colourIndex = c;
+    }
+    history.push_back(frame); // ban sao sau: dong bang, live doi khong anh huong
     histMeta.push_back(frameMeta);
     histVisible.push_back(true);
+    histKind.push_back(kind == kindSpectrum ? kindSpectrum : kindTF);
+    histColour.push_back(((colourIndex % numColours) + numColours) % numColours);
+    histOffset.push_back(0.0);
     while ((int)history.size() > maxHistory) eraseHistory(0);
 }
 
 void CaptureStore::eraseHistory(int index) {
     if (index < 0 || index >= (int)history.size()) return;
+    syncParallel();
     history.erase(history.begin() + index);
-    if (index < (int)histMeta.size()) histMeta.erase(histMeta.begin() + index);
-    if (index < (int)histVisible.size()) histVisible.erase(histVisible.begin() + index);
+    histMeta.erase(histMeta.begin() + index);
+    histVisible.erase(histVisible.begin() + index);
+    histKind.erase(histKind.begin() + index);
+    histColour.erase(histColour.begin() + index);
+    histOffset.erase(histOffset.begin() + index);
 }
 
 bool CaptureStore::toggleVisible(int index) {
@@ -39,6 +119,7 @@ void CaptureStore::clearAll() {
     current = TFFrame();
     for (int i = 0; i < 4; ++i) { perEngine[i] = TFFrame(); meta[i].clear(); }
     history.clear(); histMeta.clear(); histVisible.clear();
+    histKind.clear(); histColour.clear(); histOffset.clear();
     hasCapture = false;
 }
 
@@ -113,6 +194,9 @@ void CaptureStore::writeTo(juce::DynamicObject& obj) const {
                         h < histMeta.size() ? histMeta[h] : juce::String());
         obj.setProperty("histVisible" + juce::String((int)h),
                         h < histVisible.size() ? histVisible[h] : true);
+        obj.setProperty("histKind" + juce::String((int)h), kindAt((int)h));
+        obj.setProperty("histColour" + juce::String((int)h), colourAt((int)h));
+        obj.setProperty("histOffset" + juce::String((int)h), offsetAt((int)h));
     }
 }
 
@@ -145,7 +229,72 @@ void CaptureStore::readFrom(const juce::var& root) {
         history.push_back(fr);
         histMeta.push_back(root.getProperty("histMeta" + juce::String(h), "").toString());
         histVisible.push_back((bool)root.getProperty("histVisible" + juce::String(h), true));
+        // Settings cu chua co loai/mau/offset: mac dinh TF (capture cu deu TF).
+        histKind.push_back((int)root.getProperty("histKind" + juce::String(h), kindTF)
+                                   == kindSpectrum ? kindSpectrum : kindTF);
+        histColour.push_back(juce::jlimit(0, numColours - 1,
+            (int)root.getProperty("histColour" + juce::String(h), h % numColours)));
+        double off = (double)root.getProperty("histOffset" + juce::String(h), 0.0);
+        histOffset.push_back(std::isfinite(off) ? juce::jlimit(-60.0, 60.0, off) : 0.0);
     }
+    syncParallel();
+}
+
+bool captureKindSelfTest(juce::String& log) {
+    bool allOk = true;
+    auto check = [&](const juce::String& name, bool ok) {
+        log += juce::String(ok ? "PASS " : "FAIL ") + name + "\n";
+        allOk = allOk && ok;
+    };
+    CaptureStore cap;
+    // Capture Spectrum: chup xong live doi manh, ban dong bang khong doi.
+    TFFrame spec; spec.centerHz = {100.0, 1000.0, 10000.0};
+    spec.magDb = {-30.0, -20.0, -40.0};
+    spec.phaseDeg = {0.0, 0.0, 0.0}; spec.coherence = {0.0, 0.0, 0.0};
+    spec.valid = true;
+    cap.addToHistory(spec, "[Spectrum] Spectrum 1", CaptureStore::kindSpectrum);
+    spec.magDb = {-90.0, -90.0, -90.0}; // live tiep tuc nhay
+    check(juce::String::fromUTF8("Capture Spectrum đóng băng không đổi theo live"),
+          cap.history.size() == 1 && cap.history[0].magDb[1] == -20.0);
+    // Capture TF: Magnitude + Phase + Coherence cung mot ban chup.
+    TFFrame tf; tf.centerHz = {100.0, 1000.0, 10000.0};
+    tf.magDb = {-3.0, 0.0, -6.0}; tf.phaseDeg = {45.0, 0.0, -90.0};
+    tf.coherence = {0.9, 0.99, 0.8}; tf.valid = true;
+    cap.addToHistory(tf, "[TF] TF1", CaptureStore::kindTF);
+    check(juce::String::fromUTF8("Capture TF giữ Magnitude/Phase/Coherence"),
+          cap.history.size() == 2 && cap.history[1].phaseDeg[2] == -90.0
+              && cap.history[1].coherence[1] == 0.99);
+    // Loc theo view: Spectrum chi thay capture Spectrum, TF chi thay TF.
+    check(juce::String::fromUTF8("Capture Spectrum/TF không chồng chéo view"),
+          cap.indicesForView(false) == std::vector<int>{0}
+              && cap.indicesForView(true) == std::vector<int>{1});
+    check(juce::String::fromUTF8("Nhiều capture màu khác nhau"),
+          cap.colourAt(0) != cap.colourAt(1));
+    // An/hien + offset rieng tung capture.
+    cap.setVisible(0, false);
+    check(juce::String::fromUTF8("Ẩn capture Spectrum khỏi RTA"),
+          cap.indicesForView(false).empty() && cap.indicesForView(true).size() == 1);
+    cap.setVisible(0, true);
+    check(juce::String::fromUTF8("Offset capture riêng, kẹp biên"),
+          cap.setOffset(1, 3.0) && cap.offsetAt(1) == 3.0 && cap.offsetAt(0) == 0.0
+              && cap.setOffset(1, 999.0) && cap.offsetAt(1) == 60.0
+              && !cap.setOffset(9, 1.0));
+    cap.setOffset(1, 3.0);
+    // Luu-nap round-trip giu loai/mau/offset/an-hien.
+    auto* obj = new juce::DynamicObject();
+    cap.writeTo(*obj);
+    CaptureStore back; back.readFrom(juce::var(obj));
+    check(juce::String::fromUTF8("Lưu/nạp capture giữ loại/màu/offset"),
+          back.history.size() == 2 && back.kindAt(0) == CaptureStore::kindSpectrum
+              && back.kindAt(1) == CaptureStore::kindTF
+              && back.colourAt(0) == cap.colourAt(0) && back.offsetAt(1) == 3.0
+              && back.history[0].magDb[1] == -20.0);
+    // Xoa capture Spectrum khong dung capture TF con lai.
+    back.eraseHistory(0);
+    check(juce::String::fromUTF8("Xóa capture đúng loại, còn lại TF"),
+          back.history.size() == 1 && back.kindAt(0) == CaptureStore::kindTF
+              && back.indicesForView(false).empty());
+    return allOk;
 }
 
 } // namespace mn

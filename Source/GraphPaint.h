@@ -50,6 +50,8 @@ struct GraphPaintState {
     // ro giua do thi khi chua mo/chua chay (khong de khung den trong),
     // crosshair theo con tro chuot tren RTA/Spectrograph.
     bool engineRunning = false;
+    bool tfView = false;         // loc Capture theo loai: Spectrum/TF khong chong cheo
+    int selectedCapture = -1;    // capture dang chon o Data/traceBox (legend dam hon)
     juce::String tfHint;         // trang thai TF tieng Viet khi chua co du lieu
     juce::String spectrumHint;   // rong = dang co du lieu that
     bool cursorInSpectrum = false;

@@ -101,12 +101,12 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
                 || !numIn(dev, "trimDb" + cs, -24, 24))
                 return bad("device channel");
         }
-        if (!intIn(eng, "specCount", 1, 4) || !intIn(eng, "tfCount", 1, 4)
+        if (!intIn(eng, "specCount", 0, 4) || !intIn(eng, "tfCount", 0, 4)
             || !intIn(eng, "selected", 0, 3))
             return bad("engines count");
-        int maxCount = juce::jmax((int)eng.getProperty("specCount", 1),
-                                  (int)eng.getProperty("tfCount", 1));
-        if ((int)eng.getProperty("selected", 0) >= maxCount)
+        int maxCount = juce::jmax((int)eng.getProperty("specCount", 0),
+                                  (int)eng.getProperty("tfCount", 0));
+        if ((int)eng.getProperty("selected", 0) >= juce::jmax(1, maxCount))
             return bad("engines.selected");
         auto octOk = [&](const juce::var& g, const juce::String& k) {
             int v = (int)g.getProperty(k, 0);
@@ -367,6 +367,14 @@ bool configSnapshotSelfTest(juce::String& log) {
     reject("engine FFT sai bị từ chối", "engines", "specFft0", 12345);
     reject("engine selected ngoài count bị từ chối", "engines", "selected", 3);
     reject("ui dbTop<=dbBottom bị từ chối", "ui", "dbTop", -100.0);
+    {   // Chua khai engine nao (0/0) la snapshot hop le: nap vao khong hien the.
+        auto v = sampleSnapshot("x", 0);
+        auto* e = v.getProperty("engines", juce::var()).getDynamicObject();
+        e->setProperty("specCount", 0); e->setProperty("tfCount", 0);
+        e->setProperty("selected", 0);
+        check(juce::String::fromUTF8("snapshot 0 Spectrum/0 TF (chưa khai) hợp lệ"),
+              store.saveSlot(5, "ChuaKhai", v, &error));
+    }
     store.file().replaceWithText("{hong");
     auto corrupt = store.load();
     check(juce::String::fromUTF8("configs hỏng báo corrupt, không nạp mù"),

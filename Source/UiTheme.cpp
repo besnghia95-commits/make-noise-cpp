@@ -63,8 +63,73 @@ void SuiteLookAndFeel::drawComboBox(juce::Graphics& g, int w, int h, bool,
     g.setColour(box.findColour(juce::ComboBox::arrowColourId));
     g.fillPath(arrow);
 }
+void SuiteLookAndFeel::drawButtonText(juce::Graphics& g, juce::TextButton& b,
+                                      bool, bool) {
+    // JUCE mac dinh lam mo chu nut disabled con 50% alpha: tren Ctrl Bar
+    // toi chu Bat/Tat Pink nhat kho doc (video Nguyen 2026-12-28).
+    // Giu alpha >= 0.9, trang thai disabled phan biet bang nen nut.
+    auto colour = b.findColour(b.getToggleState()
+                                   ? juce::TextButton::textColourOnId
+                                   : juce::TextButton::textColourOffId)
+                      .withMultipliedAlpha(b.isEnabled() ? 1.0f : 0.9f);
+    g.setColour(colour);
+    g.setFont(getTextButtonFont(b, b.getHeight()));
+    g.drawFittedText(b.getButtonText(),
+                     b.getLocalBounds().reduced(4, 1),
+                     juce::Justification::centred, 2, 0.75f);
+}
 #include <functional>
+#include <cmath>
 namespace mn::ui {
+namespace {
+double relLuminance(juce::Colour c) {
+    auto lin = [](double v) {
+        v /= 255.0;
+        return v <= 0.03928 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * lin(c.getRed()) + 0.7152 * lin(c.getGreen())
+         + 0.0722 * lin(c.getBlue());
+}
+double contrastRatio(juce::Colour a, juce::Colour b) {
+    double la = relLuminance(a), lb = relLuminance(b);
+    if (la < lb) std::swap(la, lb);
+    return (la + 0.05) / (lb + 0.05);
+}
+} // namespace
+bool ctrlRepaintSelfTest(juce::String& log) {
+    bool ok = true;
+    auto check = [&](bool cond, const char* name) {
+        log += (cond ? "PASS: " : "FAIL: ") + juce::String(name) + "\n";
+        ok = ok && cond;
+    };
+    PanelContent panel;
+    panel.setSize(160, 120);
+    check(panel.isOpaque(), "Ctrl PanelContent opaque tu xoa nen");
+    // Gia lap bong chu dropdown: anh trang, panel ve lai phai xoa sach
+    // thanh mau nen skin o moi diem, ke ca cho truoc do la chu trang.
+    for (auto bg : {juce::Colour(panelDark), juce::Colour(lightCtrlBar)}) {
+        panel.setBackground(bg);
+        juce::Image img(juce::Image::RGB, 160, 120, true);
+        { juce::Graphics g0(img); g0.fillAll(juce::Colours::white);
+          g0.setColour(juce::Colours::white);
+          g0.drawText("Noise White Sine", img.getBounds(),
+                      juce::Justification::centred); }
+        { juce::Graphics g(img); panel.paint(g); }
+        check(img.getPixelAt(80, 60) == bg
+                  && img.getPixelAt(2, 2) == bg
+                  && img.getPixelAt(157, 117) == bg,
+              bg == juce::Colour(panelDark)
+                  ? "Ctrl repaint xoa bong chu skin toi"
+                  : "Ctrl repaint xoa bong chu skin sang");
+    }
+    check(contrastRatio(juce::Colours::white, juce::Colour(pinkOnButton)) > 4.5,
+          "Nut Tat Pink chu trang tren xanh dam tuong phan >4.5");
+    check(contrastRatio(juce::Colour(lightText), juce::Colour(lightButton)) > 4.5,
+          "Nut Bat Pink skin sang chu toi tuong phan >4.5");
+    check(contrastRatio(juce::Colours::white, juce::Colour(buttonGrey)) > 3.0,
+          "Nut Bat Pink skin toi chu trang doc duoc");
+    return ok;
+}
 void applySkinToTree(juce::Component& root, bool light, juce::Component* keepReadout) {
     const auto panel = light ? juce::Colour(lightButton) : juce::Colour(buttonGrey);
     const auto field = light ? juce::Colour(lightField) : juce::Colour(0xff282d31);

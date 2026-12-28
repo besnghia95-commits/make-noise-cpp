@@ -67,6 +67,13 @@ struct EngineCard final:juce::Component{
   else if(e.x>getWidth()-30){if(onPlay)onPlay();}
   else if(onSelect)onSelect();}
 };
+// The engine chi hien sau khi khai cong (+ Spectrum/+ TF Engine):
+// count 0 = chua khai, khong hien the nao o Ctrl tuong ung.
+inline int visibleEngineCardCount(bool tfView,int specCount,int tfCount){
+ int c=tfView?tfCount:specCount; return c<0?0:(c>4?4:c);}
+inline bool engineCardVisible(bool tfView,int specCount,int tfCount,int idx){
+ return idx>=0&&idx<visibleEngineCardCount(tfView,specCount,tfCount);}
+bool engineCardVisibilitySelfTest(juce::String& log);
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
@@ -90,7 +97,9 @@ private:
  juce::TextButton menuButtons[7];
  juce::TextButton tabButton; mn::ui::CommandBar commandBar;
  juce::Label dataTitle{juce::String(),"Data"},ctrlTitle{juce::String(),"Ctrl"};
- juce::Component dataContent,ctrlContent; juce::Viewport dataViewport,ctrlViewport;
+ mn::ui::PanelContent dataContent,ctrlContent; juce::Viewport dataViewport,ctrlViewport;
+ bool comboPopupWasActive=false; // dong dropdown -> repaint Ctrl/Data xoa bong chu
+ void repaintPanels();
  juce::Rectangle<int> menuArea,tabArea,dataArea,centreArea,ctrlArea,commandArea,readoutArea;
  bool showData=true,showCtrl=true,tfView=false,showTab=true,showCommand=true,showMeters=true,readoutSpl=false;
  SuiteLookAndFeel suiteLaf;
@@ -118,7 +127,7 @@ private:
  juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;
- mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0; bool feedbackDemo=false;
+ mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0; bool feedbackDemo=false; bool captureDemo=false;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::unique_ptr<juce::FileChooser> wavChooser;
  juce::String genWavPath; // duong dan WAV Generator de snapshot khoi phuc
@@ -138,6 +147,11 @@ private:
  void syncTraceMeta(); void showDataMenu(); void showTraceMenu(int);
  void exportTraces(bool); void confirmDeleteTrace(int); void renameTrace(int);
  void averageTrace(int); void recaptureTrace(int); void saveTraceAs(int);
+ // Capture tach loai (Nguyen 2026-12-28): Spectrum chi o Spectrum View,
+ // TF chi o TF View; Capture All chup dung loai cua view dang xem.
+ bool captureSpectrumEngine(int i,juce::String&msg);
+ bool captureTfEngine(int i,juce::String&msg);
+ void captureCurrentView(bool all);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
  juce::TextButton gdButton,unwrapButton,delayTrackButton,mtwButton;
@@ -161,7 +175,7 @@ private:
  juce::var captureConfigSnapshot(); bool applyConfigSnapshot(const juce::var& snap,juce::String& note);
  void showSplConfig(); void showCommandBarConfig(); void showAmplitudeCalibration();
  EngineCard specCards[4],tfCards[4];
- int specEngineCount=1,tfEngineCount=1;
+ int specEngineCount=0,tfEngineCount=0; juce::Label engineEmptyHint;
  bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
  juce::TextButton trackButton{"Track"};

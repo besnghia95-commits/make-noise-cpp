@@ -33,6 +33,7 @@ struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
     void drawPopupMenuBackground(juce::Graphics&, int, int) override;
     void drawComboBox(juce::Graphics&, int, int, bool, int, int, int, int,
                       juce::ComboBox&) override;
+    void drawButtonText(juce::Graphics&, juce::TextButton&, bool, bool) override;
 };
 namespace mn::ui {
 // Ap skin de quy len cay component (nut/nhan/combo/editor/slider).
@@ -40,4 +41,20 @@ namespace mn::ui {
 void applySkinToTree(juce::Component& root, bool light, juce::Component* keepReadout);
 // run166: o muc Generator luon co text/mau tuong phan ca 2 skin.
 void styleGenLevelEditor(juce::TextEditor& editor, bool light);
+// Video Nguyen 2026-12-28: Ctrl/Data content truoc day la Component trong
+// suot, khong tu xoa nen; dong dropdown Generator de lai bong chu
+// Noise/White/Sine tren nut +Spectrum/View vi vung duoi popup khong duoc
+// invalidate, timer repaint() cua MainComponent bi cat quanh nut con.
+// PanelContent opaque + tu fillAll nen skin: moi lan repaint panel la
+// xoa sach bong chu o khoang trong giua cac nut.
+struct PanelContent final : juce::Component {
+    juce::Colour background{panelDark};
+    PanelContent() { setOpaque(true); }
+    void setBackground(juce::Colour c) { background = c; repaint(); }
+    void paint(juce::Graphics& g) override { g.fillAll(background); }
+};
+// Mau nut Pink khi dang bat: xanh dam chu trang, tuong phan > 4.5 ca
+// 2 skin (truoc day buttonSelected xam sang + chu trang = nhat kho doc).
+inline constexpr juce::uint32 pinkOnButton = 0xff1b7a2e;
+bool ctrlRepaintSelfTest(juce::String& log);
 } // namespace mn::ui

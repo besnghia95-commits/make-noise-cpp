@@ -107,6 +107,42 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
       if(s.peakHoldOn&&i<(int)fr.peakDb.size()&&fr.peakDb[i]>s.dbBottom+0.01){
        g.setColour(juce::Colours::yellow);
        g.fillRect(x,dbToY(fr.peakDb[i],plot),juce::jmax(1,subW-1),2);}}}}
+   // Capture Spectrum dong bang (Nguyen 2026-12-28): duong vien mau rieng
+   // tren cot live xanh, chi capture loai Spectrum, khong doi theo live.
+   if(s.capture&&!s.tfView){
+    int legendRow=0;
+    for(size_t h=0;h<s.capture->history.size();++h){
+     if(!s.capture->shownInView((int)h,false))continue;
+     const auto&cap=s.capture->history[h];
+     if(!cap.valid||cap.centerHz.empty()||cap.centerHz.size()!=cap.magDb.size())continue;
+     juce::Colour cc=CaptureStore::captureColour(s.capture->colourAt((int)h));
+     double off=s.capture->offsetAt((int)h);
+     juce::Path path;bool started=false;
+     for(size_t i=0;i<cap.centerHz.size();++i){
+      if(cap.centerHz[i]<s.fMin||cap.centerHz[i]>s.fMax)continue;
+      int x=hzX(cap.centerHz[i],plot);
+      int y=dbToY(juce::jlimit(s.dbBottom,s.dbTop,cap.magDb[i]+off),plot);
+      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
+      else path.lineTo((float)x,(float)y);}
+     g.setColour(cc);
+     g.strokePath(path,juce::PathStrokeType((int)h==s.selectedCapture?3.0f:2.2f));
+     if(legendRow<6){
+      int ly=plot.getY()+6+legendRow*17;
+      juce::String name=h<s.capture->histMeta.size()?s.capture->histMeta[h]:juce::String();
+      if(name.length()>36)name=name.substring(0,36)+juce::String::fromUTF8("…");
+      g.setColour(juce::Colours::black.withAlpha(0.72f));
+      g.fillRoundedRectangle((float)plot.getX()+6,(float)ly,252.0f,16.0f,3.0f);
+      g.setColour(cc);g.fillRect(plot.getX()+10,ly+5,16,5);
+      g.setColour(juce::Colours::white);
+      g.setFont(juce::FontOptions("Segoe UI",11.5f,(int)h==s.selectedCapture?juce::Font::bold:juce::Font::plain));
+      g.drawText(juce::String((int)h+1)+": "+name,plot.getX()+30,ly,226,16,
+                 juce::Justification::centredLeft,false);}
+     ++legendRow;}
+    if(legendRow>6){
+     g.setColour(juce::Colours::white);
+     g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+     g.drawText("+"+juce::String(legendRow-6)+" Capture Spectrum",
+                plot.getX()+10,plot.getY()+6+6*17,220,16,juce::Justification::centredLeft);}}
    g.setColour(juce::Colours::white);g.drawRect(plot,2);
   };
   // --- Spectrograph ---
@@ -368,7 +404,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     auto blank=mn::coherenceBlankMask(tf,s.cohBlankThr);
     auto uw=s.showUnwrap?mn::unwrapPhaseDeg(tf):std::vector<double>();
     juce::Path path;bool started=false;
-    for(size_t i=0;i<tf.centerHz.size();++i){
+    for(size_t i=0;i<tf.centerHz.size()&&i<tf.phaseDeg.size();++i){
      if(i<blank.size()&&blank[i]){started=false;continue;}
      double v=(s.showUnwrap&&i<uw.size())?uw[i]:tf.phaseDeg[i];
      int x=phPlot.getX()+(int)std::lround(tfHzToFrac(tf.centerHz[i])*phPlot.getWidth());
@@ -377,6 +413,12 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
      if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
      else path.lineTo((float)x,(float)y);}
     g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.8f));};
+   // Capture TF dong bang tren Phase: cung mau voi Magnitude/legend,
+   // chi loai TF (capture Spectrum khong hien o TF View).
+   if(s.capture&&s.tfView)for(size_t h=0;h<s.capture->history.size();++h)
+    if(s.capture->shownInView((int)h,true))
+     drawPhase(s.capture->history[h],
+               CaptureStore::captureColour(s.capture->colourAt((int)h)).withAlpha(0.9f));
    if(phaseTf)drawPhase(*phaseTf,juce::Colours::cyan);
    tfEmptyHint(phPlot);
   };
@@ -410,7 +452,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     if(!tf.valid||tf.centerHz.empty())return;
     auto blank=mn::coherenceBlankMask(tf,s.cohBlankThr);
     juce::Path path;bool started=false;
-    for(size_t i=0;i<tf.centerHz.size();++i){
+    for(size_t i=0;i<tf.centerHz.size()&&i<tf.magDb.size();++i){
      if(i<blank.size()&&blank[i]){started=false;continue;}
      int x=magPlot.getX()+(int)std::lround(tfHzToFrac(tf.centerHz[i])*magPlot.getWidth());
      int y=magY(tf.magDb[i]+off);
@@ -419,9 +461,42 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
     g.setColour(c);g.strokePath(path,juce::PathStrokeType(1.8f));};
    juce::Colour cols[4]={juce::Colours::limegreen,juce::Colours::orange,
                          juce::Colours::magenta,juce::Colours::white};
-   if(s.capture)for(size_t h=0;h<s.capture->history.size();++h)
-    if(h>=s.capture->histVisible.size()||s.capture->histVisible[h])
-     drawMag(s.capture->history[h],juce::Colours::yellow.withAlpha(0.4f),0);
+   // Capture TF dong bang: chi loai TF, moi ban mot mau rieng + offset
+   // rieng + legend ten/mau; capture Spectrum khong ve o day nua.
+   if(s.capture&&s.tfView){
+    int legendRow=0;
+    for(size_t h=0;h<s.capture->history.size();++h){
+     if(!s.capture->shownInView((int)h,true))continue;
+     const auto&cap=s.capture->history[h];
+     juce::Colour cc=CaptureStore::captureColour(s.capture->colourAt((int)h));
+     drawMag(cap,cc,s.capture->offsetAt((int)h));
+     // Coherence cua ban chup: duong mo cung mau tren thang % phai.
+     if(cap.valid&&cap.coherence.size()==cap.centerHz.size()&&!cap.centerHz.empty()){
+      juce::Path cpath;bool cstarted=false;
+      for(size_t i=0;i<cap.centerHz.size();++i){
+       int x=magPlot.getX()+(int)std::lround(tfHzToFrac(cap.centerHz[i])*magPlot.getWidth());
+       int y=magPlot.getBottom()-(int)(juce::jlimit(0.0,1.0,cap.coherence[i])*magPlot.getHeight());
+       if(!cstarted){cpath.startNewSubPath((float)x,(float)y);cstarted=true;}
+       else cpath.lineTo((float)x,(float)y);}
+      g.setColour(cc.withAlpha(0.35f));
+      g.strokePath(cpath,juce::PathStrokeType(1.1f));}
+     if(legendRow<5){
+      int ly=magPlot.getY()+26+legendRow*17;
+      juce::String name=h<s.capture->histMeta.size()?s.capture->histMeta[h]:juce::String();
+      if(name.length()>36)name=name.substring(0,36)+juce::String::fromUTF8("…");
+      g.setColour(juce::Colours::black.withAlpha(0.72f));
+      g.fillRoundedRectangle((float)magPlot.getX()+6,(float)ly,252.0f,16.0f,3.0f);
+      g.setColour(cc);g.fillRect(magPlot.getX()+10,ly+5,16,5);
+      g.setColour(juce::Colours::white);
+      g.setFont(juce::FontOptions("Segoe UI",11.5f,(int)h==s.selectedCapture?juce::Font::bold:juce::Font::plain));
+      g.drawText(juce::String((int)h+1)+": "+name,magPlot.getX()+30,ly,226,16,
+                 juce::Justification::centredLeft,false);}
+     ++legendRow;}
+    if(legendRow>5){
+     g.setColour(juce::Colours::white);
+     g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+     g.drawText("+"+juce::String(legendRow-5)+" Capture TF",
+                magPlot.getX()+10,magPlot.getY()+26+5*17,220,16,juce::Justification::centredLeft);}}
    for(int e=0;e<s.engineCount&&e<4;++e)
     if(s.lastTFs)drawMag(s.lastTFs[e],cols[e],s.traceDbOffset[e]);
    // Coherence do mo tren thang phai.

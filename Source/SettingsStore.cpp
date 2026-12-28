@@ -204,8 +204,9 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     for (int h = 0; h < CaptureStore::maxHistory; ++h) {
         juce::String s(h);
         if (h >= hist) {
-            for (auto* key : {"histMag", "histHz", "histPhase", "histCoh", "histMeta", "histVisible"})
-                if (root.hasProperty(juce::String(key) + s))
+            for (auto* key : {"histMag", "histHz", "histPhase", "histCoh", "histMeta", "histVisible",
+                              "histKind", "histColour", "histOffset"})
+                if (obj->hasProperty(juce::String(key) + s))
                     return fail(juce::String::fromUTF8("Trường lịch sử thừa ") + juce::String(key) + s);
             continue;
         }
@@ -214,6 +215,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!stringIn(root, "histMeta" + s, 1024, true, error)) return false;
         if (!root.getProperty("histVisible" + s, juce::var()).isBool())
             return fail(juce::String::fromUTF8("Trường histVisible") + s + juce::String::fromUTF8(" phải là true/false"));
+        // Loai/mau/offset capture (2026-12-28): Spectrum=0, TF=1.
+        if (!intIn(root, "histKind" + s, 0, 1, error)) return false;
+        if (!intIn(root, "histColour" + s, 0, CaptureStore::numColours - 1, error)) return false;
+        if (!doubleIn(root, "histOffset" + s, -60.0, 60.0, error)) return false;
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
                 root.getProperty("histMag" + s, "").toString(),
@@ -224,8 +229,9 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
     // Không thừa trường lạ: 11 gốc + 14 UI + 9 tab x5 + 9 preset x13
-    // + 22 trường/engine (them tfPhaseOct) + 6 trường/trace lịch sử.
-    int expected = 11 + 19 + 45 + 117 + 22 * 4 + 6 * hist;
+    // + 22 trường/engine (them tfPhaseOct) + 9 trường/trace lịch sử
+    // (them histKind/histColour/histOffset tach Capture Spectrum/TF).
+    int expected = 11 + 19 + 45 + 117 + 22 * 4 + 9 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -328,6 +334,19 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
     for (int i = 0; i < defProps.size(); ++i)
         if (!obj->hasProperty(defProps.getName(i)))
             obj->setProperty(defProps.getName(i), defProps.getValueAt(i));
+    // Settings cu chua tach Capture Spectrum/TF: capture cu deu la TF,
+    // mau theo thu tu, offset 0 — giu nguyen du lieu, khong bao corrupt.
+    int histN = juce::jlimit(0, CaptureStore::maxHistory,
+                             (int)obj->getProperty("captureHistorySize"));
+    for (int h = 0; h < histN; ++h) {
+        juce::String hs(h);
+        if (!obj->hasProperty("histKind" + hs))
+            obj->setProperty("histKind" + hs, CaptureStore::kindTF);
+        if (!obj->hasProperty("histColour" + hs))
+            obj->setProperty("histColour" + hs, h % CaptureStore::numColours);
+        if (!obj->hasProperty("histOffset" + hs))
+            obj->setProperty("histOffset" + hs, 0.0);
+    }
     out = juce::var(obj);
     return validate(out, error);
 }
