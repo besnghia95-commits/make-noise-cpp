@@ -257,7 +257,7 @@ struct AutoPeqDialog final:juce::Component{
   for(int i=0;i<8;++i){
    auto r=a.removeFromTop(pr);
    layoutRow(r,{{&pointEnable[i],2},{&hzEd[i],3},{&gainEd[i],3},{&qEd[i],3}});}
-  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?11.5f:15.0f,juce::Font::plain));info.setJustificationType(juce::Justification::topLeft);
   info.setBounds(a);
  }
 };
@@ -1556,11 +1556,11 @@ struct GiaoThoaDialog final:juce::Component{
   // do thi/info xuong duoi day hop. Nay chừa truoc the A/B + do thi +
   // info roi moi chia hang nut; hop thap thi hang nut gon lai truoc.
   const int controlRows=narrow?13:6;
-  int cardH=narrow?44:36;
-  int smartH=narrow?84:72;
-  int infoH=44;
+  int cardH=narrow?36:36;
+  int smartH=narrow?52:72;
+  int infoH=narrow?56:44;
   int graphMinH=120;
-  int rh=juce::jlimit(16,30,
+  int rh=juce::jlimit(narrow?14:16,30,
    (a.getHeight()-cardH-smartH-infoH-graphMinH)/controlRows);
   int restH=a.getHeight()-rh*controlRows;
   if(restH<cardH+smartH+graphMinH+infoH){
@@ -1575,7 +1575,7 @@ struct GiaoThoaDialog final:juce::Component{
     cardH=juce::jmax(24,cardH-(cardH+smartH+graphMinH+infoH-restH));
     restH=a.getHeight()-rh*controlRows;}
    if(restH<cardH+smartH+graphMinH+infoH)
-    infoH=juce::jmax(24,infoH-(cardH+smartH+graphMinH+infoH-restH));}
+    infoH=juce::jmax(56,infoH-(cardH+smartH+graphMinH+infoH-restH));}
   if(narrow){
    layoutRow(a.removeFromTop(rh),{{&posBox,2},{&tempLab,2},{&tempEd,1},{&slopeBox,2},{&closeBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&modeBox,3},{&analyzeBtn,2}});
@@ -1610,7 +1610,7 @@ struct GiaoThoaDialog final:juce::Component{
    layoutRow(a.removeFromTop(smartH),{{&smartLab,1}});}
   int graphH=juce::jlimit(graphMinH,250,a.getHeight()-infoH);
   graph.setBounds(a.removeFromTop(graphH));
-  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?11.5f:15.0f,juce::Font::plain));info.setJustificationType(juce::Justification::topLeft);
   info.setBounds(a);}
 };
 
