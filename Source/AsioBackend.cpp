@@ -26,23 +26,30 @@ public:
   device.reset(type->createDevice(name,name));
   if(!device) return juce::Result::fail(juce::String::fromUTF8("Không mở được ASIO driver: ")+name
    +juce::String::fromUTF8(" — kiểm tra USB, driver 64-bit của hãng, chương trình khác đang giữ"));
-  int availIn=device->getInputChannelNames().size(),availOut=device->getOutputChannelNames().size();
-  // Listed=cfg tai driver that (engine khong liet ke lai ASIO dang
-  // chay): kenh driver doi khac khai thi bao Lam moi, khong mo sai.
-  // Kenh that lay tu driver khi mo (list khong probe): mask kep 2 kenh dau.
-  if(availIn<1||availOut<1){
-   auto msg=juce::String::fromUTF8("ASIO ")+name+juce::String::fromUTF8(" chỉ có ")
-    +juce::String(availIn)+juce::String::fromUTF8(" vào/")
-    +juce::String(availOut)
-    +juce::String::fromUTF8(" ra, cần ít nhất 1 vào + 1 ra (Spectrum mono chạy, TF cần Mea+Ref)"); device.reset();
-   return juce::Result::fail(msg);}
-  // Mask kep boi khai cfg: khai mono chi mo 1 kenh, khong mo stereo
-  // roi bao callback stereo lam Ref nhan doi/gia.
+  // JUCE ASIO: ten kenh co the trong truoc open() (driver chua Init/
+  // GetChannels) - KHONG chan theo avail truoc mo nhu ban cu (avail=0
+  // lam ASIO khong bao gio mo duoc, WASAPI van chay). Chuan PS: mo
+  // dung driver da chon, mask theo khai, mo xong moi kiem kenh that.
   juce::BigInteger inMask,outMask;
-  inMask.setRange(0,juce::jmin(2,juce::jmin(availIn,cfg.input.inputChannels)),true);
-  outMask.setRange(0,juce::jmin(2,juce::jmin(availOut,cfg.output.outputChannels)),true);
-  int bufCap=juce::jmax(16384,cfg.bufferFrames*4); silence.assign((size_t)bufCap,0); scratchOut.assign((size_t)bufCap,0); auto err=device->open(inMask,outMask,(double)cfg.sampleRate,cfg.bufferFrames);
+  inMask.setRange(0,juce::jmin(2,cfg.input.inputChannels),true);
+  outMask.setRange(0,juce::jmin(2,cfg.output.outputChannels),true);
+  int bufCap=juce::jmax(16384,cfg.bufferFrames*4); silence.assign((size_t)bufCap,0); scratchOut.assign((size_t)bufCap,0);
+  // Buffer theo driver (PS: GetBufferSize lay pref): cfg khong nam
+  // trong danh sach driver ho tro thi dung mac dinh cua driver.
+  int buf=cfg.bufferFrames;
+  auto availBuf=device->getAvailableBufferSizes();
+  if(!availBuf.isEmpty()&&!availBuf.contains(buf)) buf=device->getDefaultBufferSize();
+  auto err=device->open(inMask,outMask,(double)cfg.sampleRate,buf);
   if(err.isNotEmpty()){device.reset();return juce::Result::fail(juce::String::fromUTF8("ASIO open lỗi: ")+err);}
+  int availIn=device->getInputChannelNames().size(),availOut=device->getOutputChannelNames().size();
+  int actIn=device->getActiveInputChannels().countNumberOfSetBits();
+  int actOut=device->getActiveOutputChannels().countNumberOfSetBits();
+  if(actIn<1||actOut<1){
+   auto msg=juce::String::fromUTF8("ASIO ")+name+juce::String::fromUTF8(" mở xong chỉ có ")
+    +juce::String(actIn)+juce::String::fromUTF8(" vào/")
+    +juce::String(actOut)
+    +juce::String::fromUTF8(" ra hoạt động, cần ít nhất 1 vào + 1 ra"); device->close();device.reset();
+   return juce::Result::fail(msg);}
   if((int)device->getCurrentSampleRate()!=cfg.sampleRate){
    auto msg=juce::String::fromUTF8("ASIO ")+name+juce::String::fromUTF8(" đang chạy ")
     +juce::String(device->getCurrentSampleRate(),0)+juce::String::fromUTF8(" Hz, khác ")
