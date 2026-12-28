@@ -262,6 +262,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
   // dinh khong de chu o DPI100/125/150 sang/toi.
   if(s.mode==0&&s.feedbackMarks&&!s.feedbackMarks->empty()){
    int markIdx=0;
+   // CI210: nhan 1kHz/2.52kHz chong nhau. Ghi lai o nhan da dat
+   // theo tung khung (slot+loai) de nhan sau tu lech xuong duoi,
+   // khong de chu len nhau.
+   std::vector<juce::Rectangle<int>> placedLabels[2][2];
    for(auto&mk:*s.feedbackMarks){
     if(!finitePos(mk.hz)||!std::isfinite(mk.levelDb)
        ||!std::isfinite(mk.notchGainDb)||!std::isfinite(mk.notchQ)
@@ -283,7 +287,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      specSlots[1].isEmpty()?100000:specSlots[1].getWidth());
     if(narrowW<150){line1=hzTxt+" "+juce::String(mk.levelDb,0);
      line2=juce::String(mk.notchGainDb,0)+"dB Q"+juce::String(mk.notchQ,0);}
-    auto drawLabel=[&](juce::Rectangle<int> plot,int x,int y){
+    auto drawLabel=[&](juce::Rectangle<int> plot,int x,int y,
+                       std::vector<juce::Rectangle<int>>& placed){
      juce::String l1=line1,l2=line2; int hh=32;
      if(plot.getWidth()<90){l1=hzTxt;l2=juce::String();hh=18;}
      juce::Font font(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
@@ -298,6 +303,15 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
        juce::jmax(6.0f,12.0f*(float)(w-10)/textW),juce::Font::bold));
      int lx=juce::jlimit(plot.getX()+2,juce::jmax(plot.getX()+2,plot.getRight()-w-2),x-w/2);
      int ly=juce::jlimit(plot.getY()+2,juce::jmax(plot.getY()+2,plot.getBottom()-h-2),y);
+     // Lech xuong tung nac h+3 toi khi het chong o da dat; het
+     // cho duoi thi lech len tren o chong dau tien.
+     for(int guard=0;guard<8;++guard){
+      juce::Rectangle<int> cand(lx,ly,w,h);bool hit=false;
+      for(auto&pr:placed)if(cand.expanded(2).intersects(pr)){hit=true;break;}
+      if(!hit)break;
+      if(ly+h+3<=plot.getBottom()-2)ly+=h+3;
+      else{ly=juce::jmax(plot.getY()+2,placed.empty()?ly:placed.front().getY()-h-3);break;}}
+     placed.push_back({lx,ly,w,h});
      g.setColour(juce::Colours::black.withAlpha(0.82f*alpha));
      g.fillRoundedRectangle((float)lx,(float)ly,(float)w,(float)h,3.0f);
      g.setColour(juce::Colours::red.withAlpha(alpha));
@@ -315,7 +329,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
       int x=hzX(mk.hz,plot);int top=dbToY(mk.levelDb,plot);
       g.setColour(juce::Colours::red.withAlpha(alpha));
       g.fillRect(x-4,top,9,plot.getBottom()-top);
-      drawLabel(plot,x,juce::jmax(plot.getY()+24+(markIdx%3)*34,top-36));
+      drawLabel(plot,x,juce::jmax(plot.getY()+24+(markIdx%3)*34,top-36),placedLabels[slot][0]);
       juce::Path dip;
       auto dipPt=[&](double hz,double db){
        return juce::Point<float>((float)hzX(hz,plot),(float)dbToY(db,plot));};
@@ -329,7 +343,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
       int x=hzX(mk.hz,splot);
       g.setColour(juce::Colours::red.withAlpha(alpha));
       g.fillRect(x-3,splot.getY(),7,splot.getHeight());
-      drawLabel(splot,x,splot.getY()+22+(markIdx%3)*34);}}
+      drawLabel(splot,x,splot.getY()+22+(markIdx%3)*34,placedLabels[slot][1]);}}
     ++markIdx;}}
   // Crosshair con tro nhu Suite: doc + ngang xam sang, readout cam
   // (cursorLabel) hien Hz/dB/Peak cung luc.

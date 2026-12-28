@@ -783,7 +783,7 @@ struct AlignGraph final:juce::Component{
     items.push_back({U("ΔPhase hiện tại"),juce::Colours::orange,false});
    }
    items.push_back({U("Kéo chọn dải"),juce::Colours::yellow,false});
-   juce::Font legendFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+   juce::Font legendFont(juce::FontOptions("Segoe UI",10.5f,juce::Font::bold));
    g.setFont(legendFont);
    float lx=a.getX()+4.0f,ly=a.getY()+2.0f;
    const float rowH=17.0f;
@@ -915,12 +915,12 @@ struct GiaoThoaDialog final:juce::Component{
   copyDelayBtn.setEnabled(false);
   copyABtn.setEnabled(false);copyBBtn.setEnabled(false);
   applyABtn.setEnabled(false);applyBBtn.setEnabled(false);
-  smartLab.setJustificationType(juce::Justification::centredLeft);
+  smartLab.setJustificationType(juce::Justification::topLeft); // CI210: xuong dong, khong cat chu mep phai
   smartLab.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
   smartLab.setMinimumHorizontalScale(0.75f);
   smartLab.setText(U("Smart Sum: bấm Predicted / Smart Sum để xem A/B"),
     juce::dontSendNotification);
-  cardLab.setJustificationType(juce::Justification::centredLeft);
+  cardLab.setJustificationType(juce::Justification::topLeft); // CI210: xuong dong, khong cat chu mep phai
   cardLab.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
   cardLab.setMinimumHorizontalScale(0.75f);
   cardLab.setText(U("Thẻ kết quả: phân tích để xem delay/cực tính/Match/độ tin cậy/SUM"),
@@ -3017,22 +3017,22 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     return f;};
    if(tfView){
     capture.addToHistory(synthTf(0.0,0.0),
-     "[TF] [DỮ LIỆU MẪU] TF1 Full",mn::CaptureStore::kindTF);
+     juce::String::fromUTF8("[TF] [DỮ LIỆU MẪU] TF1 Full"),mn::CaptureStore::kindTF);
     capture.addToHistory(synthTf(2.5,-3.0),
-     "[TF] [DỮ LIỆU MẪU] TF1 Sub trễ 2,5ms",mn::CaptureStore::kindTF);
+     juce::String::fromUTF8("[TF] [DỮ LIỆU MẪU] TF1 Sub trễ 2,5ms"),mn::CaptureStore::kindTF);
     capture.addToHistory(synthSpec(-52.0,250.0),
-     "[Spectrum] [DỮ LIỆU MẪU] không hiện ở TF",
+     juce::String::fromUTF8("[Spectrum] [DỮ LIỆU MẪU] không hiện ở TF"),
      mn::CaptureStore::kindSpectrum);
     lastTFs[0]=synthTf(1.0,-1.0);lastTF=lastTFs[0];lastTFPhase=lastTFs[0];
    }else{
     capture.addToHistory(synthSpec(-54.0,180.0),
-     "[Spectrum] [DỮ LIỆU MẪU] Spectrum 1 trước",
+     juce::String::fromUTF8("[Spectrum] [DỮ LIỆU MẪU] Spectrum 1 trước"),
      mn::CaptureStore::kindSpectrum);
     capture.addToHistory(synthSpec(-48.0,1000.0),
-     "[Spectrum] [DỮ LIỆU MẪU] Spectrum 1 sau",
+     juce::String::fromUTF8("[Spectrum] [DỮ LIỆU MẪU] Spectrum 1 sau"),
      mn::CaptureStore::kindSpectrum);
     capture.addToHistory(synthTf(0.0,0.0),
-     "[TF] [DỮ LIỆU MẪU] không hiện ở Spectrum",
+     juce::String::fromUTF8("[TF] [DỮ LIỆU MẪU] không hiện ở Spectrum"),
      mn::CaptureStore::kindTF);
     mn::SpectrumFrame lf;lf.valid=true;
     auto frozen=synthSpec(-50.0,500.0);
@@ -3943,7 +3943,8 @@ void MainComponent::showNewSpectrum(bool avg){
  dlg->onCreate=[this,avg](juce::String n,int d,int ch,int){createSpectrumEngine(n,d,ch,avg);};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
  o.dialogTitle=avg?"New Spectrum Avg Measurement":"New Spectrum Measurement";
- o.dialogBackgroundColour=juce::Colour(0xff202326);
+ mn::ui::applySkinToTree(*dlg,lightSkin,nullptr);
+ o.dialogBackgroundColour=lightSkin?juce::Colour(0xffe8eaec):juce::Colour(0xff202326);
  o.escapeKeyTriggersCloseButton=true;o.useNativeTitleBar=true;o.resizable=false;
  o.componentToCentreAround=this;o.launchAsync();}
 void MainComponent::showNewTf(bool avg){
@@ -3952,7 +3953,8 @@ void MainComponent::showNewTf(bool avg){
  dlg->onCreate=[this,avg](juce::String n,int d,int mea,int ref){createTfEngine(n,d,mea,ref,avg);};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
  o.dialogTitle=avg?"New TF Avg Measurement":"New TF Measurement";
- o.dialogBackgroundColour=juce::Colour(0xff202326);
+ mn::ui::applySkinToTree(*dlg,lightSkin,nullptr);
+ o.dialogBackgroundColour=lightSkin?juce::Colour(0xffe8eaec):juce::Colour(0xff202326);
  o.escapeKeyTriggersCloseButton=true;o.useNativeTitleBar=true;o.resizable=false;
  o.componentToCentreAround=this;o.launchAsync();}
 void MainComponent::showIoConfig(int initialTab,bool demoTicked){
