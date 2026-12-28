@@ -10,7 +10,9 @@ namespace mn {
 struct LiveIrResult {
     bool valid = false;
     std::vector<double> samples;   // cua so hien thi, chuan hoa dinh=1
-    std::vector<double> envelopeDb;// bao hinh dB rel dinh truc tiep, cung luoi
+    std::vector<double> envelopeDb;// bao hinh dB rel dinh toan cuc, cung luoi
+    std::vector<double> logDb;     // 20log10(bien do bao hinh/dinh truc tiep)
+    std::vector<double> etcDb;     // 10log10(nang luong IR lam muot 0,25ms/dinh)
     double startMs = -5.0;         // thoi gian mau dau
     double sampleRate = 48000.0;   // luoi mau sau zero-pad (sr * pad)
     double peakMs = 0, peakMeters = 0, peakDb = 0; // dinh truc tiep
@@ -42,5 +44,8 @@ struct IrDelayTracker {
 private:
     double candMs_ = 0, prevEst_ = 0;
 };
+// Gia tri khung tren TF tai ms: mode 0=Lin %, 1=Log dB, 2=ETC dB.
+// Ngoai cua so/ chua co IR tra NaN de readout ghi ro chua co du lieu.
+double irTopValueAtMs(const LiveIrResult& ir,int mode,double ms);
 bool liveIrSelfTest(std::string& log);
 } // namespace mn

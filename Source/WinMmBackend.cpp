@@ -136,7 +136,7 @@ private:
   if(!running.load()) return; // stop dang cho mutex: khong ghi phat nua
   int frames=(int)(hdr->dwBytesRecorded/(2*inChannels)); if(frames<=0) return;
   auto* src=(int16_t*)hdr->lpData;
-  if(frames>framesPerBuffer){xruns_.fetch_add(1);return;} // scratch preallocated in open(), no alloc in callback
+  if(frames>framesPerBuffer){xruns_.fetch_add(1);frames=framesPerBuffer;} // kep, khong bo ca block gay dap // scratch preallocated in open(), no alloc in callback
   for(int i=0;i<frames;++i){inL[(size_t)i]=src[i*inChannels]/32768.0f; inR[(size_t)i]=(inChannels>1?src[i*inChannels+1]:src[i*inChannels])/32768.0f;}
   if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),frames,0);
   int idx=-1; for(int k=0;k<numBuffers;++k){int c=(outIndex.load()+k)%numBuffers;

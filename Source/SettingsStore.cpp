@@ -119,6 +119,8 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!stringIn(root, "sessionSavedAt", 64, false, error)) return false;
     if (!stringIn(root, "inputDeviceId", 512, true, error)) return false;
     if (!stringIn(root, "outputDeviceId", 512, true, error)) return false;
+    if (!boolIn(root, "ioInTicked", error)) return false;
+    if (!boolIn(root, "ioOutTicked", error)) return false;
 
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
@@ -129,6 +131,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "tfAvg" + s, 1, 64, error)) return false;
         if (!intOneOf(root, "tfOct" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!intOneOf(root, "tfPhaseOct" + s, {3, 6, 12, 24, 48}, error)) return false;
+        if (!intIn(root, "tfTopMode" + s, 0, 2, error)) return false;
         if (!root.getProperty("tfOn" + s, juce::var()).isBool())
             return fail(juce::String::fromUTF8("Trường tfOn") + s + juce::String::fromUTF8(" phải là true/false"));
         if (!intIn(root, "tfMeaCh" + s, 0, 7, error)) return false;
@@ -170,7 +173,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         return fail(juce::String::fromUTF8("uiFMax phải lớn hơn 2 lần uiFMin"));
     for (int i = 0; i < 2; ++i)
         if (!intIn(root, "specFrameType" + juce::String(i), 0, 1, error)) return false;
-    for (int i = 0; i < 3; ++i)
+    // Khung tren TF: 0 Lin, 3 Log, 4 ETC; settings cu doi cho khung
+    // 0..2 van nap duoc roi MainComponent chuan hoa Phase/Magnitude.
+    if (!intIn(root, "tfFrameType0", 0, 4, error)) return false;
+    for (int i = 1; i < 3; ++i)
         if (!intIn(root, "tfFrameType" + juce::String(i), 0, 2, error)) return false;
     if (!intIn(root, "uiTabCount", 1, 9, error)) return false;
     if (!intIn(root, "uiActiveTab", 0, 8, error)) return false;
@@ -229,9 +235,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
     // Không thừa trường lạ: 11 gốc + 14 UI + 9 tab x5 + 9 preset x13
-    // + 22 trường/engine (them tfPhaseOct) + 9 trường/trace lịch sử
+    // + 23 trường/engine (them tfPhaseOct + tfTopMode Lin/Log/ETC)
+    // + 9 trường/trace lịch sử
     // (them histKind/histColour/histOffset tach Capture Spectrum/TF).
-    int expected = 11 + 19 + 45 + 117 + 22 * 4 + 9 * hist;
+    int expected = 13 + 19 + 45 + 117 + 23 * 4 + 9 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -251,6 +258,8 @@ static juce::var defaultSettings() {
     obj->setProperty("sessionSavedAt", "1970-01-01T00:00:00+07:00");
     obj->setProperty("inputDeviceId", "");
     obj->setProperty("outputDeviceId", "");
+    obj->setProperty("ioInTicked", false);
+    obj->setProperty("ioOutTicked", false);
     obj->setProperty("uiMode", 0);
     obj->setProperty("uiTfView", false);
     obj->setProperty("uiShowData", true);
@@ -295,6 +304,7 @@ static juce::var defaultSettings() {
         obj->setProperty("tfAvg" + s, 16);
         obj->setProperty("tfOct" + s, 6);
         obj->setProperty("tfPhaseOct" + s, 12);
+        obj->setProperty("tfTopMode" + s, 0);
         obj->setProperty("tfOn" + s, true);
         obj->setProperty("tfMeaCh" + s, 0);
         obj->setProperty("tfRefCh" + s, 1);
@@ -334,6 +344,14 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
     for (int i = 0; i < defProps.size(); ++i)
         if (!obj->hasProperty(defProps.getName(i)))
             obj->setProperty(defProps.getName(i), defProps.getValueAt(i));
+    // Settings cu chua co tick I-O: da co id thiet bi = da khai tu
+    // truoc, mo I-O tick san + hien cong; chua co id thi chua tick.
+    if (!root.getDynamicObject()->hasProperty("ioInTicked"))
+        obj->setProperty("ioInTicked",
+            obj->getProperty("inputDeviceId").toString().isNotEmpty());
+    if (!root.getDynamicObject()->hasProperty("ioOutTicked"))
+        obj->setProperty("ioOutTicked",
+            obj->getProperty("outputDeviceId").toString().isNotEmpty());
     // Settings cu chua tach Capture Spectrum/TF: capture cu deu la TF,
     // mau theo thu tu, offset 0 — giu nguyen du lieu, khong bao corrupt.
     int histN = juce::jlimit(0, CaptureStore::maxHistory,

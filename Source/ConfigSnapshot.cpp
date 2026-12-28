@@ -125,7 +125,11 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
                 || !intIn(eng, "specWeight" + es, 0, 2)
                 || !(fft == 4096 || fft == 8192 || fft == 16384 || fft == 32768)
                 || !numIn(eng, "traceDbOffset" + es, -60, 60)
-                || !boolF(eng, "specRunning" + es) || !boolF(eng, "tfRunning" + es))
+                || !boolF(eng, "specRunning" + es) || !boolF(eng, "tfRunning" + es)
+                // Snapshot cu chua co tfTopMode: mac dinh Lin khi nap,
+                // co truong thi phai dung 0 Lin/1 Log/2 ETC.
+                || (eng.getProperty("tfTopMode" + es, juce::var()).isVoid()
+                    ? false : !intIn(eng, "tfTopMode" + es, 0, 2)))
                 return bad("engines slot");
         }
         if (!intIn(tb, "count", 1, 9) || !intIn(tb, "active", 0, 8)
@@ -265,7 +269,8 @@ static juce::var sampleSnapshot(const juce::String& deviceId, int mode) {
         eng->setProperty("tfColor" + es, e);
         eng->setProperty("traceDbOffset" + es, 0.5 * e);
         eng->setProperty("specRunning" + es, true);
-        eng->setProperty("tfRunning" + es, e < 3); }
+        eng->setProperty("tfRunning" + es, e < 3);
+        eng->setProperty("tfTopMode" + es, e % 3); }
     snap->setProperty("engines", juce::var(eng));
     auto* tb = new juce::DynamicObject();
     tb->setProperty("count", 2); tb->setProperty("active", 1);

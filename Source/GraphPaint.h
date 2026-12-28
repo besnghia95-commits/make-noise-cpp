@@ -56,7 +56,10 @@ struct GraphPaintState {
     juce::String spectrumHint;   // rong = dang co du lieu that
     bool cursorInSpectrum = false;
     int spectrumFrameType[2]{0,1}; // 0 RTA, 1 Spectrograph
-    int tfFrameType[3]{0,1,2}; // 0 Lin, 1 Phase, 2 Magnitude
+    int tfFrameType[3]{0,1,2}; // slot tren: 0 Lin,3 Log,4 ETC; giua Phase, duoi Magnitude
+    int tfTopMode=0;           // 0 Lin, 1 Log, 2 ETC cua TF engine dang chon
+    bool irDemo=false;         // seed CI ghi [DU LIEU MAU] tren khung tren
+    int tfEngineCount=0;
     bool tfSlotVisible[3]{true,true,true}; double tfMagTop=18,tfMagBottom=-18;
     double cursorHz = 1000, cursorDb = -120;
 };
@@ -151,6 +154,13 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
     L.ctrlContentW = ctrlW;
     return L;
 }
+// Moc truc khung tren TF: buoc ms theo be rong de nhan khong chong
+// o DPI100/125/150 (khung logic hep khi DPI cao), moc dB theo chieu cao.
+inline double tfTopTickStepMs(int plotWidth){return plotWidth<360?10.0:5.0;}
+inline std::vector<double> tfTopDbTicks(int plotHeight){
+ if(plotHeight<70)return {0,-30,-60};
+ if(plotHeight<110)return {0,-15,-30,-45,-60};
+ return {0,-12,-24,-36,-48,-60};}
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
 // Selftest hieu nang ve that: paintGraphs vao juce::Image offscreen
 // 1000x720 (du lieu tong hop ghi ro), do ms/FPS paint, tai CPU compute lap

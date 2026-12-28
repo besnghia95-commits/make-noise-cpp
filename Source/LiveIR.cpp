@@ -121,14 +121,55 @@ LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
  r.startMs=std::max(-5.0,r.peakMs-5.0);
  int n=(int)std::lround(40.0/1000.0*r.sampleRate);
  r.samples.resize((size_t)n);r.envelopeDb.resize((size_t)n);
+ r.logDb.resize((size_t)n);r.etcDb.resize((size_t)n);
  double norm=std::max(1e-12,std::abs(spec[(size_t)pIdx].real()));
+ double directEnvDb=20*std::log10(std::max(1e-12,env[(size_t)pIdx]/gVal));
  for(int i=0;i<n;++i){double ms=r.startMs+i/r.sampleRate*1000.0;
   int idx=(int)std::llround(ms/1000.0*r.sampleRate);
   idx=((idx%M)+M)%M;
   r.samples[(size_t)i]=spec[(size_t)idx].real()/norm;
   r.envelopeDb[(size_t)i]=clampd(20*std::log10(
-      std::max(1e-9,env[(size_t)idx]/gVal)),-80,6);}
+      std::max(1e-9,env[(size_t)idx]/gVal)),-80,6);
+  // Log: thang dB cua bao hinh bien do, chuan hoa dinh truc tiep=0dB
+  // (phan xa -12dB hien -12dB ke ca khi phan xa manh hon truc tiep).
+  r.logDb[(size_t)i]=clampd(r.envelopeDb[(size_t)i]-directEnvDb,-80,6);}
+ // ETC that tu IR: binh phuong mau + trung binh cua so ngan 0,25ms,
+ // 10log10(nang luong/nang luong dinh truc tiep). Khong suy tu Magnitude.
+ {int win=std::max(1,(int)std::lround(0.00025*r.sampleRate));
+  if(win%2==0)++win; int half=win/2;
+  std::vector<double> prefix((size_t)n+1,0.0),energy((size_t)n,0.0);
+  for(int i=0;i<n;++i)prefix[(size_t)i+1]=prefix[(size_t)i]
+      +r.samples[(size_t)i]*r.samples[(size_t)i];
+  for(int i=0;i<n;++i){int a=std::max(0,i-half),b=std::min(n,i+half+1);
+   energy[(size_t)i]=(prefix[(size_t)b]-prefix[(size_t)a])/std::max(1,b-a);}
+  int peakI=(int)std::lround((r.peakMs-r.startMs)/1000.0*r.sampleRate);
+  double refE=1e-18;
+  for(int i=std::max(0,peakI-half);i<std::min(n,peakI+half+1);++i)
+   refE=std::max(refE,energy[(size_t)i]);
+  for(int i=0;i<n;++i)r.etcDb[(size_t)i]=clampd(
+      10*std::log10(std::max(1e-18,energy[(size_t)i]/refE)),-80,6);}
  r.valid=true; return r;
+}
+double irTopValueAtMs(const LiveIrResult& ir,int mode,double ms){
+ if(!ir.valid||ir.samples.empty()||ir.sampleRate<=0)return std::nan("");
+ const std::vector<double>* v=&ir.samples;
+ if(mode==1)v=&ir.logDb; else if(mode==2)v=&ir.etcDb;
+ if(v->size()!=ir.samples.size()||v->empty())return std::nan("");
+ double pos=(ms-ir.startMs)/1000.0*ir.sampleRate;
+ if(pos<0||pos>(double)v->size()-1)return std::nan("");
+ int i=(int)std::floor(pos); double f=pos-i;
+ // Lin lay mau gan nhat: noi suy tuyen tinh lam dinh song 100% tut
+ // con ~92% tai peakMs le mau; Log/ETC muot thi noi suy.
+ if(mode==0){int c=(int)std::lround(pos);double best=(*v)[(size_t)c];
+  // Dinh bao hinh le dinh song 1 mau: lay cuc tri +-2 mau de readout
+  // tai vach dinh doc dung 100%, khong tut 92% do le luoi mau.
+  for(int j=std::max(0,c-2);j<std::min((int)v->size(),c+3);++j)
+   if(std::abs((*v)[(size_t)j])>std::abs(best))best=(*v)[(size_t)j];
+  return best*100.0;}
+ double a=(*v)[(size_t)i];
+ double b=i+1<(int)v->size()?(*v)[(size_t)i+1]:a;
+ double out=a+(b-a)*f;
+ return mode==0?out*100.0:out;
 }
 double IrDelayTracker::update(double estimateMs,double coherence,double dtSec){
  if(coherence<0.5||!std::isfinite(estimateMs))return trackedMs;
@@ -184,6 +225,23 @@ bool liveIrSelfTest(std::string& log){
      "coherence thap canh bao khong chot");
  chk(!a.samples.empty()&&a.envelopeDb.size()==a.samples.size(),
      "IR + bao hinh dB cung luoi hien thi");
+ // Lin/Log/ETC cung IR that: dinh 5,28ms=100%/0dB, phan xa 13ms -12dB.
+ auto top=run({{5.28,1.0},{13.0,0.25118864315}});
+ double linPeak=irTopValueAtMs(top,0,top.peakMs);
+ double logPeak=irTopValueAtMs(top,1,top.peakMs);
+ double etcPeak=irTopValueAtMs(top,2,top.peakMs);
+ double logRefl=irTopValueAtMs(top,1,13.0);
+ double etcRefl=irTopValueAtMs(top,2,13.0);
+ double etcTail=irTopValueAtMs(top,2,top.peakMs+25.0);
+ chk(top.valid&&std::abs(top.peakMs-5.28)<0.06&&linPeak>80&&linPeak<=105,
+     "Lin dinh truc tiep 5.28ms gan 100%");
+ chk(std::abs(logPeak)<1.5&&logRefl>-16&&logRefl<-8,
+     "Log dinh 0dB phan xa khoang -12dB");
+ chk(std::abs(etcPeak)<1.5&&etcRefl>-16&&etcRefl<-8&&etcTail<etcRefl-10,
+     "ETC dinh dung thoi gian phan xa -12dB duoi suy giam");
+ chk(top.logDb.size()==top.samples.size()&&top.etcDb.size()==top.samples.size()
+     &&std::isnan(irTopValueAtMs(top,1,top.startMs-1)),
+     "Log/ETC cung luoi IR, ngoai cua so khong bia so");
  IrDelayTracker tr;
  tr.update(5.0,0.9,1.0);
  double held=tr.update(13.0,0.9,1.0); // nhay phan xa 1 mau

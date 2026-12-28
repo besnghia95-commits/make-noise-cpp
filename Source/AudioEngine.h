@@ -29,6 +29,10 @@ public:
  double polarityCorrelation() const {return polCorr.load();}
  std::pair<std::vector<float>,std::vector<float>> scopePair() const {return ring.window(1024,0.0,true);}
  bool pinkEnabled() const {return pinkOn.load();}
+ // Chi push ring cho engine dang khai (mac dinh 1/1): callback ASIO
+ // khong copy du lieu cho 4 Spectrum + 4 TF khi chi dung 1/1.
+ void setActiveEngineCounts(int spec,int tf){
+   specActive=juce::jlimit(0,4,spec); tfActive=juce::jlimit(0,4,tf);}
  void setGeneratorOutputMask(int m){genOutMask=m&3;}
  void setOutputTrimDb(int ch,double db){trimDb[ch&1]=juce::jlimit(-24.0,24.0,db);}
  double outputTrimDb(int ch) const {return trimDb[ch&1].load();}
@@ -38,7 +42,7 @@ public:
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback(){return analyzer.analyze();}
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
- struct TFSettings{double delayMs=0; int bandsPerOctave=6; int phaseBandsPerOctave=12; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=48; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4,specFft=8192;};
+ struct TFSettings{double delayMs=0; int bandsPerOctave=6; int phaseBandsPerOctave=12; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=48; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4,specFft=8192; int tfTopMode=0;}; // tfTopMode: 0 Lin,1 Log,2 ETC theo tung TF engine
  TFSettings tfSettings[4];
  TFFrame tf(int idx=0){auto&st=tfSettings[idx&3]; return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
  void tfPair(int idx,TFFrame& mag,TFFrame& phase){auto&st=tfSettings[idx&3]; tfEngines[idx&3].computePair(st.bandsPerOctave,st.phaseBandsPerOctave,st.delayMs,st.avgDepth,mag,phase);}
@@ -57,6 +61,7 @@ private:
  std::atomic<bool> pinkOn{false}; std::atomic<double> polCorr{0};
  std::atomic<double> pinkDb{-48.0}; std::atomic<int> genOutMask{3};
  std::atomic<double> trimDb[2]{{0.0},{0.0}}; std::atomic<bool> loopbackOn{false};
+ std::atomic<int> specActive{1},tfActive{1}; double maskGainL=0,maskGainR=0;
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
 };
 bool audioBackendSelfTest(juce::String& log);

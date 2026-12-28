@@ -25,28 +25,60 @@ struct Generator {
     // 2..12 tranh vo khi khoi dong. Tau du dai de khong dieu bien bien do
     // theo tung dao dong tan so thap cua pink.
     double pinkMsEst=0.19*0.19, pinkAgcGain=1.0/0.19;
+    // He so tinh MOT lan khi sample rate doi, khong exp()/pow() tung mau
+    // trong callback ASIO buffer nho (deadline 128 mau = 2,7ms @48k).
+    double coeffSr=0,aMs=0,aGain=0,aFade=0,aFadeFast=0;
+    void ensureCoeffs(double sr){
+        if(sr==coeffSr&&sr>0) return; coeffSr=sr;
+        aMs=1.0-std::exp(-1.0/(sr*0.250));
+        aGain=1.0-std::exp(-1.0/(sr*0.100));
+        aFade=1.0-std::exp(-1.0/(sr*0.005));     // fade muc/on-off 5ms
+        aFadeFast=1.0-std::exp(-1.0/(sr*0.002)); // fade doi loai 2ms
+    }
     double normalizedPink(double sr){
+        ensureCoeffs(sr);
         double raw=pink.next();
-        double aMs=1.0-std::exp(-1.0/(sr*0.250));
         pinkMsEst+=aMs*(raw*raw-pinkMsEst);
         double target=juce::jlimit(2.0,12.0,
             1.0/std::sqrt(juce::jmax(1e-12,pinkMsEst)));
-        double aGain=1.0-std::exp(-1.0/(sr*0.100));
         pinkAgcGain+=aGain*(target-pinkAgcGain);
         return raw*pinkAgcGain; // RMS ~1.0
     }
+    // Gain mem + doi loai khong click/dap: muc/on/off fade 5ms, doi
+    // loai khi dang phat fade xuong 2ms roi moi chuyen nguon, fade len.
+    double curGain=0,cachedLevelDb=1e9,cachedRms=0;
+    int activeType=0,pendingType=-1;
+    uint64_t underruns=0; // dem khoang im lang bat thuong khi dang on
     uint32_t rng=22222;
     std::vector<float> wav; std::atomic<size_t> wavPos{0};
     double wavRate=48000;
     void reset(){phase=0;sweepT=0;bpLow=bpBand=0;pink.reset(42);
         pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
-        rng=22222;wavPos=0;sweepDone=false;}
+        rng=22222;wavPos=0;sweepDone=false;
+        curGain=0;activeType=type.load();pendingType=-1;}
     static double crestDb(int t){ // peak-RMS
         switch(t){case 2:return 3.01;case 3:return 0.0;case 4:return 3.01;
                   case 7:return 4.0;default:return 12.0;} }
     float next(double sr){
-        if(!on.load()) return 0.0f;
-        int t=type.load(); double rms=std::pow(10.0,levelDb.load()/20.0);
+        ensureCoeffs(sr);
+        bool isOn=on.load();
+        if(!isOn&&curGain<1e-6){activeType=type.load();pendingType=-1;return 0.0f;}
+        int wantType=type.load();
+        if(wantType!=activeType){
+            if(!isOn||curGain<1e-4){activeType=wantType;pendingType=-1;}
+            else pendingType=wantType;
+        }
+        double lv=levelDb.load();
+        if(lv!=cachedLevelDb){cachedLevelDb=lv;cachedRms=std::pow(10.0,lv/20.0);}
+        double rms=cachedRms;
+        double target=(isOn&&pendingType<0)?rms:0.0;
+        double a=(pendingType>=0)?aFadeFast:aFade;
+        curGain+=a*(target-curGain);
+        if(pendingType>=0&&curGain<rms*0.05){
+            activeType=pendingType;pendingType=-1;
+            if(activeType==4||activeType==6)sweepT=0; // sweep moi tu dau
+        }
+        int t=activeType;
         double f=juce::jlimit(10.0,20000.0,freq.load()); double s=0;
         const double twoPi=6.283185307179586;
         switch(t){
@@ -57,16 +89,16 @@ struct Generator {
         case 3: s=(std::sin(phase)>=0?1.0:-1.0); phase+=twoPi*f/sr; break; // RMS=peak=1
         case 4: { // log sweep 20->20k, 10s, pha tich phan dung:
                   // f(t)=20*1000^(t/10); phase += 2pi*f(t)/sr moi mau
-                  if(sweepT>=10.0){on=false;sweepDone=true;return 0.0f;}
+                  if(sweepT>=10.0){on=false;sweepDone=true;s=0;break;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   s=std::sin(phase)*1.41421356; phase+=twoPi*ft/sr; sweepT+=1.0/sr; break; }
-        case 5: if(wav.empty()) return 0.0f;
+        case 5: if(wav.empty()){s=0;break;}
                 { size_t p=wavPos.load(); s=wav[p%wav.size()];
                   wavPos.store(p+1);
                   // chuan hoa RMS file ve muc chon o UI (wavRms tinh khi nap)
                   s*=wavNorm; } break;
         case 6: { // pink sweep: pink qua state-variable bandpass quet log
-                  if(sweepT>=10.0){on=false;sweepDone=true;return 0.0f;}
+                  if(sweepT>=10.0){on=false;sweepDone=true;s=0;break;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   double F=2.0*std::sin(3.141592653589793*ft/sr);
                   double in=normalizedPink(sr);
@@ -79,7 +111,7 @@ struct Generator {
         default: s=0;
         }
         if(phase>twoPi*1000) phase=std::fmod(phase,twoPi);
-        return (float)juce::jlimit(-0.99,0.99,s*rms);
+        return (float)juce::jlimit(-0.99,0.99,s*curGain);
     }
     double wavNorm=1.0;
 };

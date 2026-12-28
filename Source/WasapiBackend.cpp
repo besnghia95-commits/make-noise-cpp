@@ -266,25 +266,32 @@ private:
     HRESULT gh=captureService->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
     if(FAILED(gh)){lost=true;lostHr.store((int)gh);break;}
     if(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)xruns_.fetch_add(1);
-    if(frames>8192){xruns_.fetch_add(1);captureService->ReleaseBuffer(frames);}
-    else{
-     std::fill(outL.begin(),outL.begin()+frames,0.0f);std::fill(outR.begin(),outR.begin()+frames,0.0f);
+    {
+     // Packet lon hon scratch thi chia chunk, khong bo ca packet
+     // (bo packet = dap tieng tung doan). Render ghi theo tung chunk.
      bool silent=(flags&AUDCLNT_BUFFERFLAGS_SILENT)!=0;
-     for(UINT32 i=0;i<frames;++i){inL[i]=silent?0:readSample(data,i,0);
-      inR[i]=silent?0:(captureChannels>1?readSample(data,i,1):inL[i]);} // mono: nhan doi, khong doc kenh 2 cua frame sau
-     if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),(int)frames,0);
+     bool renderFailed=false;
+     for(UINT32 off=0;off<frames&&!renderFailed;off+=8192){
+      UINT32 n=juce::jmin<UINT32>(8192,frames-off);
+      std::fill(outL.begin(),outL.begin()+n,0.0f);
+      std::fill(outR.begin(),outR.begin()+n,0.0f);
+      for(UINT32 i=0;i<n;++i){inL[i]=silent?0:readSample(data,off+i,0);
+       inR[i]=silent?0:(captureChannels>1?readSample(data,off+i,1):inL[i]);}
+      if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),(int)n,0);
+      UINT32 padding=0; HRESULT padHr=renderClient->GetCurrentPadding(&padding);
+      if(FAILED(padHr)){lost=true;lostHr.store((int)padHr);renderFailed=true;break;}
+      UINT32 available=renderFrames>padding?renderFrames-padding:0;
+      UINT32 toWrite=juce::jmin(n,available);
+      if(toWrite<n)xruns_.fetch_add(1); // render day: mat mau phat, dem xrun
+      if(toWrite>0){ BYTE* dstBytes=nullptr;
+       HRESULT rh=renderService->GetBuffer(toWrite,&dstBytes);
+       if(FAILED(rh)){lost=true;lostHr.store((int)rh);renderFailed=true;break;}
+       memset(dstBytes,0,(size_t)toWrite*(size_t)renderChannels*(size_t)renderBytes);
+       for(UINT32 i=0;i<toWrite;++i){writeSample(dstBytes,i,0,outL[i]);if(renderChannels>1)writeSample(dstBytes,i,1,outR[i]);}
+       renderService->ReleaseBuffer(toWrite,0);} }
      captureService->ReleaseBuffer(frames); didWork=true;
-     UINT32 padding=0; HRESULT padHr=renderClient->GetCurrentPadding(&padding);
-     if(FAILED(padHr)){lost=true;lostHr.store((int)padHr);break;}
-     UINT32 available=renderFrames>padding?renderFrames-padding:0;
-     UINT32 toWrite=juce::jmin(frames,available);
-     if(toWrite<frames)xruns_.fetch_add(1); // render day: mat mau phat, dem xrun
-     if(toWrite>0){ BYTE* dstBytes=nullptr;
-      HRESULT rh=renderService->GetBuffer(toWrite,&dstBytes);
-      if(FAILED(rh)){lost=true;lostHr.store((int)rh);break;}
-      memset(dstBytes,0,(size_t)toWrite*(size_t)renderChannels*(size_t)renderBytes);
-      for(UINT32 i=0;i<toWrite;++i){writeSample(dstBytes,i,0,outL[i]);if(renderChannels>1)writeSample(dstBytes,i,1,outR[i]);}
-      renderService->ReleaseBuffer(toWrite,0);} }
+     if(renderFailed)break;
+    }
     phr=captureService->GetNextPacketSize(&packet);
     if(FAILED(phr)){lost=true;lostHr.store((int)phr);break;}
    }

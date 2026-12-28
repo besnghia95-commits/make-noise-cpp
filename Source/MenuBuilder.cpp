@@ -58,7 +58,7 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   m.addItem(63,"Real Time\tR",true,st.mode==0);m.addItem(64,"Impulse\tI",true,st.mode==1);m.addItem(65,"SPL\tAlt+H",true,st.mode==2);
   m.addItem(33,U("SPL trên readout\tK"),true,st.readoutSpl);m.addSeparator();
   m.addItem(324,U("Khung Spectrograph"),true,st.showSpectro);
-  {juce::PopupMenu tf;const char* n[3]={"Lin","Phase","Magnitude"};
+  {juce::PopupMenu tf;const char* n[3]={"Lin/Log/ETC","Phase","Magnitude"};
    for(int i=0;i<3;++i)tf.addItem(330+i,n[i],true,st.tfSlot[i]);
    m.addSubMenu(U("Khung TF"),tf);}}
  else if(which==4){ // Command

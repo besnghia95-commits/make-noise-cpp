@@ -85,34 +85,53 @@ juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail(juce::
 void AudioEngine::stop(){ if(backend)backend->stop(); meter.running=false; pinkOn=false; lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
 void AudioEngine::close(){ stop(); if(backend){backend->close();backend.reset();} }
 void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
- pinkDb=juce::jlimit(-60.0,-6.0,levelDbfs); pinkOn=on;
- gen.levelDb=pinkDb.load(); gen.on=on; if(on){gen.reset();analyzer.clear();} }
+ pinkDb=juce::jlimit(-60.0,-6.0,levelDbfs);
+ bool was=pinkOn.exchange(on);
+ gen.levelDb=pinkDb.load(); gen.on=on;
+ // Chi reset khi BAT TU TAT. Doi muc +/- khi dang phat ma reset
+ // pink/pha/WAV/sweep tung lan bam la dap tieng (video ASIO 28/12).
+ if(on&&!was){gen.reset();analyzer.clear();} }
 juce::String AudioEngine::status() const{
  if(backend&&backend->deviceLost())
   return juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại rồi bấm Làm mới thiết bị, Mở thiết bị, Chạy");
  return backend?lastStatus+" | "+backend->status():lastStatus;}
 void AudioEngine::process(const float* inL,const float* inR,float* outL,float* outR,int frames,double){
- float peakL=0,peakR=0; double sumL=0,sumR=0;
+ // Callback (nhat la ASIO buffer nho): khong cap phat, khong khoa,
+ // khong pow()/exp() tung mau, mot vong duy nhat cho meter+Generator+
+ // polarity. FFT/feedback/repaint o UI thread, khong o day.
+ float peakL=0,peakR=0,outPeakL=0,outPeakR=0;
+ double sumL=0,sumR=0,xy=0;
  bool on=pinkOn.load(); gen.on=on; gen.levelDb=pinkDb.load();
- float outPeakL=0,outPeakR=0;
+ int om=genOutMask.load(); bool loop=loopbackOn.load();
+ float gL=(float)std::pow(10.0,trimDb[0].load()/20.0);
+ float gR=(float)std::pow(10.0,trimDb[1].load()/20.0);
+ double sr=config.sampleRate;
+ double aMask=sr>0?1.0-std::exp(-1.0/(sr*0.005)):1.0;
+ double targetL=(om&1)?1.0:0.0, targetR=(loop||(om&2))?1.0:0.0;
  for(int i=0;i<frames;++i){
-  peakL=juce::jmax(peakL,std::abs(inL[i])); peakR=juce::jmax(peakR,std::abs(inR[i]));
-  sumL+=(double)inL[i]*inL[i]; sumR+=(double)inR[i]*inR[i];
-  float s=on?gen.next(config.sampleRate):0.0f; int om=genOutMask.load();
-  float gL=(float)std::pow(10.0,trimDb[0].load()/20.0),gR=(float)std::pow(10.0,trimDb[1].load()/20.0);
-  outL[i]=((om&1)?s:0.0f)*gL; outR[i]=((om&2)?s:0.0f)*gR;
-  if(loopbackOn.load()){outR[i]=s*gR;} // Make Noise Loopback: Ref phai la tin hieu phat goc
-  outPeakL=juce::jmax(outPeakL,std::abs(outL[i])); outPeakR=juce::jmax(outPeakR,std::abs(outR[i]));
+  float l=inL[i],r=inR[i];
+  peakL=juce::jmax(peakL,std::abs(l)); peakR=juce::jmax(peakR,std::abs(r));
+  sumL+=(double)l*l; sumR+=(double)r*r; xy+=(double)l*r;
+  float s=gen.next(sr); // tu fade on/off/doi muc/doi loai, khong cat cut
+  maskGainL+=aMask*(targetL-maskGainL); // doi Output fade 5ms, khong click
+  maskGainR+=aMask*(targetR-maskGainR);
+  outL[i]=(float)(s*maskGainL)*gL;
+  outR[i]=(float)(s*maskGainR)*gR; // Loopback: Ref = tin hieu phat goc
+  outPeakL=juce::jmax(outPeakL,std::abs(outL[i]));
+  outPeakR=juce::jmax(outPeakR,std::abs(outR[i]));
  }
  meter.inPeakL=peakL; meter.inPeakR=peakR;
- meter.inRmsL=(float)std::sqrt(sumL/juce::jmax(1,frames)); meter.inRmsR=(float)std::sqrt(sumR/juce::jmax(1,frames));
- meter.outPeakL=outPeakL; meter.outPeakR=outPeakR; meter.frames+=(uint64_t)frames; if(backend) meter.xruns.store(backend->xruns());
- {double xy=0,xx=0,yy=0;for(int i=0;i<frames;++i){xy+=(double)inL[i]*inR[i];xx+=(double)inL[i]*inL[i];yy+=(double)inR[i]*inR[i];}
-  polCorr=(xx>1e-12&&yy>1e-12)?xy/std::sqrt(xx*yy):0;
-  ring.push(inL,inR,frames); } // ring co dinh, khong cap phat trong callback
- analyzer.push(inL,inR,frames); // Mea=In1, Ref=In2
- for(int i=0;i<4;++i){spectrumEngines[i].push(tfSettings[i].specChan?inR:inL,frames);
-  tfEngines[i].push(tfSettings[i].meaCh?inR:inL,tfSettings[i].refCh?inR:inL,frames);} // RTA tu In1 Mea
+ meter.inRmsL=(float)std::sqrt(sumL/juce::jmax(1,frames));
+ meter.inRmsR=(float)std::sqrt(sumR/juce::jmax(1,frames));
+ meter.outPeakL=outPeakL; meter.outPeakR=outPeakR;
+ meter.frames+=(uint64_t)frames; if(backend) meter.xruns.store(backend->xruns());
+ polCorr=(sumL>1e-12&&sumR>1e-12)?xy/std::sqrt(sumL*sumR):0;
+ ring.push(inL,inR,frames); // ring co dinh, khong cap phat trong callback
+ analyzer.push(inL,inR,frames); // try_lock: UI dang phan tich thi bo qua, khong cho
+ int ns=specActive.load(),nt=tfActive.load();
+ for(int i=0;i<ns;++i) spectrumEngines[i].push(tfSettings[i].specChan?inR:inL,frames);
+ for(int i=0;i<nt;++i) tfEngines[i].push(tfSettings[i].meaCh?inR:inL,
+                                         tfSettings[i].refCh?inR:inL,frames);
 }
 
 bool audioBackendSelfTest(juce::String& log){

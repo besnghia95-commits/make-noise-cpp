@@ -27,7 +27,7 @@ static juce::String viewFromCmd(const juce::String& cmd) {
     // Alias CI200: workflow nhanh noise-3-cong dung giaothoa-smartsum/ir,
     // workflow local dung giaothoa-demo/liveir. Xet ten dai truoc ten ngan
     // (giaothoa) de anh Smart Sum khong roi ve hop Giao Thoa trong.
-    for (auto v : {"giaothoa-smartsum","giaothoa-demo","feedback","liveir","ir","spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings"})
+    for (auto v : {"giaothoa-smartsum","giaothoa-demo","feedback","liveir","ir","spectrum","tf-log","tf-etc","tf","scope","impulse","spl","autopeq","submap","giaothoa","ioinput-ticked","iooutput-ticked","ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings"})
         if (cmd.contains(juce::String("--view=") + v)) return v;
     return {};
 }
@@ -43,9 +43,9 @@ public:
     const juce::String getApplicationVersion() override { return "0.9.0"; }
     void initialise(const juce::String& cmd) override {
         if (cmd.contains("selftest")) {
-            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); bool ok9 = mn::stage9SelfTest(log); bool okA = mn::audioBackendSelfTest(log); bool okC = mn::configSnapshotSelfTest(log); bool okCal = mn::splCalibratorSelfTest(log); bool okCard = engineCardVisibilitySelfTest(log); bool okCtrl = mn::ui::ctrlRepaintSelfTest(log); bool okCap = mn::captureKindSelfTest(log); std::string irLog; bool okIr = mn::liveIrSelfTest(irLog); log += juce::String(irLog); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8; (void)ok9; (void)okA; (void)okC; (void)okCal; (void)okCard; (void)okCtrl; (void)okCap;
+            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); bool ok9 = mn::stage9SelfTest(log); bool okA = mn::audioBackendSelfTest(log); bool okC = mn::configSnapshotSelfTest(log); bool okCal = mn::splCalibratorSelfTest(log); bool okCard = engineCardVisibilitySelfTest(log); bool okCtrl = mn::ui::ctrlRepaintSelfTest(log); bool okCap = mn::captureKindSelfTest(log); bool okIo = ioTickChannelSelfTest(log); std::string irLog; bool okIr = mn::liveIrSelfTest(irLog); log += juce::String(irLog); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8; (void)ok9; (void)okA; (void)okC; (void)okCal; (void)okCard; (void)okCtrl; (void)okCap; (void)okIo;
             juce::File::getCurrentWorkingDirectory().getChildFile("selftest.log").replaceWithText(log);
-            setApplicationReturnValue((ok&&ok5&&ok6&&ok7&&ok8&&ok9&&okA&&okC&&okCal&&okCard&&okCtrl&&okCap&&okIr&&!log.contains("\nFAIL")&&!log.startsWith("FAIL"))?0:1);
+            setApplicationReturnValue((ok&&ok5&&ok6&&ok7&&ok8&&ok9&&okA&&okC&&okCal&&okCard&&okCtrl&&okCap&&okIo&&okIr&&!log.contains("\nFAIL")&&!log.startsWith("FAIL"))?0:1);
             quit(); return;
         }
         const double scale = dpiScaleFromCmd(cmd);

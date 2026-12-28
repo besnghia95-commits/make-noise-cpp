@@ -28,7 +28,50 @@ bool stage5SelfTest(juce::String& log){
     { Generator g; g.type=4; g.levelDb=-20; g.on=true;
       long cnt=0; while(g.on.load()&&cnt<sr*12){g.next(sr);++cnt;}
       chk(g.sweepDone.load()&&near(cnt,sr*10,sr*0.05),"Sweep one-shot 10s dung");
-      chk(g.next(sr)==0.0f,"Sweep sau khi dung im lang"); }
+      {float last=1; for(int i=0;i<4800;++i)last=g.next(sr);
+      chk(last==0.0f,"Sweep sau khi dung fade ve im lang");} }
+    // Lien tuc khong dap: nhieu block ASIO nho, doi muc/loai giua chung
+    // khong khoang im lang bat thuong, khong nhay bien do click lon.
+    for(int t:{0,1,2,3,7}){
+        Generator g; g.type=t; g.freq=1000; g.levelDb=-16; g.on=true;
+        double e=0; float prev=0,maxJump=0; int silentRun=0,maxSilent=0,n=0;
+        for(int block=0;block<200;++block){
+            if(block==100)g.levelDb=-17; // doi muc nhu video
+            for(int i=0;i<128;++i){float v=g.next(sr);
+                if(block>10){e+=(double)v*v;++n;
+                    maxJump=juce::jmax(maxJump,std::abs(v-prev));
+                    if(std::abs(v)<1e-5f)++silentRun; else silentRun=0;
+                    maxSilent=juce::jmax(maxSilent,silentRun);}
+                prev=v;}
+        }
+        double rmsDb=10*std::log10(e/juce::jmax(1,n));
+        log+="GOLDEN gen-continuous "+juce::String(names[t])+" RMS "
+             +juce::String(rmsDb,2)+" maxJump "+juce::String(maxJump,3)
+             +" maxSilent "+juce::String(maxSilent)+"\n";
+        chk(maxSilent<240,names[t]);
+        chk(rmsDb>-19&&rmsDb<-14,"Gen lien tuc RMS -16/-17 dung muc");
+    }
+    { // Doi loai Noise->Sine->White khi dang phat: fade, khong click cut
+        Generator g; g.type=0; g.freq=1000; g.levelDb=-16; g.on=true;
+        float prev=0,maxJump=0; int silentRun=0,maxSilent=0;
+        for(int block=0;block<300;++block){
+            if(block==100)g.type=2; if(block==200)g.type=1;
+            for(int i=0;i<128;++i){float v=g.next(sr);
+                if(block>10){maxJump=juce::jmax(maxJump,std::abs(v-prev));
+                    if(std::abs(v)<1e-5f)++silentRun; else silentRun=0;
+                    maxSilent=juce::jmax(maxSilent,silentRun);}
+                prev=v;}
+        }
+        chk(maxSilent<480,"Doi loai Generator khong dap dai");
+        chk(maxJump<0.6f,"Doi loai Generator khong click lon");
+    }
+    { // Tat/bat fade: sau tat 100ms im lang han, bat lai co tieng
+        Generator g; g.type=2; g.freq=1000; g.levelDb=-16; g.on=true;
+        for(int i=0;i<4800;++i)g.next(sr);
+        g.on=false; float last=1;
+        for(int i=0;i<4800;++i)last=g.next(sr);
+        chk(last==0.0f,"Generator tat fade ve 0");
+    }
     // SPL: A/C/Z, Fast/Slow, Leq/percentile, Cal Offset cong that
     { SplMeter m; m.weight=1; m.fast=true; m.calOffset=94.0;
       std::vector<double> band{-20}, hz{1000};

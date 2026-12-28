@@ -74,6 +74,22 @@ inline int visibleEngineCardCount(bool tfView,int specCount,int tfCount){
 inline bool engineCardVisible(bool tfView,int specCount,int tfCount,int idx){
  return idx>=0&&idx<visibleEngineCardCount(tfView,specCount,tfCount);}
 bool engineCardVisibilitySelfTest(juce::String& log);
+// I-O Config (Nguyen 2026-12-28): hop duoi chi hien cong/keng khi da
+// tick chon thiet bi o hop tren cua dung tab do. Ghep cap thu/phat cung
+// soundcard/clock van giu o idx, nhung phia chua tick thi cong van an:
+// tick Input khong tu hien cong Output va nguoc lai.
+inline int ioVisibleChannelCount(bool ticked,int channels){
+ return ticked?juce::jlimit(0,32,channels):0;}
+inline void ioTickDevice(bool input,bool ticked,int idx,int pairedIdx,
+                         int& inIdx,int& outIdx,bool& inTicked,bool& outTicked){
+ if(input){
+  inTicked=ticked&&idx>=0; inIdx=inTicked?idx:-1;
+  if(inTicked&&pairedIdx!=outIdx){outIdx=pairedIdx;outTicked=false;}
+ }else{
+  outTicked=ticked&&idx>=0; outIdx=outTicked?idx:-1;
+  if(outTicked&&pairedIdx!=inIdx){inIdx=pairedIdx;inTicked=false;}
+ }}
+bool ioTickChannelSelfTest(juce::String& log);
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
@@ -166,7 +182,7 @@ private:
  juce::TextButton pauseButton,timerButton,ctrlGearButton,addEngineButton,viewButton,timerViewButton,genMinusButton,genPlusButton,dataInfoButton;
  juce::ComboBox genOutputBox; juce::Label readoutUnit,readoutMax,avgLabel,genTitle,timerLabel,searchIcon;
  bool displayPaused=false,showTimer=false; double timerStartSec=0,timerElapsedSec=0,readoutPeakMax=0;
- void showIoConfig(int initialTab=0); void styleGraphCombos();
+ void showIoConfig(int initialTab=0,bool demoTicked=false); void styleGraphCombos();
  void showNewSpectrum(bool avg); void showNewTf(bool avg);
  void createSpectrumEngine(const juce::String& name,int deviceIdx,int ch,bool avg);
  void createTfEngine(const juce::String& name,int deviceIdx,int mea,int ref,bool avg);
@@ -177,6 +193,7 @@ private:
  EngineCard specCards[4],tfCards[4];
  int specEngineCount=0,tfEngineCount=0; juce::Label engineEmptyHint;
  bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
+ bool ioInTicked=false,ioOutTicked=false; // da tick o tab Input/Output: moi hien cong duoi
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};

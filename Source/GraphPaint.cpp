@@ -333,45 +333,119 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
  if(s.mode==0&&!s.tfArea.isEmpty()){
   auto fr=tfSlotAreas(s.tfArea,s.tfSlotVisible);
   juce::Rectangle<int> slots[3]={fr.lin,fr.phase,fr.mag};
-  // --- Khung Lin: IR suy tu TF, Level (%) / Time (ms) ---
-  auto drawLin=[&](juce::Rectangle<int> frame){
-   auto linPlot=tfPlotArea(frame,false);
-   tfFrameShell(frame,linPlot,juce::String::fromUTF8("Level % / Time ms"));
-   g.setFont(juce::FontOptions("Segoe UI",linPlot.getHeight()<70?11.0f:12.5f,juce::Font::plain));
-   for(double pct:(linPlot.getHeight()<70?std::initializer_list<double>{0.0}:linPlot.getHeight()<110?std::initializer_list<double>{-100.0,0.0,100.0}:std::initializer_list<double>{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0})){
-    int y=linPlot.getCentreY()-(int)(pct/100.0*linPlot.getHeight()/2);
-    g.setColour(pct==0?tfGridMajor:tfGrid);
-    g.drawHorizontalLine(y,linPlot.getX(),linPlot.getRight());
-    g.setColour(tfAxisTxt);
-    g.drawText(juce::String((int)pct),frame.getX()+2,
-               y-7,48,15,
-               juce::Justification::centredRight);}
-   for(double ms:{-40.0,-30.0,-20.0,-10.0,0.0,10.0,20.0,30.0,40.0}){
-    int x=linPlot.getX()+(int)((ms+43.0)/86.0*linPlot.getWidth());
+  // --- Khung tren TF: chi Lin / Log / ETC tu Live IR that ---
+  // Lin: bien do tuyen tinh Level %; Log: 20log10 bao hinh bien do;
+  // ETC: 10log10 nang luong IR lam muot 0,25ms. Ca ba chuan hoa dinh
+  // truc tiep (100% / 0dB), cung cua so Time ms cua engine dang chon.
+  auto drawTop=[&](juce::Rectangle<int> frame){
+   auto plot=tfPlotArea(frame,false);
+   const int topMode=juce::jlimit(0,2,s.tfTopMode);
+   const bool hasIr=s.liveIr&&s.liveIr->valid&&!s.liveIr->samples.empty();
+   juce::String title=topMode==0?juce::String::fromUTF8("Level % / Time ms")
+      :(topMode==1?juce::String::fromUTF8("Log dB / Time ms")
+                  :juce::String::fromUTF8("ETC dB / Time ms"));
+   if(s.irDemo)title+=juce::String::fromUTF8(" [DỮ LIỆU MẪU]");
+   else if(hasIr&&s.liveIr->lowCoherence)
+    title+=juce::String::fromUTF8(" · COH THẤP, chưa chốt");
+   else if(hasIr)title+=juce::String::fromUTF8(" · Đỉnh ")
+      +juce::String(s.liveIr->peakMs,2)+juce::String::fromUTF8(" ms · Coh ")
+      +juce::String(s.liveIr->coherence*100,0)+"%";
+   tfFrameShell(frame,plot,title);
+   const double startMs=hasIr?s.liveIr->startMs:-5.0;
+   const double spanMs=40.0;
+   auto xMs=[&](double ms){return plot.getX()+(int)std::lround(
+       (ms-startMs)/spanMs*plot.getWidth());};
+   g.setFont(juce::FontOptions("Segoe UI",plot.getHeight()<70?11.0f:12.5f,juce::Font::plain));
+   if(topMode==0){
+    for(double pct:(plot.getHeight()<70?std::initializer_list<double>{-100.0,0.0,100.0}
+        :plot.getHeight()<110?std::initializer_list<double>{-100.0,-50.0,0.0,50.0,100.0}
+        :std::initializer_list<double>{-100.0,-60.0,-20.0,0.0,20.0,60.0,100.0})){
+     int y=plot.getCentreY()-(int)std::lround(pct/100.0*plot.getHeight()/2);
+     g.setColour(pct==0?tfGridMajor:tfGrid);
+     g.drawHorizontalLine(y,plot.getX(),plot.getRight());
+     g.setColour(tfAxisTxt);
+     g.drawText(juce::String((int)pct),frame.getX()+2,y-7,48,15,
+                juce::Justification::centredRight);}}
+   else{
+    for(double db:tfTopDbTicks(plot.getHeight())){
+     int y=plot.getY()+(int)std::lround(-db/60.0*plot.getHeight());
+     g.setColour(db==0?tfGridMajor:tfGrid);
+     g.drawHorizontalLine(y,plot.getX(),plot.getRight());
+     g.setColour(tfAxisTxt);
+     g.drawText(juce::String((int)db),frame.getX()+2,y-7,48,15,
+                juce::Justification::centredRight);}}
+   const double tickStep=tfTopTickStepMs(plot.getWidth());
+   const double firstTick=std::ceil(startMs/tickStep)*tickStep;
+   for(double ms=firstTick;ms<=startMs+spanMs+1e-9;ms+=tickStep){
+    int x=xMs(ms);
     g.setColour(ms==0?tfGridMajor:tfGrid);
-    g.drawVerticalLine(x,linPlot.getY(),linPlot.getBottom());
+    g.drawVerticalLine(x,plot.getY(),plot.getBottom());
+    g.drawVerticalLine(x,plot.getBottom(),plot.getBottom()+4);
     g.setColour(tfAxisTxt);
-    if(linPlot.getWidth()>=360||((int)ms%20==0))
-     g.drawText((ms>0?"+":"")+juce::String((int)ms),
-      juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-40),x-20),
-      linPlot.getBottom()+1,40,14,juce::Justification::centred);}
+    int lx=juce::jlimit(frame.getX(),juce::jmax(frame.getX(),frame.getRight()-40),x-20);
+    g.drawText(juce::String((int)std::lround(ms)),lx,plot.getBottom()+4,40,14,
+               juce::Justification::centred);}
    g.setColour(tfAxisTxt);
    g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
-   g.drawText("ms",frame.getX()+4,linPlot.getBottom()+1,44,14,
+   g.drawText("ms",frame.getX()+4,plot.getBottom()+4,44,14,
               juce::Justification::centredRight);
-   if(s.irCache&&!s.irCache->empty()){
-    double mx=0.001;for(double v:*s.irCache)mx=juce::jmax(mx,std::abs(v));
-    juce::Path path;bool started=false;
-    for(size_t i=0;i<s.irCache->size();++i){
-     double ms=((double)i-64.0)/48.0;
-     if(ms<-43.0||ms>43.0)continue;
-     int x=linPlot.getX()+(int)((ms+43.0)/86.0*linPlot.getWidth());
-     int y=linPlot.getCentreY()-(int)((*s.irCache)[i]/mx*linPlot.getHeight()*0.46);
-     if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
-     else path.lineTo((float)x,(float)y);}
-    g.setColour(juce::Colour(0xff009b05));
-    g.strokePath(path,juce::PathStrokeType(1.6f));}
-   tfEmptyHint(linPlot);
+   if(!hasIr){
+    // Chua khai/chua chay/chua co TF: ghi ro, khong ve duong gia.
+    if(plot.getHeight()>=52){
+     auto hb=plot.reduced(12,0).withTrimmedTop(36);
+     hb=hb.withHeight(juce::jmin(38,plot.getBottom()-hb.getY()-2));
+     if(hb.getHeight()>=20){
+      g.setColour(juce::Colours::black.withAlpha(0.72f));
+      g.fillRoundedRectangle(hb.toFloat(),6.0f);
+      g.setColour(juce::Colour(0xffffa300));
+      g.setFont(juce::FontOptions("Segoe UI",plot.getHeight()<90?12.0f:14.0f,juce::Font::bold));
+      juce::String hint=s.tfEngineCount<=0
+        ?juce::String::fromUTF8("Chưa khai TF Engine — bấm + TF Engine để khai cổng")
+        :(s.tfHint.isNotEmpty()?s.tfHint
+          :juce::String::fromUTF8("Chưa có Live IR — Chạy đo TF, phát Pink"));
+      g.drawText(hint,hb.reduced(8,2),juce::Justification::centred,true);}}
+    return;}
+   const auto&ir=*s.liveIr;
+   const std::vector<double>* curve=&ir.samples;
+   if(topMode==1)curve=&ir.logDb; else if(topMode==2)curve=&ir.etcDb;
+   if(curve->size()!=ir.samples.size())curve=&ir.envelopeDb;
+   juce::Path path;bool started=false;
+   // Lay mau theo pixel ngang: dinh khong bi bo sot khi cua so hep.
+   const int stride=juce::jmax(1,(int)curve->size()/juce::jmax(1,plot.getWidth()*2));
+   for(size_t i=0;i<curve->size();i+=(size_t)stride){
+    double ms=ir.startMs+i/ir.sampleRate*1000.0;
+    int x=xMs(ms); int y;
+    if(topMode==0)y=plot.getCentreY()-(int)std::lround(
+        juce::jlimit(-1.05,1.05,(*curve)[i])*plot.getHeight()*0.46);
+    else y=plot.getY()+(int)std::lround(
+        juce::jlimit(0.0,60.0,-(*curve)[i])/60.0*plot.getHeight());
+    y=juce::jlimit(plot.getY(),plot.getBottom(),y);
+    if(!started){path.startNewSubPath((float)x,(float)y);started=true;}
+    else path.lineTo((float)x,(float)y);}
+   g.setColour(ir.lowCoherence?juce::Colour(0xffffa300)
+      :(topMode==2?juce::Colour(0xff29b6f6):juce::Colour(0xff39ff14)));
+   g.strokePath(path,juce::PathStrokeType(1.8f));
+   int px=xMs(ir.peakMs);
+   g.setColour(juce::Colours::red);
+   g.drawVerticalLine(px,plot.getY(),plot.getBottom());
+   g.fillEllipse((float)px-4,(float)plot.getY()+2,8.0f,8.0f);
+   if(ir.reflectionMs>ir.peakMs&&ir.reflectionDb>-60){
+    int rx=xMs(ir.reflectionMs);
+    g.setColour(juce::Colour(0xffffd600));
+    g.drawVerticalLine(rx,plot.getY()+12,plot.getBottom());
+    if(plot.getWidth()>=360&&plot.getHeight()>=70){
+     juce::String rl=juce::String::fromUTF8("phản xạ ")
+       +juce::String(ir.reflectionMs,1)+juce::String::fromUTF8(" ms ")
+       +juce::String(ir.reflectionDb,1)+" dB";
+     int rw=150;
+     int rlx=juce::jlimit(plot.getX()+4,
+        juce::jmax(plot.getX()+4,plot.getRight()-rw-4),rx+6);
+     g.setColour(juce::Colours::black.withAlpha(0.72f));
+     g.fillRoundedRectangle((float)rlx,(float)plot.getBottom()-20,(float)rw,17.0f,3.0f);
+     g.setColour(juce::Colour(0xffffd600));
+     g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+     g.drawText(rl,rlx+5,plot.getBottom()-19,rw-10,15,
+                juce::Justification::centredLeft,false);}}
   };
   // --- Khung Phase: -180..180 do (unwrap thang tu dong) ---
   auto drawPhaseFrame=[&](juce::Rectangle<int> frame){
@@ -549,8 +623,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& s){
    tfEmptyHint(magPlot);
   };
   for(int i=0;i<3;++i){ if(!s.tfSlotVisible[i]||slots[i].isEmpty())continue;
-   if(s.tfFrameType[i]==0)drawLin(slots[i]);
-   else if(s.tfFrameType[i]==1)drawPhaseFrame(slots[i]);
+   if(i==0)drawTop(slots[i]);
+   else if(i==1)drawPhaseFrame(slots[i]);
    else drawMagFrame(slots[i]);}
  }
  // Logo MAKE NOISE V song bien ve vector goc phai thanh tab (Giai doan 9).
@@ -894,8 +968,28 @@ bool graphPaintPerfSelfTest(juce::String& log) {
                 for (int k = 0; k < seen3N; ++k) if (seen3[k] == px) found = true;
                 if (!found && seen3N < 64) { seen3[seen3N++] = px; ++distinct3; }
             }
-        st.tfFrameType[0] = 2; st.tfFrameType[1] = 0; st.tfFrameType[2] = 1;
-        { juce::Graphics g(img3); paintGraphs(g, st); }
+        // Khung tren chi Lin/Log/ETC: ve ca 3 tu Live IR mau that,
+        // Phase/Magnitude giu nguyen giua/duoi, truc khong chong nhan.
+        auto demoIr = computeLiveIr(synthTransfer({{5.28,1.0},{13.0,0.25118864315}},48000,8192),
+                                    std::vector<double>(4097,0.95),48000,8192);
+        st.liveIr = &demoIr; st.irDemo = true; st.tfEngineCount = 1;
+        st.lastTF = &tf; st.engineRunning = true;
+        for (int m = 0; m < 3; ++m) {
+            st.tfTopMode = m; st.tfFrameType[0] = m == 0 ? 0 : (m == 1 ? 3 : 4);
+            st.tfFrameType[1] = 1; st.tfFrameType[2] = 2;
+            juce::Graphics g(img3); paintGraphs(g, st);
+            st.lightSkin = !st.lightSkin;
+            juce::Graphics g2(img3); paintGraphs(g2, st);
+        }
+        bool topAxisOk = demoIr.valid
+            && tfTopTickStepMs(300) == 10.0 && tfTopTickStepMs(600) == 5.0
+            && tfTopDbTicks(60).size() == 3 && tfTopDbTicks(90).size() == 5
+            && tfTopDbTicks(140).size() == 6
+            && std::abs(irTopValueAtMs(demoIr,1,demoIr.peakMs)) < 1.5
+            && std::abs(irTopValueAtMs(demoIr,2,demoIr.peakMs)) < 1.5;
+        log += juce::String(topAxisOk ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("TF khung tren Lin/Log/ETC Live IR that, truc dB/ms khong chong DPI, Phase/Magnitude giu nguyen") + "\n";
+        if (!topAxisOk) return false;
         tfOk = tfOk && distinct3 > 6;
         log += juce::String(tfOk ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("TF View 3 khung Lin/Phase/Magnitude thang hang doc mep trai/phai trung nhau, truc 52/20/34 Hz-ms 1 dong + hint Sang/Toi") + "\n";
