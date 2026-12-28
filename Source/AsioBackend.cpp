@@ -308,6 +308,10 @@ public:
         return out;
     }
 
+    juce::Result openMulti(const StreamConfig& cfg, AudioCallbackMulti cb) override {
+        callbackMulti = std::move(cb);
+        return open(cfg, AudioCallback{});
+    }
     juce::Result open(const StreamConfig& cfg, AudioCallback cb) override {
         close();
         config = cfg;
@@ -747,7 +751,23 @@ private:
             outR[static_cast<size_t>(i)] = 0.0f;
         }
 
-        if (callback) {
+        const int multiCount=juce::jmin(8,nInOpen);
+        for(int ch=0;ch<multiCount;++ch){
+            if((int)inMulti[(size_t)ch].size()!=bufferSize)
+                inMulti[(size_t)ch].assign((size_t)bufferSize,0.0f);
+            for(int i=0;i<bufferSize;++i)
+                inMulti[(size_t)ch][(size_t)i]=channelOk[(size_t)ch]
+                    ?readSample(bufferInfos[(size_t)ch].buffers[index],
+                                channelTypes[(size_t)ch],i):0.0f;
+        }
+        if (callbackMulti) {
+            const float* ins[8]={};
+            for(int ch=0;ch<multiCount;++ch) ins[ch]=inMulti[(size_t)ch].data();
+            const double ts=config.sampleRate>0
+                ?(double)framesDone.load()/(double)config.sampleRate:0.0;
+            callbackMulti(ins,multiCount,outL.data(),outR.data(),
+                          bufferSize,ts,false);
+        } else if (callback) {
             const double timestamp = config.sampleRate > 0
                 ? static_cast<double>(framesDone.load())
                       / static_cast<double>(config.sampleRate)
@@ -789,6 +809,7 @@ private:
     std::array<long, 10> channelTypes {};
     std::array<bool, 10> channelOk {};
     std::vector<float> inL, inR, outL, outR, silence;
+    std::array<std::vector<float>,8> inMulti; // In1..In8 that
     juce::String driverName;
     int availIn = 0;
     int availOut = 0;
@@ -799,6 +820,7 @@ private:
 
     StreamConfig config;
     AudioCallback callback;
+    AudioCallbackMulti callbackMulti; // Make noi AudioEngine vao day
     std::atomic<uint64_t> xruns_ { 0 };
     std::atomic<uint64_t> framesDone { 0 };
     std::atomic<bool> lost { false };

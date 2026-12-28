@@ -56,11 +56,11 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   genOutMask=keep.outMask;trimDb[0]=keep.trim[0];trimDb[1]=keep.trim[1];
   loopbackOn=keep.loopback;};
  close(); // dong cu de tranh Exclusive/ASIO tu chan chinh minh khi mo thu
- auto r=trial->open(cfg,[this](auto* a,auto* b,auto* c,auto* d,int n,double t,int ch,bool disc){process(a,b,c,d,n,t,ch,disc);});
+ auto r=trial->openMulti(cfg,[this](const float* const* ins,int inCount,float* c,float* d,int n,double t,bool disc){processMulti(ins,inCount,c,d,n,t,disc);});
  if(r.failed()){
   trial->close(); juce::String err=r.getErrorMessage();
   if(hadOld){auto restore=makeBackend(old.input.backend);
-   juce::Result rr=restore?restore->open(old,[this](auto* a,auto* b,auto* c,auto* d,int n,double t,int ch,bool disc){process(a,b,c,d,n,t,ch,disc);})
+   juce::Result rr=restore?restore->openMulti(old,[this](const float* const* ins,int inCount,float* c,float* d,int n,double t,bool disc){processMulti(ins,inCount,c,d,n,t,disc);})
                           :juce::Result::fail(juce::String::fromUTF8("backend cũ không khả dụng"));
    if(rr.wasOk()){
     backend=std::move(restore);config=old;streamGen.fetch_add(1); restorePink();
@@ -157,6 +157,39 @@ LoopbackResult AudioEngine::analyzeLoopback(){
   r.summary=juce::String::fromUTF8("Thiết bị thu mono (1 kênh): không có Ref riêng nên không phân tích loopback/TF — chọn soundcard 2 kênh vào, Mea và Ref khác kênh");
   return r;}
  return analyzer.analyze();}
+
+void AudioEngine::processMulti(const float* const* ins,int inCount,
+ float* outL,float* outR,int frames,double timestampSec,bool discontinuity){
+ if(frames<=0||!outL||!outR) return;
+ if(!ins) inCount=0;
+ inCount=juce::jlimit(0,8,inCount);
+ actualInputChannels=inCount; seenCallback=true;
+ int ps=config.pairStart;
+ bool pairOk=(ps>=0&&ps+1<inCount&&ins[ps]&&ins[ps+1]);
+ static const float silence[8192]={0};
+ double sr=config.sampleRate>0?config.sampleRate:48000;
+ for(int off=0;off<frames;off+=8192){
+  int n=juce::jmin(8192,frames-off);
+  const float* l=pairOk?ins[ps]+off:silence;
+  const float* r=pairOk?ins[ps+1]+off:silence;
+  multiDownstream=true;
+  process(l,r,outL+off,outR+off,n,timestampSec+(double)off/sr,pairOk?2:0,discontinuity);
+  multiDownstream=false;
+  actualInputChannels=inCount;
+  int ns=specActive.load(),nt=tfActive.load();
+  for(int i=0;i<ns;++i){
+   int ch=tfSettings[i].specChan;
+   if(ch>=0&&ch<inCount&&ins[ch]) spectrumEngines[i].push(ins[ch]+off,n);
+  }
+  for(int i=0;i<nt;++i){
+   int mea=ps+(tfSettings[i].meaCh?1:0);
+   int ref=ps+(tfSettings[i].refCh?1:0);
+   if(mea==ref||mea<0||ref<0||mea>=inCount||ref>=inCount) continue;
+   if(ins[mea]&&ins[ref]) tfEngines[i].push(ins[mea]+off,ins[ref]+off,n);
+  }
+ }
+}
+
 juce::String AudioEngine::status() const{
  if(backend&&backend->deviceLost())
   return juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại rồi bấm Làm mới thiết bị, Mở thiết bị, Chạy");
@@ -270,9 +303,11 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
   }
   // Spectrum mono van chay: chon kenh R ma chi co mono thi lay kenh
   // mono that, khong lay R im lang/nhan doi.
-  for(int i=0;i<ns;++i)
-   spectrumEngines[i].push((stereo&&tfSettings[i].specChan)?r:l,n);
-  if(stereo) for(int i=0;i<nt;++i){
+  for(int i=0;!multiDownstream.load()&&i<ns;++i){
+   int ch=tfSettings[i].specChan;
+   if(ch<0||ch>=actualInputChannels.load()) continue; // thieu kenh: khong do, khong lay R gia
+   spectrumEngines[i].push(ch?r:l,n);}
+  if(stereo&&!multiDownstream.load()) for(int i=0;i<nt;++i){
    int mea=tfSettings[i].meaCh?1:0,ref=tfSettings[i].refCh?1:0;
    if(mea==ref) continue; // Mea==Ref: TF khong nhan du lieu gia
    tfEngines[i].push(mea?r:l,ref?r:l,n);}

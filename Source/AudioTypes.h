@@ -222,7 +222,8 @@ inline bool resolveIoDefaultBackend(const std::vector<DeviceInfo>& devs,
 inline bool settingsBackendChoiceLocked(bool hasInputId,bool hasOutputId,
                                         bool inTicked,bool outTicked){
  return hasInputId||hasOutputId||inTicked||outTicked;}
-struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFrames=512; };
+struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFrames=512;
+ int inputChannelCount=2; int pairStart=0; }; // da kenh In1..In8, cap Mea/Ref
 // Validate TOAN BO cap thu/phat TRUOC khi dong thiet bi cu (AudioEngine
 // goi ham nay truoc close()): cung backend/clock, ASIO cung id driver,
 // rate nam trong danh sach ho tro neu danh sach co, kenh vao/ra dung
@@ -233,6 +234,8 @@ struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFr
 inline juce::String validateStreamConfig(const StreamConfig& cfg,
                                          const std::vector<DeviceInfo>& devs){
  auto U=[](const char*t){return juce::String::fromUTF8(t);};
+ if(cfg.inputChannelCount<1||cfg.inputChannelCount>8) return U("Số kênh vào không hợp lệ (1..8): ")+juce::String(cfg.inputChannelCount);
+ if(cfg.pairStart<0||cfg.pairStart>6||(cfg.inputChannelCount>=2&&cfg.pairStart+1>=cfg.inputChannelCount)) return U("Cặp Mea/Ref không hợp lệ: pairStart=")+juce::String(cfg.pairStart);
  if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
   return U("Tốc độ lấy mẫu không hỗ trợ: ")+juce::String(cfg.sampleRate);
  if(cfg.bufferFrames<64||cfg.bufferFrames>8192
@@ -325,12 +328,21 @@ struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},
 // discontinuity=true: mat mau that (WASAPI DATA_DISCONTINUITY/TIMESTAMP_ERROR,
 // render ghi thieu) -> AudioEngine reset TF/analyzer truoc khi push block.
 using AudioCallback=std::function<void(const float*,const float*,float*,float*,int,double,int,bool)>;
+// Da kenh: ins[0..inCount-1] la kenh vao THAT, thieu kenh thi inCount nho hon yeu cau.
+using AudioCallbackMulti=std::function<void(const float* const*,int,float*,float*,int,double,bool)>;
 class IAudioBackend{
 public:
  virtual ~IAudioBackend()=default;
  virtual BackendKind kind() const=0;
  virtual std::vector<DeviceInfo> listDevices()=0;
  virtual juce::Result open(const StreamConfig&,AudioCallback)=0;
+ virtual juce::Result openMulti(const StreamConfig& cfg,AudioCallbackMulti cb){
+  // Mac dinh: boc callback stereo thanh multi 2 kenh that (backend
+  // chua ho tro da kenh ghi de ham nay, bao inCount that nho hon).
+  return open(cfg,[cb](const float*l,const float*r,float*ol,float*orr,
+   int frames,double ts,int inCh,bool disc){
+   const float* ins[2]={l,r};int n=inCh>=2?2:(inCh==1?1:0);
+   cb(ins,n,ol,orr,frames,ts,disc);});}
  virtual juce::Result start()=0; virtual void stop()=0; virtual void close()=0;
  virtual juce::String status() const=0;
  virtual int latencyFrames() const{return 0;} virtual uint64_t xruns() const{return 0;}
