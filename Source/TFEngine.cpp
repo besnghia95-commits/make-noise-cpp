@@ -381,3 +381,26 @@ LiveIrResult TFEngine::liveIr() const{
  return computeLiveIr(h,coh,sr,fftSize);
 }
 } // namespace mn
+
+mn::TFFrame mn::mergeSweepCapture(const mn::TFFrame& captured,const mn::TFFrame& swept){
+ if(captured.centerHz.empty()||captured.centerHz.size()<swept.centerHz.size())
+  return swept;
+ bool sameGrid=captured.centerHz.size()==swept.centerHz.size();
+ if(sameGrid) for(size_t i=0;i<captured.centerHz.size();i++)
+  if(std::abs(captured.centerHz[i]-swept.centerHz[i])>
+     std::max(1.0,captured.centerHz[i]*0.01)){sameGrid=false;break;}
+ if(!sameGrid) return swept;
+ mn::TFFrame out=captured;
+ size_t n=swept.centerHz.size();
+ auto merge=[&](std::vector<double>& dst,const std::vector<double>& src){
+  if(dst.size()<n)dst.resize(n,std::numeric_limits<double>::quiet_NaN());
+  for(size_t i=0;i<n;i++)
+   if(i<src.size()&&std::isfinite(src[i])) dst[i]=src[i];
+ };
+ merge(out.magDb,swept.magDb);
+ merge(out.phaseDeg,swept.phaseDeg);
+ merge(out.coherence,swept.coherence);
+ out.delayMs=swept.delayMs;
+ out.valid=captured.valid||swept.valid;
+ return out;
+}

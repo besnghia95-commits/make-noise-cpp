@@ -57,7 +57,7 @@ struct CalibratorSession {
             && stdDb() <= 1.0 && measuredDb() >= -80.0 && measuredDb() <= -3.0
             && offsetDb() >= -50.0 && offsetDb() <= 150.0
             && (targetDb == 94.0 || targetDb == 114.0)
-            && channel >= 0 && channel <= 1;
+            && channel >= 0 && channel <= 7;
     }
     std::string verdict() const {
         if (count == 0 && gateCount > 0) return "khong thay tone 1 kHz cua calibrator (cong 1kHz): gan khit calibrator, tat tieng on khac";
@@ -74,19 +74,19 @@ struct CalibratorSession {
 // Trang thai da hieu chuan theo tung kenh, luu file rieng
 // spl-calibration.json (khong chen schema settings dem dung so truong).
 struct SplCalState {
-    bool calibrated[2]{false, false};
-    double targetDb[2]{94.0, 94.0};
-    double offsetDb[2]{0, 0};
-    juce::String dateIso[2];
+    bool calibrated[8]{};
+    double targetDb[8]{94,94,94,94,94,94,94,94};
+    double offsetDb[8]{};
+    juce::String dateIso[8];
     // Khoa thiet bi luc hieu chuan: backend|inputId|rate|kenh. Doi thiet bi/
     // backend/rate thi khoa khac -> khong con calibrated. Gain ngoai app
     // (nut gain soundcard) app khong doc duoc: doi gain phai hieu chuan lai.
-    juce::String deviceKey[2];
+    juce::String deviceKey[8];
     bool calibratedFor(int ch, const juce::String& key) const {
-        return ch >= 0 && ch <= 1 && calibrated[ch] && key.isNotEmpty()
+        return ch >= 0 && ch <= 7 && calibrated[ch] && key.isNotEmpty()
             && deviceKey[ch] == key;
     }
-    void invalidate(int ch) { if (ch >= 0 && ch <= 1) calibrated[ch] = false; }
+    void invalidate(int ch) { if (ch >= 0 && ch <= 7) calibrated[ch] = false; }
     static juce::File defaultFile();
     bool load(const juce::File& f);
     bool save(const juce::File& f) const;
@@ -98,7 +98,7 @@ inline bool calApplyAllowed(const juce::String& keyAtOpen,
                             const juce::String& keyNow,
                             int channelAtOpen, int channelNow) {
     return keyAtOpen.isNotEmpty() && keyNow == keyAtOpen
-        && channelAtOpen >= 0 && channelAtOpen <= 1
+        && channelAtOpen >= 0 && channelAtOpen <= 7
         && channelNow == channelAtOpen;
 }
 // Gain mic ngoai app (nut gain soundcard/preamp) app khong doc duoc.

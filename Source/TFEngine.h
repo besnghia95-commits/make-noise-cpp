@@ -61,4 +61,8 @@ private:
  bool updateAverage(int avgDepth);
  TFFrame bandsFrame(int bandsPerOctave,double delayMs) const;
 };
+
+// Sweep capture giu full dai: gop bands da quet vao frame capture,
+// chi ghi de diem huu han, khong xoa phan thap da quet.
+TFFrame mergeSweepCapture(const TFFrame& captured,const TFFrame& swept);
 }
