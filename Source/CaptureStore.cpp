@@ -267,7 +267,7 @@ void CaptureStore::writeTo(juce::DynamicObject& obj) const {
         obj.setProperty("histOffset" + juce::String((int)h), offsetAt((int)h));
         obj.setProperty("histDelayMs" + juce::String((int)h),
                         h < histDelayMs.size() && std::isfinite(histDelayMs[h])
-                            ? histDelayMs[h] : juce::var());
+                            ? juce::var(histDelayMs[h]) : juce::var());
         obj.setProperty("histStamp" + juce::String((int)h),
                         h < histStamp.size() ? histStamp[h] : juce::String());
     }

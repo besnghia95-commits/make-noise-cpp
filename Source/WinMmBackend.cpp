@@ -67,7 +67,7 @@ private:
   for(int i=0;i<frames;++i)for(int c=0;c<nCh;++c)insBuf[c][(size_t)i]=src[i*nCh+c]/32768.0f;
   if(callbackMulti){const float* ptrs[8];for(int c=0;c<nCh;++c)ptrs[c]=insBuf[c].data();
    callbackMulti(ptrs,nCh,outL.data(),outR.data(),frames,0,false);}
-  else if(callback) callback(insBuf[0].data(),nCh>1?insBuf[1].data():insBuf[0].data(),outL.data(),outR.data(),frames,0);
+  else if(callback) callback(insBuf[0].data(),nCh>1?insBuf[1].data():insBuf[0].data(),outL.data(),outR.data(),frames,0,nCh,false);
   int idx=outIndex.fetch_add(1)%numBuffers; auto& dst=outData[idx];
   for(int i=0;i<frames;++i){dst[(size_t)i*2]=(int16_t)juce::jlimit(-32768,32767,(int)(outL[(size_t)i]*32767));
    dst[(size_t)i*2+1]=(int16_t)juce::jlimit(-32768,32767,(int)(outR[(size_t)i]*32767));}

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 
 namespace mn::ui {
@@ -66,7 +67,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
  // Frequency (Hz) duoi 30px, cot xanh #009B05 khe den, luoi mo.
  // O chon Pho Vao goc phai-tren + Oct goc phai-duoi trong khung ve
  // (MainComponent dat theo spectrumPlotArea). Spectrograph khung duoi.
- {
+ std::function<void(juce::Rectangle<int>)> drawRta,drawSpectro;
   juce::Rectangle<int> specSlots[2]={s.rtaArea,s.spectroArea};
   auto hzX=[&](double hz,juce::Rectangle<int> a){
    return a.getX()+(int)std::lround(spectrumHzToFrac(hz,s.fMin,s.fMax)*a.getWidth());};
@@ -96,7 +97,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
    g.setColour(axisTxt);g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
    g.drawText("Frequency (Hz)",a.getX(),a.getBottom()+labelH-15,a.getWidth(),14,juce::Justification::centred);};
   // --- RTA ---
-  auto drawRta=[&](juce::Rectangle<int> rtaFrame){
+  drawRta=[&](juce::Rectangle<int> rtaFrame){
    if(rtaFrame.isEmpty())return;
    const auto plot=spectrumPlotArea(rtaFrame);
    g.setColour(juce::Colours::black);g.fillRect(rtaFrame);
@@ -197,7 +198,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
    g.setColour(juce::Colours::white);g.drawRect(plot,2);
   };
   // --- Spectrograph ---
-  auto drawSpectro=[&](juce::Rectangle<int> spectroFrame){
+  drawSpectro=[&](juce::Rectangle<int> spectroFrame){
    if(spectroFrame.isEmpty())return;
    const auto splot=spectroPlotArea(spectroFrame);
    g.setColour(juce::Colours::black);g.fillRect(spectroFrame);
@@ -359,7 +360,6 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
    g.fillEllipse((float)x-3,(float)y-3,6.0f,6.0f);
    if(s.spectrumFrameType[slot]==1)
     g.drawVerticalLine(hzX(s.cursorHz,splot),splot.getY(),splot.getBottom());}
- }
  // ===== Oscilloscope (lua chon rieng) + TF View 3 khung chuan Suite =====
  // Anh Suite Nguyen gui: Lin tren (Level % / Time ms), Phase giua
  // (-180..180 deg / Frequency Hz), Magnitude duoi (Level dB trai,
