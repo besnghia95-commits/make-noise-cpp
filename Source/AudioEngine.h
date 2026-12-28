@@ -138,7 +138,9 @@ public:
  // Tick Use I-O that: kenh vao bo tick -> im lang vao meter/Spectrum/
  // TF/scope; kenh ra bo tick -> Generator khong ra kenh do.
  void setChannelUse(bool in0,bool in1,bool out0,bool out1){
-   inUseMask=(in0?1:0)|(in1?2:0); outUseMask=(out0?1:0)|(out1?2:0);}
+   inUseMask=(inUseMask.load()&0xFC)|((in0?1:0)|(in1?2:0)); outUseMask=(out0?1:0)|(out1?2:0);}
+ void setChannelUseMask8(int inMask,int outMask){
+   inUseMask=inMask&0xFF; outUseMask=outMask&3;}
  int channelUseInMask() const {return inUseMask.load();}
  int channelUseOutMask() const {return outUseMask.load();}
  void setOutputTrimDb(int ch,double db){trimDb[ch&1]=clampTrimDb(db);}
@@ -160,7 +162,7 @@ public:
    // bo tick -> frame cu khong con usable (khong ve nhu live).
    return streamRunning.load()&&seenCallback.load()
      &&config.pairStart>=0&&config.pairStart+1<actualInputChannels.load()&&!(backend&&backend->deviceLost())
-     &&mea!=ref&&(inUseMask.load()>>(mea-config.pairStart)&1)&&(inUseMask.load()>>(ref-config.pairStart)&1);}
+     &&mea!=ref&&(inUseMask.load()>>mea&1)&&(inUseMask.load()>>ref&1);}
  // Doi cap kenh Mea/Ref: reset EMA TFEngine neu cap that su doi.
  void setTfChannels(int idx,int mea,int ref);
  void resetTfAverage(int idx){tfEngines[idx&3].reset();}

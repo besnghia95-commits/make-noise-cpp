@@ -5,21 +5,22 @@ juce::File SplCalState::defaultFile() {
         .getChildFile("Make Noise").getChildFile("spl-calibration.json");
 }
 bool SplCalState::load(const juce::File& f) {
-    calibrated[0] = calibrated[1] = false;
+    for(int i=0;i<8;++i){calibrated[i]=false;targetDb[i]=94;offsetDb[i]=0;dateIso[i]={};deviceKey[i]={};}
     if (!f.existsAsFile()) return false;
     auto v = juce::JSON::parse(f.loadFileAsString());
     auto* o = v.getDynamicObject();
     auto corrupt = [&] {
         // File hong: giu ban sao .corrupt.json, khong tin calibrated nao.
         f.copyFileTo(f.getSiblingFile("spl-calibration.corrupt.json"));
-        calibrated[0] = calibrated[1] = false;
+        for(int i=0;i<8;++i)calibrated[i]=false;
         return false;
     };
     if (o == nullptr) return corrupt();
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 8; ++i) {
         auto s = juce::String(i);
-        if (!o->hasProperty("calibrated" + s) || !o->hasProperty("offsetDb" + s)
-            || !o->hasProperty("targetDb" + s)) return corrupt();
+        bool has=o->hasProperty("calibrated" + s) && o->hasProperty("offsetDb" + s)
+            && o->hasProperty("targetDb" + s);
+        if (!has) { if (i < 2) return corrupt(); continue; } // file cu 2 kenh
         calibrated[i] = (bool)o->getProperty("calibrated" + s);
         targetDb[i] = (double)o->getProperty("targetDb" + s);
         offsetDb[i] = (double)o->getProperty("offsetDb" + s);
@@ -38,7 +39,7 @@ bool SplCalState::load(const juce::File& f) {
 }
 bool SplCalState::save(const juce::File& f) const {
     auto* o = new juce::DynamicObject();
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 8; ++i) {
         auto s = juce::String(i);
         o->setProperty("calibrated" + s, calibrated[i]);
         o->setProperty("targetDb" + s, targetDb[i]);
@@ -70,7 +71,7 @@ struct Wizard final : juce::Component, juce::Timer {
     Wizard(int ch, std::function<CalSample()> s,
            std::function<bool(double, double, int)> a,
            std::function<bool()> lock)
-        : channel(juce::jlimit(0, 1, ch)), sample(std::move(s)),
+        : channel(juce::jlimit(0, 7, ch)), sample(std::move(s)),
           onApply(std::move(a)), lockOk(std::move(lock)) {
         session.reset(94.0, channel);
         title.setText(U("Hiệu chuẩn SPL bằng calibrator — Kênh vào ") + juce::String(channel + 1),

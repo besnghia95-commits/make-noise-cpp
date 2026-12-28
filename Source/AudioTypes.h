@@ -235,7 +235,7 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
                                          const std::vector<DeviceInfo>& devs){
  auto U=[](const char*t){return juce::String::fromUTF8(t);};
  if(cfg.inputChannelCount<1||cfg.inputChannelCount>8) return U("Số kênh vào không hợp lệ (1..8): ")+juce::String(cfg.inputChannelCount);
- if(cfg.pairStart<0||cfg.pairStart>6||(cfg.inputChannelCount>=2&&cfg.pairStart+1>=cfg.inputChannelCount)) return U("Cặp Mea/Ref không hợp lệ: pairStart=")+juce::String(cfg.pairStart);
+ if(cfg.pairStart<0||cfg.pairStart>6||(cfg.pairStart>=cfg.inputChannelCount||(cfg.inputChannelCount>=2&&cfg.pairStart+1>=cfg.inputChannelCount))) return U("Cặp Mea/Ref không hợp lệ: pairStart=")+juce::String(cfg.pairStart);
  if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
   return U("Tốc độ lấy mẫu không hỗ trợ: ")+juce::String(cfg.sampleRate);
  if(cfg.bufferFrames<64||cfg.bufferFrames>8192
