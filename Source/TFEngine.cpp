@@ -153,6 +153,54 @@ void TFEngine::computePair(int magBandsPerOctave,int phaseBandsPerOctave,
  mag=bandsFrame(magBandsPerOctave,delayMs);
  phase=bandsFrame(phaseBandsPerOctave,delayMs);
 }
+
+TFRegionStats TFEngine::regionStats(const TFFrame& fr,double loHz,double hiHz){
+ TFRegionStats st;
+ if(loHz>hiHz) std::swap(loHz,hiHz);
+ double magSum=0,magSq=0,sinSum=0,cosSum=0,cohMagSum=0;
+ double bestDb=-1e18; size_t bestIx=0;
+ const double pi=3.14159265358979323846;
+ for(size_t i=0;i<fr.centerHz.size()&&i<fr.magDb.size();++i){
+  double f=fr.centerHz[i],m=fr.magDb[i];
+  if(!std::isfinite(f)||!std::isfinite(m)||f<loHz||f>hiHz) continue;
+  if(st.points==0){st.magMinDb=st.magMaxDb=m;}
+  st.magMinDb=std::min(st.magMinDb,m); st.magMaxDb=std::max(st.magMaxDb,m);
+  magSum+=m; magSq+=m*m; ++st.points;
+  if(m>bestDb){bestDb=m;bestIx=i;}
+  if(i<fr.phaseDeg.size()&&std::isfinite(fr.phaseDeg[i])){
+   double r=fr.phaseDeg[i]*pi/180.0; sinSum+=std::sin(r); cosSum+=std::cos(r);
+  }
+  if(i<fr.coherence.size()&&std::isfinite(fr.coherence[i])){
+   double c=fr.coherence[i];
+   if(c>=0.80) ++st.coh80;
+   if(c>=0.50){ ++st.coh50; cohMagSum+=m; ++st.coh50Points; }
+  }
+ }
+ if(st.points<2) return st;
+ st.valid=true;
+ st.magAvgDb=magSum/st.points;
+ st.magDevDb=std::sqrt(std::max(0.0,magSq/st.points-st.magAvgDb*st.magAvgDb));
+ if(st.coh50Points>0) st.magAvgCoh50Db=cohMagSum/st.coh50Points;
+ double meanRad=std::atan2(sinSum,cosSum);
+ st.phaseAvgDeg=meanRad*180.0/pi;
+ double devSq=0; int phN=0;
+ for(size_t i=0;i<fr.centerHz.size()&&i<fr.phaseDeg.size();++i){
+  double f=fr.centerHz[i];
+  if(!std::isfinite(f)||!std::isfinite(fr.phaseDeg[i])||f<loHz||f>hiHz) continue;
+  double d=fr.phaseDeg[i]-st.phaseAvgDeg;
+  while(d>180.0)d-=360.0; while(d<-180.0)d+=360.0;
+  devSq+=d*d; ++phN;
+ }
+ if(phN>0){ st.phaseDevDeg=std::sqrt(devSq/phN); st.phaseRmsDeg=st.phaseDevDeg; }
+ // Dinh cong huong: diem cao nhat, Q tu do rong -3dB quanh dinh.
+ st.resonanceHz=fr.centerHz[bestIx]; st.resonanceDb=bestDb-st.magAvgDb;
+ double loF=st.resonanceHz,hiF=st.resonanceHz;
+ for(size_t i=bestIx;i-- >0;){ if(fr.magDb[i]>=bestDb-3.0) loF=fr.centerHz[i]; else break; }
+ for(size_t i=bestIx+1;i<fr.centerHz.size()&&i<fr.magDb.size();++i){
+  if(fr.magDb[i]>=bestDb-3.0) hiF=fr.centerHz[i]; else break; }
+ if(hiF>loF) st.resonanceQ=st.resonanceHz/(hiF-loF);
+ return st;
+}
 std::string TFEngine::goldenSelfTest(){
  TFEngine e; e.prepare(48000);
  // deterministic noise ref, mea = ref delayed 240 samples (5ms) * 0.5

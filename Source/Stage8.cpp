@@ -1,4 +1,5 @@
 #include "Stage8.h"
+#include <tuple>
 #include "Stage7.h" // speedOfSound: c = 331.3 + 0.606*T
 #include <algorithm>
 #include <cmath>
@@ -2001,6 +2002,185 @@ TFFrame synthTrace(const std::function<double(double)>& magFn,
     return f;
 }
 } // namespace
+
+// ---- X-over mo phong v0634: port SzXover (Optimize2) ----
+namespace {
+std::vector<double> xoverCoeffs(int code,int& order,int& family){
+ family=code/100; int slope=code%100; order=slope/6;
+ if(family==1||family==0){ int n=(family==0)?order/2:order;
+  if(n<=1) return {1.0,1.0};
+  if(n==2) return {1.0,1.41421356,1.0};
+  if(n==3) return {1.0,2.0,2.0,1.0};
+  if(n==4) return {1.0,2.61312593,3.41421356,2.61312593,1.0};
+  return {1.0,5.1258309,13.13707118,21.84615097,25.68835593,21.84615097,13.13707118,5.1258309,1.0}; }
+ if(order<=2) return {1.0,1.36165482,0.61803461};
+ if(order==3) return {1.0,1.75566916,1.23294968,0.36077529};
+ return {1.0,2.11390484,1.91511157,0.89963636,0.19017457};
+}
+double wrapDeg(double d){ while(d>180.0)d-=360.0; while(d<=-180.0)d+=360.0; return d; }
+struct CandRow{ double f,a1,a2,dphase,w; };
+bool evalCand(const std::vector<std::vector<XoverSimRow>>& data,
+ double fcT,double fcS,int codeT,int codeS,
+ int curT,double curFcT,int curS,double curFcS,XoverSimOption& out){
+ const double pi=3.14159265358979323846;
+ double fcRef=std::sqrt(fcT*fcS), lo=fcRef/1.41421356, hi=fcRef*1.41421356;
+ int nSet=(int)data.size();
+ std::vector<std::vector<CandRow>> sets(nSet);
+ double cohSum=0,protect=0; int cohCnt=0;
+ for(int si=0;si<nSet;si++){
+  double topHi=0,topHiW=0,subLo=0,subLoW=0,tAt=0,sAt=0; int nAt=0;
+  for(auto&r:data[si]){
+   if(r.f>=180&&r.f<=250){ topHi+=std::pow(10.0,r.topMag/10.0); topHiW+=1; }
+   if(r.f>=40&&r.f<=55){ subLo+=std::pow(10.0,r.subMag/10.0); subLoW+=1; }
+   if(std::abs(std::log2(r.f/fcRef))<0.25){ tAt+=r.topMag; sAt+=r.subMag; nAt++; }
+   if(r.f<lo||r.f>hi) continue;
+   auto hf=xoverFilterResponse(r.f,fcT,codeT,true);
+   auto lf=xoverFilterResponse(r.f,fcS,codeS,false);
+   auto ch=xoverFilterResponse(r.f,curFcT,curT,true);
+   auto cl=xoverFilterResponse(r.f,curFcS,curS,false);
+   double coh=std::min(r.topCoh,r.subCoh);
+   double a1=std::pow(10.0,(r.topMag-ch.first+hf.first)/20.0);
+   double a2=std::pow(10.0,(r.subMag-cl.first+lf.first)/20.0);
+   sets[si].push_back({r.f,a1,a2,
+    wrapDeg((r.topPhase-ch.second+hf.second)-(r.subPhase-cl.second+lf.second)),
+    std::max(coh,1.0)/100.0});
+   cohSum+=coh; cohCnt++;
+  }
+  if(nAt>0&&topHiW>0){ double rel=tAt/nAt-10.0*std::log10(topHi/topHiW);
+   if(rel<-12) protect+=(-12-rel)*((codeT%100)<=12?0.10:0.03)/nSet; }
+  if(nAt>0&&subLoW>0){ double rel=sAt/nAt-10.0*std::log10(subLo/subLoW);
+   if(rel<-12) protect+=(-12-rel)*0.03/nSet; }
+ }
+ for(auto&s:sets) if(s.size()<3) return false;
+ if(cohCnt==0) return false;
+ double cohAvg=cohSum/cohCnt;
+ struct DelayRes{ double delay; int spk; bool flip; double score,rms,eq,worst; };
+ std::vector<DelayRes> delays;
+ std::vector<std::tuple<int,bool,double>> combos;
+ for(int spk=0;spk<=1;spk++)for(int fl=0;fl<=1;fl++)for(int di=0;di<=50;di++)
+  combos.push_back({spk,fl!=0,di*0.2});
+ for(int pass=0;pass<=1;pass++){
+  for(auto&combo:combos){
+   int spk=std::get<0>(combo); bool flip=std::get<1>(combo); double delay=std::get<2>(combo);
+   double rmsSum=0,worst=0,phaseNum=0,phaseDen=0;
+   for(int si=0;si<nSet;si++){
+    double wSum=0,mean=0;
+    std::vector<double> sums(sets[si].size()),ws(sets[si].size());
+    for(size_t r=0;r<sets[si].size();r++){
+     auto&row=sets[si][r];
+     double dd=row.dphase+(spk==0?-360.0*row.f*delay/1000.0:360.0*row.f*delay/1000.0)+(flip?180.0:0.0);
+     double cosd=std::cos(dd*pi/180.0);
+     double amp2=row.a1*row.a1+row.a2*row.a2+2.0*row.a1*row.a2*cosd;
+     if(amp2<1e-24)amp2=1e-24;
+     sums[r]=10.0*std::log10(amp2); ws[r]=row.w; wSum+=row.w; mean+=row.w*sums[r];
+     phaseNum+=row.w*(1.0-cosd)/2.0; phaseDen+=row.w;
+    }
+    mean/=std::max(wSum,1e-9); double var=0;
+    for(size_t r=0;r<sets[si].size();r++){ double d=sums[r]-mean; var+=ws[r]*d*d; }
+    double rms=std::sqrt(var/std::max(wSum,1e-9));
+    rmsSum+=rms; worst=std::max(worst,rms);
+   }
+   double rmsAvg=rmsSum/nSet;
+   double eq=phaseDen>0?std::acos(std::max(-1.0,std::min(1.0,
+     1.0-2.0*std::max(0.0,std::min(1.0,phaseNum/phaseDen)))))*180.0/pi:180.0;
+   double score=rmsAvg+0.02*eq+0.15*std::abs(std::log2(fcRef/100.0))
+     +0.05*std::abs(std::log2(fcT/fcS))+std::max(0.0,80.0-cohAvg)*0.01+protect;
+   delays.push_back({delay,spk,flip,score,rmsAvg,eq,worst});
+  }
+  if(pass==0){
+   combos.clear();
+   for(int spk=0;spk<=1;spk++)for(int fl=0;fl<=1;fl++){
+    double bd=0,bs=1e18;
+    for(auto&d:delays) if(d.spk==spk&&d.flip==(fl!=0)&&d.score<bs){bs=d.score;bd=d.delay;}
+    for(int k=-9;k<=9;k++){ double nd=std::round((bd+k*0.02)*100.0)/100.0;
+     if(nd>=0&&nd<=10) combos.push_back({spk,fl!=0,nd}); }
+   }
+  }
+ }
+ double best=1e18; for(auto&d:delays) best=std::min(best,d.score);
+ const DelayRes* chosen=nullptr;
+ for(auto&d:delays) if(d.score<=best+0.01){
+  if(!chosen||d.delay<chosen->delay-1e-9
+     ||(std::abs(d.delay-chosen->delay)<1e-9&&!d.flip&&chosen->flip)) chosen=&d; }
+ if(!chosen) return false;
+ out.fcTop=fcT; out.fcSub=fcS; out.codeTop=codeT; out.codeSub=codeS;
+ out.delayMs=chosen->delay; out.speaker=chosen->spk; out.flip=chosen->flip;
+ out.score=chosen->score; out.rmsDb=chosen->rms; out.eqDeg=chosen->eq;
+ out.coh=cohAvg; out.worstRms=chosen->worst;
+ return true;
+}
+} // namespace
+std::pair<double,double> xoverFilterResponse(double f,double fc,int code,bool highPass){
+ if(code<=0||fc<=0||!std::isfinite(f)||f<=0) return {0.0,0.0};
+ int order=0,family=0; auto c=xoverCoeffs(code,order,family);
+ double x=f/fc,dr=0,di=0,pr=1,pi2=0;
+ for(size_t k=0;k<c.size();k++){
+  double ck=(highPass&&family==2)?c[c.size()-1-k]:c[k];
+  dr+=ck*pr; di+=ck*pi2;
+  double nr=-pi2*x,ni=pr*x; pr=nr; pi2=ni;
+ }
+ if(family==0){ double dr2=dr*dr-di*di,di2=2*dr*di; dr=dr2; di=di2; }
+ double nr,ni;
+ if(highPass){ double ar=(family==2?1.0:c.back()),ai=0;
+  for(int k=0;k<order;k++){ double t=-ai*x; ai=ar*x; ar=t; } nr=ar; ni=ai; }
+ else { nr=(family==0?1.0:c[0]); ni=0; }
+ double den=std::max(dr*dr+di*di,1e-18);
+ double hr=(nr*dr+ni*di)/den, hi=(ni*dr-nr*di)/den;
+ double amp=std::max(std::sqrt(hr*hr+hi*hi),1e-9);
+ return {20.0*std::log10(amp),std::atan2(hi,hr)*180.0/3.14159265358979323846};
+}
+std::vector<XoverSimOption> xoverOptimize(
+ const std::vector<std::vector<XoverSimRow>>& datasets,
+ int curTop,double curFcTop,int curSub,double curFcSub){
+ std::vector<XoverSimOption> cands;
+ if(datasets.empty()) return cands;
+ const int codes[]={12,24,48,112,118,124,148,212,218,224};
+ for(int fc=50;fc<=200;fc+=5) for(int code:codes){
+  XoverSimOption o;
+  if(evalCand(datasets,fc,fc,code,code,curTop,curFcTop,curSub,curFcSub,o))
+   cands.push_back(o);
+ }
+ auto byScore=[](const XoverSimOption&a,const XoverSimOption&b){return a.score<b.score;};
+ std::sort(cands.begin(),cands.end(),byScore);
+ std::vector<XoverSimOption> refined=cands;
+ size_t take=std::min<size_t>(5,cands.size());
+ for(size_t i=0;i<take;i++){
+  auto b0=cands[i];
+  for(int dT:{-10,-5,0,5,10})for(int dS:{-10,-5,0,5,10}){
+   if(dT==0&&dS==0)continue;
+   double fcT=std::max(40.0,std::min(220.0,b0.fcTop+dT));
+   double fcS=std::max(40.0,std::min(220.0,b0.fcSub+dS));
+   XoverSimOption o;
+   if(evalCand(datasets,fcT,fcS,b0.codeTop,b0.codeSub,curTop,curFcTop,curSub,curFcSub,o))
+    refined.push_back(o);
+  }
+  for(int codeT:codes)for(int codeS:codes){
+   if(codeT==b0.codeTop&&codeS==b0.codeSub)continue;
+   if(std::abs((codeT%100)-(b0.codeTop%100))>12)continue;
+   if(std::abs((codeS%100)-(b0.codeSub%100))>12)continue;
+   if(codeT/100!=b0.codeTop/100&&codeS/100!=b0.codeSub/100)continue;
+   XoverSimOption o;
+   if(evalCand(datasets,b0.fcTop,b0.fcSub,codeT,codeS,curTop,curFcTop,curSub,curFcSub,o))
+    refined.push_back(o);
+  }
+ }
+ std::sort(refined.begin(),refined.end(),byScore);
+ std::vector<XoverSimOption> picked;
+ for(auto&c:refined){
+  bool near=false;
+  for(auto&q:picked) if(std::abs(c.fcTop-q.fcTop)<10&&std::abs(c.fcSub-q.fcSub)<10
+     &&c.codeTop==q.codeTop&&c.codeSub==q.codeSub) near=true;
+  if(!near)picked.push_back(c);
+  if(picked.size()>=5)break;
+ }
+ if(picked.size()<5) for(auto&c:refined){
+  bool dup=false; for(auto&q:picked) if(&c==&q)dup=true;
+  if(!dup)picked.push_back(c);
+  if(picked.size()>=5)break;
+ }
+ return picked;
+}
+
 bool stage8SelfTest(juce::String& log) {
     bool ok = true;
     auto check = [&](bool cond, const juce::String& name) {

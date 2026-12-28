@@ -164,8 +164,7 @@ public:
  TFFrame tf(int idx=0);
  void tfPair(int idx,TFFrame& mag,TFFrame& phase);
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
- SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);if(fr.bandDb[i]>-119.999)fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size()&&fr.peakDb[i]>-119.999)fr.peakDb[i]+=w==1?a:c; } // sentinel -120 khong bi nang thanh nang luong
- return fr;}
+ SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)SpectrumEngine::applyWeight(fr,w);return fr;}
  // Khung do chong hu CO DINH: 1/12 Oct, FFT8192, Z (khong A/C), tho
  // truoc mic-correction/Averaging hien thi. Doi Oct/Weighting/Avg/FFT
  // tren giao dien khong doi nguong -18dB cua detector. Khong cham

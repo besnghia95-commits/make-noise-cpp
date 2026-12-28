@@ -2,6 +2,7 @@
 #include <JuceHeader.h>
 #include "TFEngine.h"
 #include <vector>
+#include <limits>
 
 // Lưu trữ Capture tách khỏi giao diện: trace hiện tại, trace từng engine,
 // lịch sử tối đa 32 trace và việc ghi/đọc các trường Capture trong settings.
@@ -29,13 +30,17 @@ public:
     std::vector<int> histKind;      // Kind tung capture, song song history
     std::vector<int> histColour;    // 0..numColours-1
     std::vector<double> histOffset; // lech dB rieng tung capture
+    std::vector<double> histDelayMs; // Delay luc chup (TF); NaN = khong biet/file cu
+    std::vector<juce::String> histStamp; // 'yyyy-MM-dd HH:mm:ss' luc chup; rong = file cu
     bool hasCapture = false;
 
     // colourIndex < 0: tu chon mau ke tiep chua dung nhieu nhat.
     // false: frame toan NaN/Hz hong bi chan, khong vao lich su.
     // Inf trong Mag/Phase/Coh bi doi thanh NaN (khoang trong).
     bool addToHistory(const TFFrame& frame, const juce::String& frameMeta,
-                      int kind = kindTF, int colourIndex = -1);
+                      int kind = kindTF, int colourIndex = -1,
+                      double delayMs = std::numeric_limits<double>::quiet_NaN(),
+                      const juce::String& stamp = {});
     void eraseHistory(int index);
     // Logic chon/an-hien trace tach khoi UI de selftest duoc khong can cua so.
     bool isValidIndex(int index) const { return index >= 0 && index < (int)history.size(); }
@@ -60,6 +65,15 @@ public:
     void writeTo(juce::DynamicObject& obj) const;
     // Đọc lại từ object settings đã qua kiểm tra schema.
     void readFrom(const juce::var& root);
+
+    // Phiên .szs đúng định dạng PowerShell v0630:
+    // Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp
+    // DelayMs/Stamp chưa có trong CaptureStore nên ghi rỗng như file cũ;
+    // nạp file cũ thiếu 2 cột này vẫn được. Nạp lỗi/không trace hợp lệ
+    // thì giữ nguyên history hiện tại, không xóa Data Bar.
+    juce::String serializeSessionSzs() const;
+    bool parseSessionSzs(const juce::String& text,
+                         juce::String* error = nullptr);
 
     // Kiểm tra một bộ 4 chuỗi CSV Mag/Hz/Phase/Coh: rỗng hết (nếu allowEmpty)
     // hoặc cùng số phần tử, số hữu hạn và trong khoảng vật lý của từng đại lượng.

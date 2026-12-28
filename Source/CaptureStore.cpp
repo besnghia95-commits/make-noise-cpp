@@ -28,9 +28,13 @@ void CaptureStore::syncParallel() {
     while (histColour.size() < history.size())
         histColour.push_back((int)histColour.size() % numColours);
     while (histOffset.size() < history.size()) histOffset.push_back(0.0);
+    while (histDelayMs.size() < history.size())
+        histDelayMs.push_back(std::numeric_limits<double>::quiet_NaN());
+    while (histStamp.size() < history.size()) histStamp.push_back(juce::String());
     histMeta.resize(history.size()); histVisible.resize(history.size());
     histKind.resize(history.size()); histColour.resize(history.size());
-    histOffset.resize(history.size());
+    histOffset.resize(history.size()); histDelayMs.resize(history.size());
+    histStamp.resize(history.size());
 }
 int CaptureStore::kindAt(int index) const {
     return (index >= 0 && index < (int)histKind.size()
@@ -68,7 +72,7 @@ int CaptureStore::countKind(int kind) const {
     return n;
 }
 bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& frameMeta,
-                                int kind, int colourIndex) {
+                                int kind, int colourIndex, double delayMs, const juce::String& stamp) {
     // Chan Capture hong: Hz phai huu han tang dan, it nhat 1 Mag
     // huu han; Inf -> NaN khoang trong, khong luu Inf xuong settings.
     TFFrame frame = frameIn;
@@ -118,6 +122,9 @@ bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& fram
     histKind.push_back(kind == kindSpectrum ? kindSpectrum : kindTF);
     histColour.push_back(((colourIndex % numColours) + numColours) % numColours);
     histOffset.push_back(0.0);
+    histDelayMs.push_back(std::isfinite(delayMs) ? delayMs
+        : std::numeric_limits<double>::quiet_NaN());
+    histStamp.push_back(stamp);
     while ((int)history.size() > maxHistory) eraseHistory(0);
     return true;
 }
@@ -131,6 +138,8 @@ void CaptureStore::eraseHistory(int index) {
     histKind.erase(histKind.begin() + index);
     histColour.erase(histColour.begin() + index);
     histOffset.erase(histOffset.begin() + index);
+    histDelayMs.erase(histDelayMs.begin() + index);
+    histStamp.erase(histStamp.begin() + index);
 }
 
 bool CaptureStore::toggleVisible(int index) {
@@ -156,6 +165,7 @@ void CaptureStore::clearAll() {
     for (int i = 0; i < 4; ++i) { perEngine[i] = TFFrame(); meta[i].clear(); }
     history.clear(); histMeta.clear(); histVisible.clear();
     histKind.clear(); histColour.clear(); histOffset.clear();
+    histDelayMs.clear(); histStamp.clear();
     hasCapture = false;
 }
 
@@ -255,6 +265,11 @@ void CaptureStore::writeTo(juce::DynamicObject& obj) const {
         obj.setProperty("histKind" + juce::String((int)h), kindAt((int)h));
         obj.setProperty("histColour" + juce::String((int)h), colourAt((int)h));
         obj.setProperty("histOffset" + juce::String((int)h), offsetAt((int)h));
+        obj.setProperty("histDelayMs" + juce::String((int)h),
+                        h < histDelayMs.size() && std::isfinite(histDelayMs[h])
+                            ? histDelayMs[h] : juce::var());
+        obj.setProperty("histStamp" + juce::String((int)h),
+                        h < histStamp.size() ? histStamp[h] : juce::String());
     }
 }
 
@@ -314,8 +329,171 @@ void CaptureStore::readFrom(const juce::var& root) {
             (int)root.getProperty("histColour" + juce::String(h), h % numColours)));
         double off = (double)root.getProperty("histOffset" + juce::String(h), 0.0);
         histOffset.push_back(std::isfinite(off) ? juce::jlimit(-60.0, 60.0, off) : 0.0);
+        const auto delayVar = root.getProperty("histDelayMs" + juce::String(h), juce::var());
+        const double delayVal = delayVar.isVoid() ? std::numeric_limits<double>::quiet_NaN()
+                                                  : (double)delayVar;
+        histDelayMs.push_back(std::isfinite(delayVal) ? delayVal
+            : std::numeric_limits<double>::quiet_NaN());
+        histStamp.push_back(root.getProperty("histStamp" + juce::String(h), "").toString());
     }
     syncParallel();
+}
+
+static juce::String szsNumber(double value, int decimals) {
+    if (!std::isfinite(value)) return {};
+    // PowerShell v0630 ghi Hz/Level/Phase/Coherence theo vi-VN (dau phay).
+    return juce::String(value, decimals).replaceCharacter('.', ',');
+}
+
+static bool parseSzsNumber(const juce::String& text, double& value) {
+    const auto s = text.trim().replaceCharacter(',', '.');
+    if (s.isEmpty() || !s.containsOnly("0123456789+-.eE")) return false;
+    value = s.getDoubleValue();
+    return std::isfinite(value);
+}
+
+juce::String CaptureStore::serializeSessionSzs() const {
+    juce::String out =
+        "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp\r\n";
+    for (size_t h = 0; h < history.size() && h < (size_t)maxHistory; ++h) {
+        const auto& fr = history[h];
+        const size_t n = juce::jmin(fr.centerHz.size(), fr.magDb.size());
+        if (n < 2) continue;
+        juce::String name = h < histMeta.size() ? histMeta[h] : juce::String();
+        if (name.isEmpty()) name = kindLabel(kindAt((int)h)) + " Capture";
+        name = name.replaceCharacter(';', ' ').replaceCharacter(',', ' ').trim();
+        for (size_t i = 0; i < n; ++i) {
+            if (!std::isfinite(fr.centerHz[i]) || fr.centerHz[i] <= 0
+                || !std::isfinite(fr.magDb[i]))
+                continue;
+            const bool hasPhase = i < fr.phaseDeg.size()
+                && std::isfinite(fr.phaseDeg[i]);
+            const bool hasCoh = i < fr.coherence.size()
+                && std::isfinite(fr.coherence[i]);
+            out += name + " #" + juce::String((int)h + 1) + ";"
+                + szsNumber(fr.centerHz[i], 1) + ";"
+                + szsNumber(fr.magDb[i], 2) + ";"
+                + juce::String(colourAt((int)h)) + ";"
+                + (hasPhase ? szsNumber(fr.phaseDeg[i], 2) : juce::String()) + ";"
+                + (hasCoh ? szsNumber(fr.coherence[i] * 100.0, 1)
+                          : juce::String()) + ";"
+                + (kindAt((int)h) == kindTF ? "1" : "") + ";"
+                + (h < histDelayMs.size() && std::isfinite(histDelayMs[h])
+                       ? juce::String(histDelayMs[h], 2) : juce::String())
+                + ";" + (h < histStamp.size() ? histStamp[h] : juce::String())
+                + "\r\n";
+        }
+    }
+    return out;
+}
+
+bool CaptureStore::parseSessionSzs(const juce::String& text,
+                                   juce::String* error) {
+    struct Group {
+        juce::String key;
+        juce::String name;
+        TFFrame frame;
+        int colour = 0;
+        bool tf = false;
+        bool hasPhase = false;
+        double delayMs = std::numeric_limits<double>::quiet_NaN();
+        juce::String stamp;
+    };
+    std::vector<Group> groups;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+
+    for (const auto& line : juce::StringArray::fromLines(text)) {
+        auto parts = juce::StringArray::fromTokens(line, ";", "");
+        if (parts.size() < 3) continue;
+        double hz = 0.0, db = 0.0;
+        if (!parseSzsNumber(parts[1], hz) || !parseSzsNumber(parts[2], db)
+            || hz <= 0.0 || hz > 100000.0 || db < -200.0 || db > 50.0)
+            continue; // header/dong hong: bo qua nhu PowerShell v0630
+        const auto key = parts[0].trim();
+        if (key.isEmpty()) continue;
+        Group* group = nullptr;
+        for (auto& candidate : groups)
+            if (candidate.key == key) { group = &candidate; break; }
+        if (group == nullptr) {
+            if ((int)groups.size() >= maxHistory) continue;
+            groups.push_back(Group());
+            group = &groups.back();
+            group->key = key;
+            group->name = key;
+            const int hash = key.lastIndexOf(" #");
+            if (hash > 0
+                && key.substring(hash + 2).containsOnly("0123456789"))
+                group->name = key.substring(0, hash).trim();
+            group->colour = (int)groups.size() - 1;
+            if (parts.size() >= 4) {
+                const int colour = parts[3].trim().getIntValue();
+                if (parts[3].trim().isNotEmpty())
+                    group->colour = ((colour % numColours) + numColours)
+                                    % numColours;
+            }
+        }
+        if (!group->frame.centerHz.empty()
+            && hz <= group->frame.centerHz.back())
+            continue;
+        group->frame.centerHz.push_back(hz);
+        group->frame.magDb.push_back(db);
+        double phase = nan, coh = nan;
+        if (parts.size() >= 6 && parseSzsNumber(parts[4], phase)
+            && parseSzsNumber(parts[5], coh)) {
+            double wrapped = std::fmod(phase + 180.0, 360.0);
+            if (wrapped <= 0.0) wrapped += 360.0;
+            phase = wrapped - 180.0;
+            coh = coh / 100.0;
+            if (coh < 0.0 || coh > 1.0) coh = nan;
+            group->hasPhase = true;
+        } else {
+            phase = nan;
+            coh = nan;
+        }
+        group->frame.phaseDeg.push_back(phase);
+        group->frame.coherence.push_back(coh);
+        if (parts.size() >= 7 && parts[6].trim() == "1")
+            group->tf = true;
+        // v0630: meta lay tu dong dau co Stamp; file cu thieu 2 cot -> rong.
+        if (group->stamp.isEmpty() && parts.size() >= 9
+            && parts[8].trim().isNotEmpty()) {
+            double metaDelay = 0.0;
+            if (parseSzsNumber(parts[7], metaDelay))
+                group->delayMs = metaDelay;
+            group->stamp = parts[8].trim();
+        }
+    }
+
+    std::vector<Group> valid;
+    for (auto& group : groups)
+        if (group.frame.centerHz.size() >= 2) {
+            group.frame.valid = true;
+            valid.push_back(std::move(group));
+        }
+    if (valid.empty()) {
+        if (error != nullptr)
+            *error = juce::String::fromUTF8(
+                "File Phiên không có trace hợp lệ - giữ nguyên Data Bar");
+        return false;
+    }
+
+    history.clear(); histMeta.clear(); histVisible.clear();
+    histKind.clear(); histColour.clear(); histOffset.clear();
+    histDelayMs.clear(); histStamp.clear();
+    for (auto& group : valid) {
+        history.push_back(std::move(group.frame));
+        histMeta.push_back(group.name);
+        histVisible.push_back(true);
+        histKind.push_back(group.tf || group.hasPhase ? kindTF
+                                                       : kindSpectrum);
+        histColour.push_back(group.colour);
+        histOffset.push_back(0.0);
+        histDelayMs.push_back(group.delayMs);
+        histStamp.push_back(group.stamp);
+    }
+    hasCapture = true;
+    syncParallel();
+    return true;
 }
 
 bool captureKindSelfTest(juce::String& log) {
@@ -435,6 +613,44 @@ bool captureKindSelfTest(juce::String& log) {
     check(juce::String::fromUTF8("Xóa capture đúng loại, còn lại TF"),
           back.history.size() == 1 && back.kindAt(0) == CaptureStore::kindTF
               && back.indicesForView(false).empty());
+    // Phien .szs v0630: round-trip giu ten/mau/loai/Phase/Coh pct;
+    // file cu thieu DelayMs/Stamp van nap, file hong giu Data Bar cu.
+    {
+        CaptureStore szsBack;
+        juce::String szsErr;
+        cap.histDelayMs[1] = 5.46;
+        cap.histStamp[1] = "2026-12-28 16:30:00";
+        const auto szsText = cap.serializeSessionSzs();
+        check(juce::String::fromUTF8("Phiên .szs v0630 round-trip Spectrum/TF"),
+              szsText.startsWith("Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp")
+              && szsBack.parseSessionSzs(szsText, &szsErr)
+              && szsBack.history.size() == 2
+              && szsBack.kindAt(0) == CaptureStore::kindSpectrum
+              && szsBack.kindAt(1) == CaptureStore::kindTF
+              && szsBack.colourAt(1) == cap.colourAt(1)
+              && szsBack.history[1].phaseDeg[0] == 45.0
+              && std::abs(szsBack.history[1].coherence[1] - 0.99) < 0.001
+              && szsText.contains(";5.46;2026-12-28 16:30:00")
+              && std::abs(szsBack.histDelayMs[1] - 5.46) < 0.001
+              && szsBack.histStamp[1] == "2026-12-28 16:30:00"
+              && std::isnan(szsBack.histDelayMs[0])
+              && szsBack.histStamp[0].isEmpty());
+        const juce::String oldSzs =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\n"
+            "Cu #1;100,0;-3,00;2;45,00;90,0;1\r\n"
+            "Cu #1;1000,0;0,00;2;0,00;99,0;1\r\n";
+        check(juce::String::fromUTF8("Phiên .szs cũ thiếu Delay/Stamp vẫn nạp"),
+              szsBack.parseSessionSzs(oldSzs, &szsErr)
+              && szsBack.history.size() == 1
+              && szsBack.histMeta[0] == "Cu"
+              && szsBack.kindAt(0) == CaptureStore::kindTF
+              && std::isnan(szsBack.histDelayMs[0])
+              && szsBack.histStamp[0].isEmpty());
+        check(juce::String::fromUTF8("Phiên .szs hỏng giữ nguyên Data Bar"),
+              !szsBack.parseSessionSzs("khong phai phien", &szsErr)
+              && szsBack.history.size() == 1
+              && szsBack.histMeta[0] == "Cu");
+    }
     return allOk;
 }
 

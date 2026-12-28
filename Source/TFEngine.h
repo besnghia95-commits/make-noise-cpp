@@ -9,6 +9,13 @@ struct TFFrame{
  std::vector<double> centerHz,magDb,phaseDeg,coherence;
  double delayMs=0; bool valid=false;
 };
+struct TFRegionStats{
+ bool valid=false; int points=0;
+ double magAvgDb=0,magDevDb=0,magMinDb=0,magMaxDb=0;
+ double phaseAvgDeg=0,phaseDevDeg=0,phaseRmsDeg=0;
+ int coh80=0,coh50=0; double magAvgCoh50Db=0; int coh50Points=0;
+ double resonanceHz=0,resonanceDb=0,resonanceQ=0;
+};
 class TFEngine{
 public:
  void prepare(int sampleRate);
@@ -28,6 +35,9 @@ public:
  void computePair(int magBandsPerOctave,int phaseBandsPerOctave,
                   double delayMs,int avgDepth,TFFrame& mag,TFFrame& phase);
  std::string goldenSelfTest();
+ // v0634 keo chon vung Phase+Magnitude: thong ke tren khung TF
+ // that, coherence NaN khong tinh, khong bia so.
+ static TFRegionStats regionStats(const TFFrame& frame,double loHz,double hiHz);
  // So lan trung binh pho THAT da cap nhat (selftest/UI chan doan):
  // compute() khong du mau moi khong duoc tang so nay.
  uint64_t averageUpdateCount() const {return avgUpdates;}

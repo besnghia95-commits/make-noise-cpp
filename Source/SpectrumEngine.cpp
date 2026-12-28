@@ -142,6 +142,25 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq,bool updateP
  fr.valid=finite&&w>=(uint64_t)fftSize;
  return fr;
 }
+
+double SpectrumEngine::weightDb(int weight,double hz){
+ switch(weight){
+  case 1: return aWeightDb(hz);
+  case 2: return cWeightDb(hz);
+  case 3: { double v=aWeightDb(hz); return v<=-119.0?v:-v; }
+  case 4: { double v=cWeightDb(hz); return v<=-119.0?v:-v; }
+  default: return 0.0;
+ }
+}
+void SpectrumEngine::applyWeight(SpectrumFrame& frame,int weight){
+ if(weight<=0||weight>4) return;
+ for(size_t i=0;i<frame.bandDb.size()&&i<frame.centerHz.size();++i){
+  double w=weightDb(weight,frame.centerHz[i]);
+  if(std::isfinite(frame.bandDb[i])&&w>-119.0) frame.bandDb[i]+=w;
+  if(i<frame.peakDb.size()&&std::isfinite(frame.peakDb[i])&&w>-119.0)
+   frame.peakDb[i]+=w;
+ }
+}
 std::string SpectrumEngine::goldenSelfTest(){
  prepare(48000);
  std::vector<float> s(48000);

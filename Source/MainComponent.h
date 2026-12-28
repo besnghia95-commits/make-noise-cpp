@@ -178,6 +178,7 @@ private:
  struct ViewPreset{bool valid=false,tfView=false,showData=true,showCtrl=true,showTab=true,showCommand=true,showMeters=true,light=false;int mode=0;double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;};
  ViewPreset presets[9];
  bool lightSkin=false,peakHoldOn=true,showTfFrame=true,lockedCursor=false; double lockedHz=1000;
+ double selHzLo=0,selHzHi=0,selStartHz=0; bool draggingSel=false; // keo chon vung Phase+Magnitude v0630/v0631
  bool cursorInSpectrum=false; double cursorHz=1000,cursorDb=-120;
  // --darkskin/--lightskin (run105): -1 khong ep, 0 ep toi, 1 ep sang.
  // lightSkin la skin dang hien; persistedLightSkin la lua chon trong
@@ -211,12 +212,15 @@ private:
  juce::StringArray dataFolders; std::vector<int> traceFolder; std::vector<bool> traceArchived;
  bool showArchived=false; std::unique_ptr<juce::FileChooser> dataChooser;
  void syncTraceMeta(); void showDataMenu(); void showTraceMenu(int);
- void exportTraces(bool); void confirmDeleteTrace(int); void renameTrace(int);
+ void exportTraces(bool); void saveSessionSzs(); void loadSessionSzs();
+ void confirmDeleteTrace(int); void renameTrace(int);
  void averageTrace(int); void recaptureTrace(int); void saveTraceAs(int);
  // Capture tach loai (Nguyen 2026-12-28): Spectrum chi o Spectrum View,
  // TF chi o TF View; Capture All chup dung loai cua view dang xem.
- bool captureSpectrumEngine(int i,juce::String&msg);
- bool captureTfEngine(int i,juce::String&msg);
+ bool captureSpectrumEngine(int i,juce::String&msg,const juce::String&nameOverride={});
+ bool captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride={});
+ // v0631: dong bang du lieu luc bam Chup, hoi ten, Huy khong luu
+ std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false;
  void captureCurrentView(bool all);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;

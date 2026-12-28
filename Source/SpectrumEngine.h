@@ -26,6 +26,10 @@ public:
  std::string goldenSelfTest(); // sine 1kHz -20dBFS peak
  int sampleRate() const {return sr;}
  static double aWeightDb(double hz); static double cWeightDb(double hz);
+ // v0634 specWeight: 0=None/Z 1=A 2=C 3=InvA 4=InvC.
+ // Inv = dao dau correction A/C tuong ung, khong bia du lieu.
+ static double weightDb(int weight,double hz);
+ static void applyWeight(SpectrumFrame& frame,int weight);
 private:
  int sr=48000;
  static constexpr int fftSize=8192;

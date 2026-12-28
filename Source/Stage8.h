@@ -3,6 +3,7 @@
 #include "TFEngine.h"
 #include "SpectrumEngine.h"
 #include <vector>
+#include <utility>
 // Giai doan 8: Giao Thoa Sub-Full + Auto Phase/Auto Align + Auto X-over
 // + chong hu tu dong. Chuan PowerShell da duyet moi nhat:
 //  v0617 Auto Phase uu tien delay nho, v0619 4 vi tri mic,
@@ -237,5 +238,22 @@ bool sameAlignTraceContent(const AlignTrace& a, const AlignTrace& b);
 // Tra trace rong (frame.valid=false) neu duoi 2 trace phan biet dung duoc.
 AlignTrace averageAlignTraces(const std::vector<AlignTrace>& traces,
                               const juce::String& name);
+
+// X-over mo phong v0632-v0634 (SzXover): ma filter 12/24/48=LR,
+// 112/118/124/148=Butterworth, 212/218/224=Bessel, 0=khong filter.
+struct XoverSimOption{
+ double fcTop=0,fcSub=0; int codeTop=0,codeSub=0;
+ double delayMs=0; int speaker=0; bool flip=false; // speaker 0=Top 1=Sub
+ double score=0,rmsDb=0,eqDeg=0,coh=0,worstRms=0;
+};
+struct XoverSimRow{ double f,topMag,topPhase,topCoh,subMag,subPhase,subCoh; };
+// Tra {magDb,phaseDeg} cua filter tai f.
+std::pair<double,double> xoverFilterResponse(double f,double fc,int code,bool highPass);
+// Quet Fc 50-200 buoc 5 + tinh chinh Fc/slope rieng hai phia,
+// delay/dao cuc, cham chung moi dataset (vi tri mic), tru DSP
+// hien tai (curTop/curSub) truoc khi mo phong. Toi da 5 phuong an.
+std::vector<XoverSimOption> xoverOptimize(
+ const std::vector<std::vector<XoverSimRow>>& datasets,
+ int curTop,double curFcTop,int curSub,double curFcSub);
 bool stage8SelfTest(juce::String& log);
 } // namespace mn
