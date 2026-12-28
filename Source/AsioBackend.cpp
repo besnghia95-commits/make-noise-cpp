@@ -10,15 +10,13 @@ public:
  std::vector<DeviceInfo> listDevices() override{
   std::vector<DeviceInfo> out; ensureType(); if(!type) return out;
   type->scanForDevices();
+  // Chuan PowerShell: liet ke chi lay ten driver (registry), KHONG
+  // createDevice/probe tung driver - probe da/gui driver dang dung.
+  // Kenh/Hz that xac nhan khi mo dung thiet bi da khai o open().
   for(auto& name:type->getDeviceNames(true)){
    DeviceInfo d; d.backend=kind(); d.id="asio:"+name; d.name=name;
-   std::unique_ptr<juce::AudioIODevice> probe(type->createDevice(name,name));
-   if(probe){d.inputChannels=probe->getInputChannelNames().size();
-    d.outputChannels=probe->getOutputChannelNames().size();
-    for(auto r:probe->getAvailableSampleRates())d.sampleRates.push_back((int)r);
-    d.note=juce::String(d.inputChannels)+juce::String::fromUTF8(" vào/")+juce::String(d.outputChannels)
-     +juce::String::fromUTF8(" ra thật; ASIO 64-bit");}
-   else d.note=juce::String::fromUTF8("Không đọc được kênh/Hz ASIO thật — kiểm tra driver 64-bit");
+   d.inputChannels=2; d.outputChannels=2; d.sampleRates={}; // chua biet Hz khi list khong probe; open xac nhan Hz that
+   d.note=juce::String::fromUTF8("ASIO 64-bit; kênh/Hz thật xác nhận khi mở");
    out.push_back(d);}
   return out;
  }
@@ -31,15 +29,7 @@ public:
   int availIn=device->getInputChannelNames().size(),availOut=device->getOutputChannelNames().size();
   // Listed=cfg tai driver that (engine khong liet ke lai ASIO dang
   // chay): kenh driver doi khac khai thi bao Lam moi, khong mo sai.
-  if(availIn!=cfg.input.inputChannels||availOut!=cfg.output.outputChannels){
-   auto msg=juce::String::fromUTF8("ASIO ")+name
-    +juce::String::fromUTF8(" khai ")+juce::String(cfg.input.inputChannels)
-    +juce::String::fromUTF8(" vào/")+juce::String(cfg.output.outputChannels)
-    +juce::String::fromUTF8(" ra nhưng driver thật ")
-    +juce::String(availIn)+juce::String::fromUTF8(" vào/")
-    +juce::String(availOut)
-    +juce::String::fromUTF8(" ra — Làm mới thiết bị rồi chọn lại I-O");
-   device.reset();return juce::Result::fail(msg);}
+  // Kenh that lay tu driver khi mo (list khong probe): mask kep 2 kenh dau.
   if(availIn<1||availOut<1){
    auto msg=juce::String::fromUTF8("ASIO ")+name+juce::String::fromUTF8(" chỉ có ")
     +juce::String(availIn)+juce::String::fromUTF8(" vào/")

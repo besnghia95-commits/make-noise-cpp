@@ -3907,6 +3907,11 @@ void MainComponent::createSpectrumEngine(const juce::String&name,int deviceIdx,i
   persistedInputId=devices[(size_t)deviceIdx].id;
   persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
    ?devices[(size_t)deviceIdx].id:juce::String();
+  {auto bk=devices[(size_t)deviceIdx].backend;
+   inputBox.clear(juce::dontSendNotification);outputBox.clear(juce::dontSendNotification);
+   for(size_t k=0;k<devices.size();++k){auto&d=devices[k];if(d.backend!=bk)continue;
+    if(d.inputChannels>0)inputBox.addItem(d.name+" ("+juce::String(d.inputChannels)+juce::String::fromUTF8(" vào)"),(int)k+1);
+    if(d.outputChannels>0)outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)k+1);}}
   inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
   ioInTicked=true;persistedInputId=devices[(size_t)deviceIdx].id;
   if(devices[(size_t)deviceIdx].outputChannels>0){
@@ -3931,6 +3936,11 @@ void MainComponent::createTfEngine(const juce::String&name,int deviceIdx,int mea
   persistedInputId=devices[(size_t)deviceIdx].id;
   persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
    ?devices[(size_t)deviceIdx].id:juce::String();
+  {auto bk=devices[(size_t)deviceIdx].backend;
+   inputBox.clear(juce::dontSendNotification);outputBox.clear(juce::dontSendNotification);
+   for(size_t k=0;k<devices.size();++k){auto&d=devices[k];if(d.backend!=bk)continue;
+    if(d.inputChannels>0)inputBox.addItem(d.name+" ("+juce::String(d.inputChannels)+juce::String::fromUTF8(" vào)"),(int)k+1);
+    if(d.outputChannels>0)outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)k+1);}}
   inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
   ioInTicked=true;persistedInputId=devices[(size_t)deviceIdx].id;
   if(devices[(size_t)deviceIdx].outputChannels>0){
@@ -4630,7 +4640,8 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
 void MainComponent::refreshDevices(){
  // Dang chay thi khong liet ke lai: listAllDevices probe tung driver
  // ASIO, co the da driver dang mo (UMC). Giu danh sach hien tai den khi Dung.
- if(engine.meters().running.load()||engine.isOpen())return; // da mo (ke ca chua chay) cung khong probe ASIO
+ if(engine.meters().running.load())return; // dang chay cam probe ASIO
+ if(engine.isOpen())engine.close(); // mo nhung da dung: dong backend cu truoc khi liet ke lai
  // Giu lua chon theo id qua lam moi/rut-cam; khong nhay sang thiet bi khac.
  juce::String prevInId,prevOutId,prevInName,prevOutName; int prevBackend=-1;
  {int pi=inputBox.getSelectedId()-1,po=outputBox.getSelectedId()-1;
