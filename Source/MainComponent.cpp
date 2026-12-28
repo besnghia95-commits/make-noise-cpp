@@ -2040,7 +2040,7 @@ struct NewMeasurementDialog final:juce::Component{
    l->setJustificationType(juce::Justification::centredRight);addAndMakeVisible(l);}
   addAndMakeVisible(nameEd);addAndMakeVisible(devBox);
   for(size_t i=0;i<devices.size();++i)if(devices[i].inputChannels>0)
-   devBox.addItem(devices[i].name,(int)i+1);
+   devBox.addItem(mn::backendName(devices[i].backend)+": "+devices[i].name,(int)i+1);
   if(devBox.getNumItems()==0)devBox.addItem(juce::String::fromUTF8("Chưa thấy thiết bị thu"),999);
   devBox.setSelectedId(selDev>=0?selDev+1:devBox.getItemId(0),juce::dontSendNotification);
   for(auto*b:{&chBox,&meaBox,&refBox}){b->addItemList({"Left","Right"},1);addAndMakeVisible(b);}
@@ -2550,13 +2550,11 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     ||engine.openConfig().output.id!=devices[(size_t)oo].id
     ||engine.openConfig().sampleRate!=rateBox.getText().getIntValue()
     ||engine.openConfig().bufferFrames!=bufferBox.getText().getIntValue();
-   if(diff){juce::String wi=(ii>=0&&ii<(int)devices.size())?devices[(size_t)ii].id:juce::String();
-    juce::String wo=(oo>=0&&oo<(int)devices.size())?devices[(size_t)oo].id:juce::String();
-    refreshDevices();
-    for(size_t i=0;i<devices.size();++i){
-     if(devices[i].id==wi)inputBox.setSelectedId((int)i+1,juce::dontSendNotification);
-     if(devices[i].id==wo)outputBox.setSelectedId((int)i+1,juce::dontSendNotification);}
-    openSelected();}}
+   // Khong refreshDevices() o day: listAllDevices probe ASIO
+   // (createDevice tung driver) ngay truoc open da/gii driver UMC
+   // lam start khong callback, RTA dung im (anh test CI217).
+   // Giu danh sach + lua chon I-O hien tai, mo thang.
+   if(diff)openSelected();}
   if(!engine.isOpen()){result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();return;}
   auto r=engine.start();
   status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
@@ -3909,12 +3907,12 @@ void MainComponent::createSpectrumEngine(const juce::String&name,int deviceIdx,i
   persistedInputId=devices[(size_t)deviceIdx].id;
   persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
    ?devices[(size_t)deviceIdx].id:juce::String();
-  refreshDevices();inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
+  inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
   ioInTicked=true;persistedInputId=devices[(size_t)deviceIdx].id;
   if(devices[(size_t)deviceIdx].outputChannels>0){
    outputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);ioOutTicked=true;
    persistedOutputId=devices[(size_t)deviceIdx].id;}}
- specCardRunning[i]=true;syncEngineCount();
+ inChanUse[st.specChan]=true;engine.setChannelUse(inChanUse[0],inChanUse[1],outChanUse[0],outChanUse[1]);specCardRunning[i]=true;syncEngineCount();
  tfView=false;setMode(0);tfSelBox.setSelectedId(i+1);
  refreshEngineCards();resized();repaint();saveSettings();}
 void MainComponent::createTfEngine(const juce::String&name,int deviceIdx,int mea,int ref,bool avg){
@@ -3933,7 +3931,7 @@ void MainComponent::createTfEngine(const juce::String&name,int deviceIdx,int mea
   persistedInputId=devices[(size_t)deviceIdx].id;
   persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
    ?devices[(size_t)deviceIdx].id:juce::String();
-  refreshDevices();inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
+  inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
   ioInTicked=true;persistedInputId=devices[(size_t)deviceIdx].id;
   if(devices[(size_t)deviceIdx].outputChannels>0){
    outputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);ioOutTicked=true;
@@ -3942,7 +3940,7 @@ void MainComponent::createTfEngine(const juce::String&name,int deviceIdx,int mea
  tfView=true;setMode(0);tfSelBox.setSelectedId(i+1);
  refreshEngineCards();resized();repaint();saveSettings();}
 void MainComponent::showNewSpectrum(bool avg){
- refreshDevices();
+ if(devices.empty())refreshDevices();
  auto*dlg=new NewMeasurementDialog(false,devices,inputBox.getSelectedId()-1);
  dlg->onCreate=[this,avg](juce::String n,int d,int ch,int){createSpectrumEngine(n,d,ch,avg);};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
@@ -3952,7 +3950,7 @@ void MainComponent::showNewSpectrum(bool avg){
  o.escapeKeyTriggersCloseButton=true;o.useNativeTitleBar=true;o.resizable=false;
  o.componentToCentreAround=this;o.launchAsync();}
 void MainComponent::showNewTf(bool avg){
- refreshDevices();
+ if(devices.empty())refreshDevices();
  auto*dlg=new NewMeasurementDialog(true,devices,inputBox.getSelectedId()-1);
  dlg->onCreate=[this,avg](juce::String n,int d,int mea,int ref){createTfEngine(n,d,mea,ref,avg);};
  juce::DialogWindow::LaunchOptions o;o.content.setOwned(dlg);
@@ -4632,7 +4630,7 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
 void MainComponent::refreshDevices(){
  // Dang chay thi khong liet ke lai: listAllDevices probe tung driver
  // ASIO, co the da driver dang mo (UMC). Giu danh sach hien tai den khi Dung.
- if(engine.meters().running.load())return;
+ if(engine.meters().running.load()||engine.isOpen())return; // da mo (ke ca chua chay) cung khong probe ASIO
  // Giu lua chon theo id qua lam moi/rut-cam; khong nhay sang thiet bi khac.
  juce::String prevInId,prevOutId,prevInName,prevOutName; int prevBackend=-1;
  {int pi=inputBox.getSelectedId()-1,po=outputBox.getSelectedId()-1;
@@ -4780,7 +4778,7 @@ void MainComponent::timerCallback(){
   engine.close(); invalidateTfDelayLocks(3); updateButtons();
   status.setText(juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại USB, bấm Làm mới thiết bị, Mở thiết bị, Chạy"),juce::dontSendNotification);
   result.setText(status.getText(),juce::dontSendNotification);}
- engine.setActiveEngineCounts(specEngineCount,tfEngineCount);
+ engine.setActiveEngineCounts(juce::jmax(1,specEngineCount),tfEngineCount);
  updateButtons();refreshEngineCards();
  if(showTimer){timerElapsedSec=juce::Time::getMillisecondCounterHiRes()/1000.0-timerStartSec;
   int sec=(int)timerElapsedSec;

@@ -23,7 +23,7 @@ public:
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
-  close(); config=cfg; callback=std::move(cb); lost=false; xruns_=0; framesDone=0; lastError={}; ensureType(); if(!type) return juce::Result::fail(juce::String::fromUTF8("JUCE_ASIO chưa bật"));
+  close(); config=cfg; callback=std::move(cb); lost=false; xruns_=0; framesDone.store(0); seenCallback.store(false); lastError={}; ensureType(); if(!type) return juce::Result::fail(juce::String::fromUTF8("JUCE_ASIO chưa bật"));
   juce::String name=cfg.input.id.fromFirstOccurrenceOf(":",false,false);
   device.reset(type->createDevice(name,name));
   if(!device) return juce::Result::fail(juce::String::fromUTF8("Không mở được ASIO driver: ")+name
@@ -62,12 +62,18 @@ public:
   return juce::Result::ok();
  }
  juce::Result start() override{ if(!device) return juce::Result::fail(juce::String::fromUTF8("ASIO chưa mở"));
-  lost=false; expectStop=false; prioritySet=false; lastCallbackMs=0; framesDone=0; device->start(this);
-  if(!device->isPlaying()){lost=true;return juce::Result::fail(juce::String::fromUTF8("ASIO không chạy được: ")+lastError);}
+  lost=false; lastError={}; expectStop=false; prioritySet=false; lastCallbackMs=0;
+  framesDone.store(0); seenCallback.store(false); device->start(this);
+  // isPlaying chua du: cho callback vao that (toi da ~600ms).
+  // Khong callback thi bao loi ro, khong de RTA dung -120 im lang.
+  for(int i=0;i<120&&framesDone.load()==0&&!lost.load();++i)
+   juce::Thread::sleep(5);
+  if(framesDone.load()==0){expectStop=true;device->stop();lost=true;
+   return juce::Result::fail(juce::String::fromUTF8("ASIO mở được nhưng không có callback — kiểm tra driver UMC, chương trình khác đang giữ ASIO, rồi Làm mới và Chạy lại"));}
   return juce::Result::ok(); }
  void stop() override{ expectStop=true; if(device) device->stop(); }
  void close() override{ stop(); if(device){device->close(); device.reset();} }
- juce::String status() const override{return statusText+(lost.load()&&lastError.isNotEmpty()?" loi:"+lastError:"")+" latency="+juce::String(latencyFrames())+" xrun="+juce::String((juce::int64)xruns_.load());}
+ juce::String status() const override{return statusText+" frames="+juce::String((juce::int64)framesDone.load())+(lost.load()&&lastError.isNotEmpty()?" loi:"+lastError:"")+" latency="+juce::String(latencyFrames())+" xrun="+juce::String((juce::int64)xruns_.load());}
  int latencyFrames() const override{return device?device->getInputLatencyInSamples()+device->getOutputLatencyInSamples():0;}
  uint64_t xruns() const override{return xruns_.load();} bool deviceLost() const override{return lost.load();}
  void audioDeviceIOCallbackWithContext(const float* const* in,int numIn,float* const* out,int numOut,int frames,
@@ -106,9 +112,9 @@ public:
    const float* inR=inCh>=2?in[1]+off:silence.data();
    float* outL=numOut>0&&out[0]?out[0]+off:scratchOut.data();
    float* outR=numOut>1&&out[1]?out[1]+off:scratchOut.data();
-   double ts=config.sampleRate>0?(double)framesDone/config.sampleRate:0;
+   double ts=config.sampleRate>0?(double)framesDone.load()/config.sampleRate:0;
    callback(inL,inR,outL,outR,n,ts,inCh,false); // ASIO chua co host timestamp: chi dem tre callback
-   framesDone+=(uint64_t)n;
+   seenCallback.store(true);framesDone.fetch_add((uint64_t)n);
   }
   // Gioi han cuoi tai backend + kenh ra vuot khai thi im lang.
   int outCap=juce::jlimit(0,2,config.output.outputChannels);
@@ -122,7 +128,7 @@ public:
 private:
  void ensureType(){ if(type) return; type.reset(juce::AudioIODeviceType::createAudioIODeviceType_ASIO()); }
  std::unique_ptr<juce::AudioIODeviceType> type; std::unique_ptr<juce::AudioIODevice> device;
- StreamConfig config; AudioCallback callback; std::vector<float> silence,scratchOut; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false},expectStop{true},prioritySet{false}; double lastCallbackMs=0; uint64_t framesDone=0; juce::String lastError; juce::String statusText{juce::String::fromUTF8("ASIO chưa mở")};
+ StreamConfig config; AudioCallback callback; std::vector<float> silence,scratchOut; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false},expectStop{true},prioritySet{false}; double lastCallbackMs=0; std::atomic<uint64_t> framesDone{0}; std::atomic<bool> seenCallback{false}; juce::String lastError; juce::String statusText{juce::String::fromUTF8("ASIO chưa mở")};
 };
 std::unique_ptr<IAudioBackend> makeAsioBackend(){return std::make_unique<AsioBackend>();}
 }
