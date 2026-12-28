@@ -114,9 +114,19 @@ public:
                  + " passLines=" + juce::String(passLines)
                  + " failLines=" + juce::String(failLines) + "\n";
             log += allOk ? "SELFTEST ALL PASS\n" : "SELFTEST ALL FAIL\n";
+            // CI209: log ghi dung + ALL PASS nhung exe thoat 2 vi so
+            // sanh doc-lai nguyen van lech (xuong dong/encoding tren
+            // Windows). Chuan hoa CRLF/CR -> LF o ca hai phia roi moi
+            // so; van giu ma 2 khi ghi that loi/doc lai khong khop noi
+            // dung, khong noi tieu chi PASS/FAIL.
+            auto normalizeEol = [](juce::String s) {
+                return s.replace("\r\n", "\n").replace("\r", "\n");
+            };
             const bool logWritten = logFile.replaceWithText(log)
                                  && logFile.existsAsFile()
-                                 && logFile.loadFileAsString() == log;
+                                 && logFile.getSize() > 0
+                                 && normalizeEol(logFile.loadFileAsString())
+                                        == normalizeEol(log);
             // Ghi log loi = nonzero rieng (2), suite fail = 1.
             setApplicationReturnValue(!logWritten ? 2 : (allOk ? 0 : 1));
             quit(); return;
