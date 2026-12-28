@@ -258,6 +258,81 @@ double IrDelayTracker::update(double estimateMs,double coherence,double dtSec){
  trackedMs+=alpha*(estimateMs-trackedMs);
  return trackedMs;
 }
+
+namespace {
+void fftInPlace(std::vector<std::complex<double>>& a,bool inverse){
+ int n=(int)a.size();
+ for(int i=1,j=0;i<n;i++){
+  int bit=n>>1;
+  for(;j&bit;bit>>=1)j^=bit;
+  j^=bit;
+  if(i<j)std::swap(a[i],a[j]);
+ }
+ const double pi=3.14159265358979323846;
+ for(int len=2;len<=n;len<<=1){
+  double ang=2*pi/len*(inverse?1:-1);
+  std::complex<double> wlen(std::cos(ang),std::sin(ang));
+  for(int i=0;i<n;i+=len){
+   std::complex<double> w(1,0);
+   for(int j=0;j<len/2;j++){
+    auto u=a[i+j],v=a[i+j+len/2]*w;
+    a[i+j]=u+v; a[i+j+len/2]=u-v; w*=wlen;
+   }
+  }
+ }
+ if(inverse) for(auto&v:a)v/=(double)n;
+}
+} // namespace
+SweepDeconvResult sweepDeconv(const std::vector<float>& mea,
+ const std::vector<float>& ref,int sampleRate){
+ SweepDeconvResult out;
+ int cnt=(int)std::min(mea.size(),ref.size());
+ if(sampleRate<=0)sampleRate=48000;
+ if(cnt<sampleRate*10){ out.note="thieu du lieu ghi"; return out; }
+ double sumR=0,sumM=0;
+ for(int i=0;i<cnt;i++){ sumR+=(double)ref[i]*ref[i]; sumM+=(double)mea[i]*mea[i]; }
+ if(10*std::log10(std::max(sumR/cnt,1e-12))<-60){ out.note="Ref qua yeu"; return out; }
+ if(10*std::log10(std::max(sumM/cnt,1e-12))<-70){ out.note="Mea qua yeu"; return out; }
+ const int N=1048576;
+ std::vector<std::complex<double>> X(N),Y(N);
+ for(int i=0;i<cnt&&i<N;i++){ X[i]=ref[i]; Y[i]=mea[i]; }
+ fftInPlace(X,false); fftInPlace(Y,false);
+ double maxX=0;
+ for(auto&v:X) maxX=std::max(maxX,std::norm(v));
+ double eps=maxX*1e-6;
+ std::vector<std::complex<double>> H(N);
+ for(int k=0;k<N;k++) H[k]=Y[k]*std::conj(X[k])/(std::norm(X[k])+eps);
+ auto ir=H; fftInPlace(ir,true);
+ int pre=(int)std::round(1920.0*sampleRate/48000.0);
+ int post=sampleRate; // 1 giay
+ double best=-1; int bestLag=0;
+ for(int lag=-pre;lag<=pre;lag++){
+  int ix=(lag+N)%N; double v=std::abs(ir[ix].real());
+  if(v>best){best=v;bestLag=lag;}
+ }
+ out.peakMs=bestLag*1000.0/sampleRate;
+ out.ir.assign(pre+post+1,0.0);
+ int tail=(int)std::round(30847.0*sampleRate/48000.0);
+ for(int lag=-pre;lag<=post;lag++){
+  int ix=(lag+N)%N;
+  out.ir[lag+pre]=(lag>tail)?0.0:ir[ix].real();
+ }
+ const double pi=3.14159265358979323846;
+ for(int i=0;i<=478;i++){
+  double f=20.0*std::pow(2.0,i/48.0); if(f>20000)break;
+  int k=(int)std::round(f*N/sampleRate);
+  k=std::max(1,std::min(k,N/2-1));
+  double mag=20*std::log10(std::max(1e-9,std::abs(H[k])));
+  double ph=std::arg(H[k])*180.0/pi+360.0*f*out.peakMs/1000.0;
+  while(ph>180)ph-=360; while(ph<=-180)ph+=360;
+  double x2=std::norm(X[k]);
+  out.centerHz.push_back(f); out.magDb.push_back(mag);
+  out.phaseDeg.push_back(ph); out.coherencePct.push_back(100.0*x2/(x2+eps));
+ }
+ out.valid=true; out.note="giai chap chuan";
+ return out;
+}
+
 bool liveIrSelfTest(std::string& log){
  bool ok=true;
  auto chk=[&](bool c,const char* name){

@@ -144,7 +144,7 @@ public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
  void paint(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
- void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
+ void computeRegionStats(); void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:

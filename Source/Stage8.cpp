@@ -2181,6 +2181,94 @@ std::vector<XoverSimOption> xoverOptimize(
  return picked;
 }
 
+
+std::vector<Xover3Option> xoverOptimize3(const std::vector<Xover3Row>& rows){
+ std::vector<Xover3Option> cand;
+ int n=(int)rows.size(); if(n<10) return cand;
+ const double pi=3.14159265358979323846;
+ const double fcLows[]={60,70,80,90,100,110,120,130,140,150,160};
+ const double fcHighs[]={1000,1250,1600,2000,2500,3150,4000};
+ const int codes[]={12,24,48};
+ std::vector<double> ampS(n),ampM(n),ampT(n),phS(n),phM(n),phT(n),wt(n),fr(n);
+ for(int i=0;i<n;i++){ fr[i]=rows[i].f;
+  wt[i]=std::max(0.02,std::min(rows[i].subC,std::min(rows[i].midC,rows[i].topC))/100.0); }
+ auto fill=[&](double fcL,double fcH,int cL,int cH){
+  for(int i=0;i<n;i++){ double f=fr[i]; auto&r=rows[i];
+   auto ls=xoverFilterResponse(f,fcL,cL,false);
+   auto hm=xoverFilterResponse(f,fcL,cL,true);
+   auto lm=xoverFilterResponse(f,fcH,cH,false);
+   auto ht=xoverFilterResponse(f,fcH,cH,true);
+   ampS[i]=std::pow(10.0,(r.subM+ls.first)/20.0); phS[i]=(r.subP+ls.second)*pi/180.0;
+   ampM[i]=std::pow(10.0,(r.midM+hm.first+lm.first)/20.0);
+   phM[i]=(r.midP+hm.second+lm.second)*pi/180.0;
+   ampT[i]=std::pow(10.0,(r.topM+ht.first)/20.0); phT[i]=(r.topP+ht.second)*pi/180.0; } };
+ auto score3=[&](double dM,double dT,bool fm,bool ft){
+  double sw=0,sm=0; std::vector<double> db(n);
+  for(int i=0;i<n;i++){
+   double aM=phM[i]-2*pi*fr[i]*dM/1000.0+(fm?pi:0);
+   double aT=phT[i]-2*pi*fr[i]*dT/1000.0+(ft?pi:0);
+   double re=ampS[i]*std::cos(phS[i])+ampM[i]*std::cos(aM)+ampT[i]*std::cos(aT);
+   double im=ampS[i]*std::sin(phS[i])+ampM[i]*std::sin(aM)+ampT[i]*std::sin(aT);
+   db[i]=20*std::log10(std::max(1e-9,std::sqrt(re*re+im*im)));
+   sw+=wt[i]; sm+=wt[i]*db[i]; }
+  double mean=sm/sw,acc=0;
+  for(int i=0;i<n;i++){ double d=db[i]-mean; acc+=wt[i]*d*d; }
+  return std::sqrt(acc/sw); };
+ for(double fcL:fcLows)for(double fcH:fcHighs)for(int cL:codes)for(int cH:codes){
+  fill(fcL,fcH,cL,cH);
+  for(int fm=0;fm<2;fm++)for(int ft=0;ft<2;ft++)
+  for(double dM=0;dM<=4.001;dM+=1.0)for(double dT=0;dT<=4.001;dT+=1.0){
+   double rms=score3(dM,dT,fm!=0,ft!=0);
+   cand.push_back({fcL,fcH,cL,cH,dM,dT,fm!=0,ft!=0,rms,rms+0.02*(dM+dT)});
+  }
+ }
+ std::sort(cand.begin(),cand.end(),
+  [](const Xover3Option&a,const Xover3Option&b){return a.score<b.score;});
+ if(!cand.empty()){
+  auto&b=cand[0]; fill(b.fcLow,b.fcHigh,b.codeLow,b.codeHigh);
+  double bestR=b.rmsDb,bestDM=b.delayMidMs,bestDT=b.delayTopMs;
+  for(double dM=std::max(0.0,b.delayMidMs-0.9);dM<=b.delayMidMs+0.901;dM+=0.1)
+  for(double dT=std::max(0.0,b.delayTopMs-0.9);dT<=b.delayTopMs+0.901;dT+=0.1){
+   double rms=score3(dM,dT,b.flipMid,b.flipTop);
+   if(rms<bestR){bestR=rms;bestDM=dM;bestDT=dT;} }
+  b.delayMidMs=bestDM; b.delayTopMs=bestDT; b.rmsDb=bestR;
+  b.score=bestR+0.02*(bestDM+bestDT);
+ }
+ if(cand.size()>5)cand.resize(5);
+ return cand;
+}
+double xoverManualRms(const std::vector<XoverSimRow>& rows,
+ int codeTop,double fcTop,int codeSub,double fcSub,
+ int curTop,double curFcTop,int curSub,double curFcSub,
+ double delayMs,int speaker,bool flip){
+ double fcRef=std::sqrt(std::max(1.0,fcTop)*std::max(1.0,fcSub));
+ double lo=fcRef/1.41421356,hi=fcRef*1.41421356;
+ double sw=0,sm=0; std::vector<std::pair<double,double>> dbw;
+ const double pi=3.14159265358979323846;
+ for(auto&r:rows){
+  if(r.f<lo||r.f>hi)continue;
+  auto hf=xoverFilterResponse(r.f,fcTop,codeTop,true);
+  auto lf=xoverFilterResponse(r.f,fcSub,codeSub,false);
+  auto ch=xoverFilterResponse(r.f,curFcTop,curTop,true);
+  auto cl=xoverFilterResponse(r.f,curFcSub,curSub,false);
+  double a1=std::pow(10.0,(r.topMag-ch.first+hf.first)/20.0);
+  double a2=std::pow(10.0,(r.subMag-cl.first+lf.first)/20.0);
+  double p1=(r.topPhase-ch.second+hf.second)*pi/180.0;
+  double p2=(r.subPhase-cl.second+lf.second)*pi/180.0;
+  if(speaker==0){ p1-=2*pi*r.f*delayMs/1000.0; if(flip)p1+=pi; }
+  else { p2-=2*pi*r.f*delayMs/1000.0; if(flip)p2+=pi; }
+  double re=a1*std::cos(p1)+a2*std::cos(p2);
+  double im=a1*std::sin(p1)+a2*std::sin(p2);
+  double db=20*std::log10(std::max(1e-9,std::sqrt(re*re+im*im)));
+  double w=std::max(0.02,std::min(r.topCoh,r.subCoh)/100.0);
+  dbw.push_back({db,w}); sw+=w; sm+=w*db;
+ }
+ if(dbw.size()<3||sw<=0)return -1.0;
+ double mean=sm/sw,acc=0;
+ for(auto&e:dbw){double d=e.first-mean;acc+=e.second*d*d;}
+ return std::sqrt(acc/sw);
+}
+
 bool stage8SelfTest(juce::String& log) {
     bool ok = true;
     auto check = [&](bool cond, const juce::String& name) {

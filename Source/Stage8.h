@@ -255,5 +255,19 @@ std::pair<double,double> xoverFilterResponse(double f,double fc,int code,bool hi
 std::vector<XoverSimOption> xoverOptimize(
  const std::vector<std::vector<XoverSimRow>>& datasets,
  int curTop,double curFcTop,int curSub,double curFcSub);
+
+// X-over 3-way v0636 + chinh tay v0638.
+struct Xover3Row{ double f,subM,subP,subC,midM,midP,midC,topM,topP,topC; };
+struct Xover3Option{
+ double fcLow=0,fcHigh=0; int codeLow=0,codeHigh=0;
+ double delayMidMs=0,delayTopMs=0; bool flipMid=false,flipTop=false;
+ double rmsDb=0,score=0;
+};
+std::vector<Xover3Option> xoverOptimize3(const std::vector<Xover3Row>& rows);
+// Chinh tay: RMS vung giao thoa cua cap Full/Sub voi filter chon tay.
+double xoverManualRms(const std::vector<XoverSimRow>& rows,
+ int codeTop,double fcTop,int codeSub,double fcSub,
+ int curTop,double curFcTop,int curSub,double curFcSub,
+ double delayMs=0,int speaker=0,bool flip=false);
 bool stage8SelfTest(juce::String& log);
 } // namespace mn
