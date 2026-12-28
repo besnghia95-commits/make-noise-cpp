@@ -121,6 +121,9 @@ public:
  bool inputIsMono() const{
    if(config.input.inputChannels<2) return backend!=nullptr||seenCallback.load();
    return seenCallback.load()&&actualInputChannels.load()<2;}
+ bool pairMissing() const{
+   return seenCallback.load()&&(config.pairStart<0
+     ||config.pairStart+1>=actualInputChannels.load());}
  int inputChannelsActual() const {return actualInputChannels.load();}
  double polarityCorrelation() const {return inputIsMono()?0.0:polCorr.load();}
  double lastCallbackTimestamp() const {return lastTimestamp.load();}
@@ -151,13 +154,13 @@ public:
  // TF chi hop le khi co 2 kenh vao that va Mea!=Ref; mono/Mea==Ref
  // tra frame invalid thay vi Mag 0dB/Coh 100% gia tao.
  bool tfUsable(int idx=0) const{
-   auto&st=tfSettings[idx&3]; int mea=st.meaCh?1:0,ref=st.refCh?1:0;
+   auto&st=tfSettings[idx&3]; int mea=config.pairStart+(st.meaCh?1:0),ref=config.pairStart+(st.refCh?1:0);
    // TF live chi khi dang chay that, da co callback stereo, thiet bi
    // chua mat, va ca Mea lan Ref deu tick Use. Stop/Close/rut USB/
    // bo tick -> frame cu khong con usable (khong ve nhu live).
    return streamRunning.load()&&seenCallback.load()
-     &&actualInputChannels.load()>=2&&!(backend&&backend->deviceLost())
-     &&mea!=ref&&(inUseMask.load()>>mea&1)&&(inUseMask.load()>>ref&1);}
+     &&config.pairStart>=0&&config.pairStart+1<actualInputChannels.load()&&!(backend&&backend->deviceLost())
+     &&mea!=ref&&(inUseMask.load()>>(mea-config.pairStart)&1)&&(inUseMask.load()>>(ref-config.pairStart)&1);}
  // Doi cap kenh Mea/Ref: reset EMA TFEngine neu cap that su doi.
  void setTfChannels(int idx,int mea,int ref);
  void resetTfAverage(int idx){tfEngines[idx&3].reset();}
@@ -181,11 +184,15 @@ public:
 private:
  friend bool audioBackendSelfTest(juce::String&);
  void process(const float*,const float*,float*,float*,int,double,int,bool discontinuity=false);
+ // Da kenh that In1..In8: Spectrum dung specChan tuyet doi,
+ // TF Mea/Ref = pairStart+meaCh/refCh, thieu kenh khong do.
+ void processMulti(const float* const* ins,int inCount,float* outL,float* outR,
+                   int frames,double timestampSec,bool discontinuity=false);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  Generator gen; ScopeRing ring;
  std::atomic<bool> pinkOn{false}; std::atomic<uint64_t> genEpoch{0};
  std::atomic<double> polCorr{0};
- std::atomic<int> actualInputChannels{0}; std::atomic<bool> seenCallback{false};
+ std::atomic<int> actualInputChannels{0}; std::atomic<bool> multiDownstream{false}; std::atomic<bool> seenCallback{false};
  std::atomic<bool> streamRunning{false}; std::atomic<uint64_t> streamGen{0};
  std::atomic<int> inUseMask{3},outUseMask{3};
  std::atomic<uint64_t> tfGeneration{0}; uint64_t appliedTfGen=0; bool wasStereo=false;

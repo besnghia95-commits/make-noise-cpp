@@ -1568,6 +1568,20 @@ struct GiaoThoaDialog final:juce::Component{
   graph.bandHi=cfg.customBand?cfg.bandHighHz:0;
   graph.repaint();updateCard();}
  juce::String runXover3(){
+    auto traceKey=[](const mn::AlignTrace&tr){
+     double m=tr.frame.magDb.empty()?0:tr.frame.magDb[0];
+     return tr.name+"|"+juce::String((int)tr.frame.magDb.size())+"|"+juce::String(m,4);};
+    for(auto*b:{&sub3Box,&mid3Box,&top3Box}){
+     int curId=b->getSelectedId();
+     juce::String curKey=(curId>=2&&curId-2<(int)traces.size())?traceKey(traces[(size_t)curId-2]):juce::String();
+     // item text hien thi kem chi so de phan biet trung ten
+     b->clear(juce::dontSendNotification);
+     b->addItem(U("(chọn trace)"),1);
+     int selId=1;
+     for(size_t i=0;i<traces.size();++i){
+      b->addItem(traces[i].name+" #"+juce::String((int)i+1),(int)i+2);
+      if(curKey.isNotEmpty()&&traceKey(traces[i])==curKey&&selId==1)selId=(int)i+2;}
+     b->setSelectedId(selId,juce::dontSendNotification);}
     const mn::AlignTrace *tSub=nullptr,*tMid=nullptr,*tTop=nullptr;
     auto pick=[this](juce::ComboBox&b)->const mn::AlignTrace*{
      int id=b.getSelectedId();return id>=2&&id-2<(int)traces.size()?&traces[(size_t)id-2]:nullptr;};
@@ -3413,6 +3427,10 @@ void MainComponent::rebuildTraceList(){
   traceTreeLabel.setText(tree.isEmpty()?"   No Data":tree,juce::dontSendNotification);}
  searchLabel.setText(juce::String((int)filteredTraces.size())+"/"+juce::String((int)capture.history.size())+juce::String::fromUTF8(" trace"),juce::dontSendNotification);}
 void MainComponent::mouseDrag(const juce::MouseEvent&e){
+ if(draggingSel&&!tfView&&!rtaArea.isEmpty()){
+  double frac=(double)(e.x-rtaArea.getX()-54)/juce::jmax(1,rtaArea.getWidth()-54);
+  double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
+  selHzLo=juce::jmin(selStartHz,hz);selHzHi=juce::jmax(selStartHz,hz);repaint();}
  if(draggingSel&&tfView&&!tfArea.isEmpty()){
   auto fr2=mn::ui::tfSlotAreas(tfArea,tfSlotVisible);
   auto sl=fr2.mag.getWidth()>0?fr2.mag:fr2.phase;
@@ -3522,7 +3540,7 @@ void MainComponent::computeRegionStats(){
 void MainComponent::mouseUp(const juce::MouseEvent&){
  if(draggingDbScale||draggingTfMag)saveSettings();
  draggingDbScale=false;draggingTfMag=false;
- if(draggingSel){draggingSel=false;computeRegionStats();}
+ if(draggingSel){draggingSel=false;computeRegionStats();}}
 void MainComponent::mouseDown(const juce::MouseEvent&e){
  draggingDbScale=false;draggingTfMag=false;
  if(e.mods.isRightButtonDown()
@@ -3551,13 +3569,23 @@ void MainComponent::mouseDown(const juce::MouseEvent&e){
      &&slots[i].contains(e.getPosition())&&e.x<slots[i].getX()+52){
    draggingTfMag=true;dragDbStartY=e.y;
    dragTfMagTop=tfMagTop;dragTfMagBottom=tfMagBottom;return;}}
+ if(!tfView&&!e.mods.isCtrlDown()&&!e.mods.isRightButtonDown()&&rtaArea.contains(e.getPosition())&&e.x>=rtaArea.getX()+54){
+   double frac=(double)(e.x-rtaArea.getX()-54)/juce::jmax(1,rtaArea.getWidth()-54);
+   double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
+   selStartHz=hz;selHzLo=selHzHi=hz;draggingSel=true;repaint();return;}
  if(tfView&&!e.mods.isCtrlDown()&&!e.mods.isRightButtonDown()&&!tfArea.isEmpty()){
   auto fr2=mn::ui::tfSlotAreas(tfArea,tfSlotVisible);
   juce::Rectangle<int> sl[2]={fr2.phase,fr2.mag};
   for(int i=0;i<2;++i)if(sl[i].contains(e.getPosition())&&e.x>=sl[i].getX()+52){
    double frac=(double)(e.x-sl[i].getX()-52)/juce::jmax(1,sl[i].getWidth()-52);
-   selStartHz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
-   selHzLo=selHzHi=selStartHz;draggingSel=true;repaint();return;}}
+   double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
+   // keo mep vung v0635: gan mep cu thi giu mep doi dien
+   auto hzToX=[&](double h){return sl[i].getX()+52+(int)std::round(std::log(h/fMin)/std::log(fMax/fMin)*(sl[i].getWidth()-52));};
+   if(selHzHi>selHzLo&&selHzLo>0
+      &&(std::abs(e.x-hzToX(selHzLo))<=7||std::abs(e.x-hzToX(selHzHi))<=7)){
+    selStartHz=std::abs(e.x-hzToX(selHzLo))<=std::abs(e.x-hzToX(selHzHi))?selHzHi:selHzLo;}
+   else{selStartHz=hz;selHzLo=selHzHi=selStartHz;}
+   draggingSel=true;repaint();return;}}
  if(e.mods.isCtrlDown()&&(rtaArea.contains(e.getPosition())||tfArea.contains(e.getPosition()))){
   auto a=rtaArea.contains(e.getPosition())?rtaArea:tfArea;
   double frac=(double)(e.x-a.getX())/juce::jmax(1,a.getWidth());
