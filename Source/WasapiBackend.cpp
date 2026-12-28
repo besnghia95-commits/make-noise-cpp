@@ -114,7 +114,7 @@ private:
      insBuf[c][i]=(flags&AUDCLNT_BUFFERFLAGS_SILENT)?0:src[i*(UINT32)nCh+(UINT32)c];
     if(callbackMulti){const float* ptrs[8];for(int c=0;c<nCh;++c)ptrs[c]=insBuf[c].data();
      callbackMulti(ptrs,nCh,outL.data(),outR.data(),(int)frames,0,false);}
-    else if(callback) callback(insBuf[0].data(),nCh>1?insBuf[1].data():insBuf[0].data(),outL.data(),outR.data(),(int)frames,0);
+    else if(callback) callback(insBuf[0].data(),nCh>1?insBuf[1].data():insBuf[0].data(),outL.data(),outR.data(),(int)frames,0,nCh,false);
     captureService->ReleaseBuffer(frames); didWork=true;
     // render same frame count if space
     UINT32 padding=0; renderClient->GetCurrentPadding(&padding);
