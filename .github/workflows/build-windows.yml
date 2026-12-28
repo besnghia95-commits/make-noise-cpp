@@ -277,7 +277,7 @@ jobs:
             }
             $elapsed = [int]((Get-Date) - $shotStart).TotalSeconds
             if ($script:shotError) {
-              "[$($script:shotIdx)/104] $name LOI ${elapsed}s $exitInfo: $($script:shotError)" |
+              "[$($script:shotIdx)/104] $name LOI ${elapsed}s ${exitInfo}: $($script:shotError)" |
                 Out-File artifact/screenshot-progress.log -Append -Encoding utf8
               return }
             "$($script:lastStatus) $exitInfo" |
