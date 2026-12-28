@@ -50,26 +50,46 @@ public:
             // Moi suite mot marker SELFTEST SUITE PASS/FAIL <ten> de CI
             // kiem du tung suite, khong chi dem PASS chung (xanh gia).
             struct Suite { const char* name; bool ok; };
-            std::string irLog;
-            const bool okIr = mn::liveIrSelfTest(irLog);
-            // liveIr chay truoc de gom log theo thu tu suite ben duoi.
-            Suite suites[] = {
-                {"settings", mn::settingsSelfTest(log)},
-                {"stage5", mn::stage5SelfTest(log)},
-                {"stage6", mn::stage6SelfTest(log)},
-                {"stage7", mn::stage7SelfTest(log)},
-                {"stage8", mn::stage8SelfTest(log)},
-                {"stage9", mn::stage9SelfTest(log)},
-                {"audio-backend", mn::audioBackendSelfTest(log)},
-                {"config-snapshot", mn::configSnapshotSelfTest(log)},
-                {"spl-calibrator", mn::splCalibratorSelfTest(log)},
-                {"engine-card-visibility", engineCardVisibilitySelfTest(log)},
-                {"tf-delay-card", tfDelayCardSelfTest(log)},
-                {"ctrl-repaint", mn::ui::ctrlRepaintSelfTest(log)},
-                {"capture-kind", mn::captureKindSelfTest(log)},
-                {"io-tick-channel", ioTickChannelSelfTest(log)},
-                {"live-ir", okIr},
+            auto logFile = juce::File::getCurrentWorkingDirectory()
+                               .getChildFile("selftest.log");
+            // CI207: crash giua selftest khong de lai log nao. Ghi
+            // checkpoint TRUOC moi suite (log da xong + RUNNING ten
+            // suite) vao chinh selftest.log; crash thi CI doc duoc
+            // suite dang chay. Log cuoi cung khong chua RUNNING.
+            auto checkpoint = [&](const char* name) {
+                logFile.replaceWithText(log + "SELFTEST RUNNING "
+                                        + name + "\n");
             };
+            std::string irLog;
+            checkpoint("live-ir");
+            const bool okIr = mn::liveIrSelfTest(irLog);
+            // Chay tuan tu tung suite + checkpoint, khong danh gia
+            // tat ca trong initializer list nhu truoc.
+            struct SuiteFn { const char* name;
+                             bool (*fn)(juce::String&); };
+            const SuiteFn suiteFns[] = {
+                {"settings", mn::settingsSelfTest},
+                {"stage5", mn::stage5SelfTest},
+                {"stage6", mn::stage6SelfTest},
+                {"stage7", mn::stage7SelfTest},
+                {"stage8", mn::stage8SelfTest},
+                {"stage9", mn::stage9SelfTest},
+                {"audio-backend", mn::audioBackendSelfTest},
+                {"config-snapshot", mn::configSnapshotSelfTest},
+                {"spl-calibrator", mn::splCalibratorSelfTest},
+                {"engine-card-visibility", engineCardVisibilitySelfTest},
+                {"tf-delay-card", tfDelayCardSelfTest},
+                {"ctrl-repaint", mn::ui::ctrlRepaintSelfTest},
+                {"capture-kind", mn::captureKindSelfTest},
+                {"io-tick-channel", ioTickChannelSelfTest},
+            };
+            Suite suites[15];
+            int suiteCount = 0;
+            for (auto& sf : suiteFns) {
+                checkpoint(sf.name);
+                suites[suiteCount++] = {sf.name, sf.fn(log)};
+            }
+            suites[suiteCount++] = {"live-ir", okIr};
             log += juce::String(irLog);
             int suitesPass = 0, suitesFail = 0;
             for (auto& suite : suites) {
@@ -88,14 +108,12 @@ public:
             const bool allOk = suitesFail == 0 && failLines == 0
                             && !log.contains("SELFTEST FAIL");
             log += "SELFTEST SUMMARY suites="
-                 + juce::String((int)(sizeof(suites) / sizeof(suites[0])))
+                 + juce::String(suiteCount)
                  + " suitesPass=" + juce::String(suitesPass)
                  + " suitesFail=" + juce::String(suitesFail)
                  + " passLines=" + juce::String(passLines)
                  + " failLines=" + juce::String(failLines) + "\n";
             log += allOk ? "SELFTEST ALL PASS\n" : "SELFTEST ALL FAIL\n";
-            auto logFile = juce::File::getCurrentWorkingDirectory()
-                               .getChildFile("selftest.log");
             const bool logWritten = logFile.replaceWithText(log)
                                  && logFile.existsAsFile()
                                  && logFile.loadFileAsString() == log;

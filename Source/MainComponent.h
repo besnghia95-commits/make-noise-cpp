@@ -193,6 +193,7 @@ private:
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;
  mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0; bool feedbackDemo=false; bool captureDemo=false;
+ juce::String lastFeedbackSig,lastFeedbackDevice; int lastFeedbackSel=-1,lastFeedbackChan=-1; double lastFeedbackTickMs=0; bool lastFeedbackRunning=false;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::unique_ptr<juce::FileChooser> wavChooser;
  juce::String genWavPath; // duong dan WAV Generator de snapshot khoi phuc
@@ -251,12 +252,16 @@ private:
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
  double calOffsetCh[2]{0,0}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[2]{true,true},outChanUse[2]{true,true}; uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
  bool genWarnPending=false,genTrimWarnPending=false; double genPendingLevel=-48,genPendingFreq=1000; int genPendingType=-1; uint64_t genTrimSeq=0;
- double genConfirmedOutDb=-1e9; bool genConfirmedSquare=false; // tran dau ra da xac nhan, khong mo cheo Trim/muc
+ double genConfirmedOutDb=-1e9,genConfirmedSquareOutDb=-1e9; // tran dau ra da xac nhan + tran Vuong rieng theo muc, khong mo cheo Trim/muc/Pink
  double genPendingTrim[2]{0,0}; // Trim cho xac nhan: cap nhat gia tri moi nhat, callback khong ap gia tri cu
  // Khoa pending theo phien: Stop/Play moi/doi thiet bi/WAV/snapshot
  // huy moi hop canh bao cu, callback cu khong xac nhan phien sau.
  void invalidateGenPending(){++genPlaySeq;++genTrimSeq;
-  genWarnPending=false;genTrimWarnPending=false;genConfirmedOutDb=-1e9;genConfirmedSquare=false;} // canh bao vuot nguong khi dang phat: giu muc an toan, khong dung tieng
+  genWarnPending=false;genTrimWarnPending=false;genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;
+  // Nap WAV/Stop/Play moi: pending Trim cu huy han ca gia tri, hop
+  // cu (seq cu) khong ap Trim phien cu len WAV/phien moi.
+  genPendingTrim[0]=engine.outputTrimDb(0);
+  genPendingTrim[1]=engine.outputTrimDb(1);} // canh bao vuot nguong khi dang phat: giu muc an toan, khong dung tieng
  juce::String outputPresetNames[9]; int activeOutputPreset=0;
  juce::String configNames[9]; bool configValid[9]{}; int configMode[9]{}; bool configTf[9]{};
  juce::String tfCursorText(double hz);

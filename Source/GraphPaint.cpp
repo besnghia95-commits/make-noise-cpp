@@ -267,20 +267,46 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
        ||!std::isfinite(mk.notchGainDb)||!std::isfinite(mk.notchQ)
        ||!std::isfinite(mk.sinceSeenSec))continue;
     if(mk.hz<s.fMin||mk.hz>s.fMax)continue;
-    float alpha=(float)juce::jlimit(0.25,1.0,1.0-mk.sinceSeenSec/6.0);
-    juce::String label=juce::String(mk.hz,0)+"Hz "
-      +juce::String(mk.notchGainDb,1)+"dB Q"+juce::String(mk.notchQ,0);
+    if(!mk.redAlert||!mn::feedbackIsRed(mk.levelDb))continue; // duoi -18dB khong do
+    if(mk.sinceSeenSec>mn::kFeedbackHoldSec+1e-9)continue; // dau cu qua hold
+    float alpha=1.0f; // giu nguyen do/Hz suot hold 3s, het hold detector xoa
+    // Nhan 2 dong do be ngang that: dong tren Hz+muc, dong duoi
+    // notch/Q. Khong ep 1 dong vao hop hep lam cat chu o khung nho.
+    juce::String hzTxt=mk.hz>=1000.0
+      ?juce::String(mk.hz/1000.0,mk.hz>=10000.0?1:2)+"kHz"
+      :juce::String(mk.hz,0)+"Hz";
+    juce::String line1=hzTxt+" "+juce::String(mk.levelDb,1)+"dB";
+    juce::String line2="notch "+juce::String(mk.notchGainDb,1)
+      +"dB Q"+juce::String(mk.notchQ,0);
+    const int narrowW=juce::jmin(
+     specSlots[0].isEmpty()?100000:specSlots[0].getWidth(),
+     specSlots[1].isEmpty()?100000:specSlots[1].getWidth());
+    if(narrowW<150){line1=hzTxt+" "+juce::String(mk.levelDb,0);
+     line2=juce::String(mk.notchGainDb,0)+"dB Q"+juce::String(mk.notchQ,0);}
     auto drawLabel=[&](juce::Rectangle<int> plot,int x,int y){
-     const int w=juce::jmin(132,juce::jmax(76,plot.getWidth()-8)),h=17;
+     juce::String l1=line1,l2=line2; int hh=32;
+     if(plot.getWidth()<90){l1=hzTxt;l2=juce::String();hh=18;}
+     juce::Font font(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
+     const float textW=juce::jmax(
+      juce::GlyphArrangement::getStringWidth(font,l1),
+      juce::GlyphArrangement::getStringWidth(font,l2));
+     const int avail=juce::jmax(28,plot.getWidth()-8);
+     const int w=juce::jmin(avail,(int)std::ceil(textW)+14),h=hh;
+     // Khung qua hep cho font 12: thu nho font vua hop, khong cat chu.
+     if(w-10<textW&&textW>0)
+      font=juce::Font(juce::FontOptions("Segoe UI",
+       juce::jmax(6.0f,12.0f*(float)(w-10)/textW),juce::Font::bold));
      int lx=juce::jlimit(plot.getX()+2,juce::jmax(plot.getX()+2,plot.getRight()-w-2),x-w/2);
      int ly=juce::jlimit(plot.getY()+2,juce::jmax(plot.getY()+2,plot.getBottom()-h-2),y);
      g.setColour(juce::Colours::black.withAlpha(0.82f*alpha));
      g.fillRoundedRectangle((float)lx,(float)ly,(float)w,(float)h,3.0f);
      g.setColour(juce::Colours::red.withAlpha(alpha));
-     g.drawRoundedRectangle((float)lx,(float)ly,(float)w,(float)h,3.0f,1.2f);
+     g.drawRoundedRectangle((float)lx,(float)ly,(float)w,(float)h,3.0f,2.0f);
      g.setColour(juce::Colours::white.withAlpha(alpha));
-     g.setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
-     g.drawText(label,lx+2,ly,w-4,h,juce::Justification::centred,false);};
+     g.setFont(font);
+     g.drawText(l1,lx+2,ly+1,w-4,15,juce::Justification::centred,false);
+     if(l2.isNotEmpty())
+      g.drawText(l2,lx+2,ly+16,w-4,15,juce::Justification::centred,false);};
     for(int slot=0;slot<2;++slot){
      if(specSlots[slot].isEmpty())continue;
      const auto plot=spectrumPlotArea(specSlots[slot]);
@@ -288,8 +314,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      if(s.spectrumFrameType[slot]==0){
       int x=hzX(mk.hz,plot);int top=dbToY(mk.levelDb,plot);
       g.setColour(juce::Colours::red.withAlpha(alpha));
-      g.fillRect(x-3,top,7,plot.getBottom()-top);
-      drawLabel(plot,x,juce::jmax(plot.getY()+24+(markIdx%3)*18,top-20));
+      g.fillRect(x-4,top,9,plot.getBottom()-top);
+      drawLabel(plot,x,juce::jmax(plot.getY()+24+(markIdx%3)*34,top-36));
       juce::Path dip;
       auto dipPt=[&](double hz,double db){
        return juce::Point<float>((float)hzX(hz,plot),(float)dbToY(db,plot));};
@@ -302,8 +328,8 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      if(s.spectrumFrameType[slot]==1){
       int x=hzX(mk.hz,splot);
       g.setColour(juce::Colours::red.withAlpha(alpha));
-      g.fillRect(x-2,splot.getY(),5,splot.getHeight());
-      drawLabel(splot,x,splot.getY()+22+(markIdx%3)*18);}}
+      g.fillRect(x-3,splot.getY(),7,splot.getHeight());
+      drawLabel(splot,x,splot.getY()+22+(markIdx%3)*34);}}
     ++markIdx;}}
   // Crosshair con tro nhu Suite: doc + ngang xam sang, readout cam
   // (cursorLabel) hien Hz/dB/Peak cung luc.

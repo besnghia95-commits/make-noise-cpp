@@ -63,7 +63,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
    juce::Result rr=restore?restore->open(old,[this](auto* a,auto* b,auto* c,auto* d,int n,double t,int ch,bool disc){process(a,b,c,d,n,t,ch,disc);})
                           :juce::Result::fail(juce::String::fromUTF8("backend cũ không khả dụng"));
    if(rr.wasOk()){
-    backend=std::move(restore);config=old; restorePink();
+    backend=std::move(restore);config=old;streamGen.fetch_add(1); restorePink();
     actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0;
     // Analyzer/status khong bi reset boi restore: giu trang thai truoc
     // trong thong bao de nguoi dung biet dang do gi.
@@ -78,7 +78,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
     +juce::String::fromUTF8(". Kiểm tra USB rồi Làm mới, chọn lại I-O, bấm Chạy");
    return juce::Result::fail(lastStatus);}
   meter.running=false;lastStatus=err;return r;}
- backend=std::move(trial);config=cfg;restorePink();
+ backend=std::move(trial);config=cfg;streamGen.fetch_add(1);restorePink();
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0;
  bool sameStream=hadOld&&old.input.id==cfg.input.id&&old.output.id==cfg.output.id
   &&old.sampleRate==cfg.sampleRate&&old.input.backend==cfg.input.backend
@@ -90,7 +90,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   for(auto&e:tfEngines)e.prepare(cfg.sampleRate);}
  lastStatus=backend->status(); return r;
 }
-juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
+juce::Result AudioEngine::start(){ streamGen.fetch_add(1); if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
  lastTimestamp=-1.0;lastBlockFrames=0; // timestamp reset theo luot chay moi
  // Chay lai sau Stop: EMA TF/analyzer cua luot cu khong noi qua
  // khoang dung (phase/coherence cu khong phai so do hien tai).
@@ -102,7 +102,7 @@ void AudioEngine::stop(){ streamRunning=false; if(backend)backend->stop(); meter
  pinkOn=false; gen.on=false; clearGenHold();
  gen.sweepDone=false; gen.sweepDoneEpoch=0;
  lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
-void AudioEngine::close(){ stop(); if(backend){backend->close();backend.reset();}
+void AudioEngine::close(){ stop(); streamGen.fetch_add(1); if(backend){backend->close();backend.reset();}
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0; }
 void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
  // Tat KHONG ghi de muc (Nguyen 28/12: tat o -3 bat lai nho nhu -48).
@@ -205,11 +205,11 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  // Tran trim theo crest: trim +24 khong day Generator qua peak tran,
  // limiter cuoi chi la luoi an toan, khong phai cach chuan hoa muc.
  double genLv=gen.levelDb.load(); int genTy=gen.type.load();
- // Trim tran theo crest lon hon giua loai dang phat that (active,
- // callback thread so huu) va loai sap chuyen: WAV crest thap dung
- // crest file, doi loai giua chung Trim khong day peak vuot tran.
- double crest=juce::jmax(generatorCrestDb(),
-                         gen.crestForType(gen.activeTypeValue()));
+ // Trim tran theo crest lon hon giua WAV dang phat that (cached o
+ // callback, khong phai crest WAV moi nap chua chuyen) va loai sap
+ // chuyen: nap WAV crest thap khi cached crest cao dang phat khong
+ // lam Trim day peak cached xen; sap chuyen crest cao cung bi tran.
+ double crest=generatorTrimCrestDb(); // UI dung cung cong thuc nay
  float gL=(float)std::pow(10.0,effectiveTrimDbForCrest(genLv,crest,trimDb[0].load())/20.0);
  float gR=(float)std::pow(10.0,effectiveTrimDbForCrest(genLv,crest,trimDb[1].load())/20.0);
  double aMask=1.0-std::exp(-1.0/(sr*0.005));
@@ -276,6 +276,10 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
 }
 
 bool audioBackendSelfTest(juce::String& log){
+ // CI207 stack overflow 0xC00000FD: AudioEngine ~200KB (ScopeRing
+ // 128KB + cleanL/R 64KB), 11 locals trong ham nay vuot stack 1MB
+ // Windows du moi local o scope rieng (MSVC cap slot rieng). Moi
+ // AudioEngine selftest phai make_unique tren heap, khong stack.
  bool all=true; auto check=[&](const juce::String& n,bool ok){
   log+=juce::String(ok?"PASS ":"FAIL ")+n+"\n"; all=all&&ok;};
  auto U=[](const char*t){return juce::String::fromUTF8(t);};
@@ -406,7 +410,7 @@ bool audioBackendSelfTest(juce::String& log){
  check(U("Chọn tay cặp mơ hồ XS bị chặn ở validate"),!validateDevicePair(devs,devs[7],devs[8]));
  check(U("Chọn tay cặp UMC rõ ràng qua validate"),validateDevicePair(devs,devs[0],devs[1]));
  // Mo cau hinh sai bi chan, khong de backend nua vo
- AudioEngine eng; StreamConfig bad; bad.input=devs[0]; bad.output=devs[3];
+ auto engOwned=std::make_unique<AudioEngine>(); AudioEngine& eng=*engOwned; StreamConfig bad; bad.input=devs[0]; bad.output=devs[3];
  check(U("Mở khác backend bị chặn"),eng.open(bad).failed()&&!eng.isOpen());
  StreamConfig bad2; bad2.input=devs[5]; bad2.output=devs[6];
  check(U("Mở khác thiết bị/clock bị chặn"),eng.open(bad2).failed()&&!eng.isOpen());
@@ -437,7 +441,7 @@ bool audioBackendSelfTest(juce::String& log){
   ghostIn.id="winmm-in:99|Line (UMC204HD 192k)";ghostOut.id="winmm-out:99|Speakers (UMC204HD 192k)";
   check(U("Validate cặp ngoài danh sách bị chặn"),!validateDevicePair(devs,ghostIn,ghostOut));}
  // Generator state giu nguyen qua open hong (restore khong reset)
- {AudioEngine g;g.setGenerator(2,1234.0,-30.0);g.setPinkEnabled(true,-30.0);
+ {auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;g.setGenerator(2,1234.0,-30.0);g.setPinkEnabled(true,-30.0);
   g.setGeneratorOutputMask(1);g.setOutputTrimDb(0,-3.0);g.setLoopbackEnabled(true);
   StreamConfig bad4;bad4.input=devs[0];bad4.output=devs[3];
   bool failed=g.open(bad4).failed();
@@ -499,7 +503,7 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("TF golden hop-gate PASS"),
         eng.tfGolden().contains("hop-gate PASS"));}
  // Mono + timestamp + Generator cuc tri qua process() that
- {AudioEngine m;m.setActiveEngineCounts(1,1);
+ {auto mOwned=std::make_unique<AudioEngine>(); AudioEngine& m=*mOwned;m.setActiveEngineCounts(1,1);
   const int n=8192;std::vector<float> in(n),outL(n),outR(n);
   for(int i=0;i<n;++i)in[(size_t)i]=(float)(0.1*std::sin(i*0.13));
   // Mono: backend bao 1 kenh, inR trung con tro inL (nhan doi cu)
@@ -527,7 +531,7 @@ bool audioBackendSelfTest(juce::String& log){
   m.process(in.data(),in.data(),outL.data(),outR.data(),512,
             std::numeric_limits<double>::quiet_NaN(),1);
   check(U("Timestamp NaN bị đếm xrun"),m.timestampXruns()==x0+3);}
- {AudioEngine st;st.setActiveEngineCounts(1,1);
+ {auto stOwned=std::make_unique<AudioEngine>(); AudioEngine& st=*stOwned;st.setActiveEngineCounts(1,1);
   st.config.input.inputChannels=2; // khai stereo + callback stereo
   const int n=8192;std::vector<float> l(n),r(n),outL(n),outR(n);
   uint32_t s=7;for(int i=0;i<n;++i){s=s*1664525u+1013904223u;
@@ -552,7 +556,7 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Bo tick Use Output L: L im, R co tieng"),pkL<1e-4&&pkR>0.01);
   st.setPinkEnabled(false,-48);st.setGenerator(0,1000,-20);
   check(U("Doi loai Generator sau tat khong tu bat"),!st.pinkEnabled()&&!st.gen.on.load());}
- {AudioEngine g;const double nan=std::numeric_limits<double>::quiet_NaN();
+ {auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;const double nan=std::numeric_limits<double>::quiet_NaN();
   const double inf=std::numeric_limits<double>::infinity();
   g.setGenerator(99,inf,100);
   check(U("setGenerator kẹp type/freq/level cực trị"),
@@ -622,7 +626,7 @@ bool audioBackendSelfTest(juce::String& log){
          g.generatorCrestDb()>59&&std::abs(g.generatorLevelDb()+60.1)<0.05);}
   { // Hold WAV: chinh tay tang dan di theo tung buoc, cho canh bao
     // giu nguyen, Pink -24 xac nhan go hold dung -24.
-   AudioEngine h;h.config.input.inputChannels=2;h.setActiveEngineCounts(1,1);
+   auto hOwned=std::make_unique<AudioEngine>(); AudioEngine& h=*hOwned;h.config.input.inputChannels=2;h.setActiveEngineCounts(1,1);
    h.setGenerator(0,1000,-30);h.setPinkEnabled(true,-30);
    h.setWav(std::vector<float>(4800,0.25f),48000);h.setGenerator(5,1000,0);
    bool held=h.generatorHoldActive()&&std::abs(h.generatorLevelDb()+30)<0.01;
@@ -653,7 +657,7 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Stop ep tat Generator, giu muc yeu cau"),
         !g.pinkEnabled()&&!g.gen.on.load()&&g.generatorRequestedLevelDb()==0);}
  { // Nguyen 28/12: -3 tat/bat lai khong roi ve -48; +/- lien tuc
-   AudioEngine g;g.config.input.inputChannels=2;g.setActiveEngineCounts(1,1);
+   auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;g.config.input.inputChannels=2;g.setActiveEngineCounts(1,1);
    g.setGenerator(2,1000,-3);g.setPinkEnabled(true,-3);
    const int n=512;std::vector<float> in(n,0),oL(n),oR(n);
    auto rmsBlocks=[&](int blocks){double e=0;long cnt=0;
@@ -697,7 +701,7 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Validate identity khớp danh sách qua"),
         validateStreamConfig(c,listed).isEmpty());}
  // Khai mono ma callback bao stereo (nhan doi): van mono that
- {AudioEngine m;m.setActiveEngineCounts(1,1);
+ {auto mOwned=std::make_unique<AudioEngine>(); AudioEngine& m=*mOwned;m.setActiveEngineCounts(1,1);
   m.config.input.inputChannels=1;
   const int n=8192;std::vector<float> l(n),r(n),oL(n),oR(n);
   for(int i=0;i<n;++i){l[(size_t)i]=(float)(0.2*std::sin(i*0.11));
@@ -713,13 +717,13 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Khai mono + callback stereo: Spectrum vẫn chạy"),
         m.spectrum(6,0).valid);
   // Khai stereo ma callback mono: cung mono
-  AudioEngine s2;s2.setActiveEngineCounts(1,1);
+  auto s2Owned=std::make_unique<AudioEngine>(); AudioEngine& s2=*s2Owned;s2.setActiveEngineCounts(1,1);
   s2.config.input.inputChannels=2;
   s2.process(l.data(),r.data(),oL.data(),oR.data(),n,0.0,1);
   check(U("Khai stereo + callback mono: mono, TF invalid"),
         s2.inputIsMono()&&s2.inputChannelsActual()==1&&!s2.tfUsable(0));}
  // Trim +24 qua muc: gioi han cuoi +/-0.99 sau trim, khong vo loa
- {AudioEngine g;g.config.input.inputChannels=2;
+ {auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;g.config.input.inputChannels=2;
   g.setGenerator(2,1000,-6);g.setPinkEnabled(true,-6);
   g.setGeneratorOutputMask(3);g.setOutputTrimDb(0,24);g.setOutputTrimDb(1,24);
   const int n=8192;std::vector<float> in(n,0),oL(n),oR(n);
@@ -733,7 +737,7 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Trim +24 tran crest: peak duoi tran, khong dua limiter xen"),
         fin&&peak<=0.99f&&!limited&&g.meters().outPeakL.load()<=0.99f);}
  // Sanitize: vao NaN/inf + trim cuc tri khong lam hong meter/scope/ra
- {AudioEngine g;g.config.input.inputChannels=2;g.setActiveEngineCounts(1,1);
+ {auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;g.config.input.inputChannels=2;g.setActiveEngineCounts(1,1);
   g.setGenerator(2,1000,-20);g.setPinkEnabled(true,-20);
   g.setOutputTrimDb(0,24);g.setOutputTrimDb(1,-24);
   const int n=8192;std::vector<float> l(n),r(n),oL(n),oR(n);

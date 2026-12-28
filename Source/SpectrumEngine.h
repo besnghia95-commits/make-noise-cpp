@@ -19,7 +19,9 @@ class SpectrumEngine{
 public:
  void prepare(int sampleRate);
  void push(const float* mono,int frames); // audio thread
- SpectrumFrame compute(int bandsPerOctave,int fft=8192); // 3,6,12,24,48 ; UI thread
+ // updatePeakHold=false: khung phu (chong hu co dinh 1/12 Oct) khong
+ // duoc reset/decay peak-hold cua khung hien thi Oct khac.
+ SpectrumFrame compute(int bandsPerOctave,int fft=8192,bool updatePeakHold=true); // 3,6,12,24,48 ; UI thread
  void resetPeak();
  std::string goldenSelfTest(); // sine 1kHz -20dBFS peak
  int sampleRate() const {return sr;}

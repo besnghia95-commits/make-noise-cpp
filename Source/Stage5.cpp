@@ -1,4 +1,5 @@
 #include "Stage5.h"
+#include <memory>
 #include "SpectrumEngine.h"
 #include <limits>
 namespace mn {
@@ -116,9 +117,15 @@ bool stage5SelfTest(juce::String& log){
           &&near(clampGenLevelDbForType(0,7),-4.8,0.01),
           "Yeu cau 0: RMS that Pink -12.1 Sine -3.11 Vuong -0.1 SMPTE -4.8");
       {double v=-99;chk(parseGenLevelDb("0 dB",v)&&v==0
+          &&parseGenLevelDb("0",v)&&v==0
+          &&parseGenLevelDb("-0.5",v)&&v==-0.5
           &&!parseGenLevelDb("",v)&&!parseGenLevelDb("abc",v)
-          &&parseGenLevelDb("-48",v)&&v==-48,
-          "O muc 0 hop le, trong/sai ve -48 khong thanh 0");}
+          &&parseGenLevelDb("-48",v)&&v==-48
+          &&!parseGenLevelDb("+5",v)&&!parseGenLevelDb("0x10",v)
+          &&!parseGenLevelDb("5",v)&&!parseGenLevelDb("5 dB",v)
+          &&!parseGenLevelDb("0.5",v)&&!parseGenLevelDb("1e2",v)
+          &&!parseGenLevelDb("1 0",v)&&!parseGenLevelDb("inf",v),
+          "O muc 0/am hop le, trong/sai/duong/hex ve -48 khong thanh 0");}
       chk(effectiveTrimDb(-6,2,24)<3.0&&effectiveTrimDb(-48,0,24)==24
           &&effectiveTrimDb(-12.1,0,24)<=0.01,
           "Tran trim theo crest, muc nho van trim +24");
@@ -131,12 +138,48 @@ bool stage5SelfTest(juce::String& log){
       // toi -20 khong mo Trim day dau ra len -10; Vuong can xac
       // nhan rieng dang Vuong.
       double confTrim=genOutputDbCrest(-30,genCrestDb(0),10);
-      chk(!genConfirmedAllows(0,0,genCrestDb(0),10,confTrim,false)
-          &&genConfirmedAllows(-30,0,genCrestDb(0),10,confTrim,false)
-          &&!genConfirmedAllows(-30,0,genCrestDb(0),20,confTrim,false)
-          &&!genConfirmedAllows(-30,3,genCrestDb(3),0,0,false)
-          &&genConfirmedAllows(-30,3,genCrestDb(3),0,0,true),
-          "Xac nhan Trim/muc khong mo cheo, Vuong xac nhan rieng"); }
+      chk(!genConfirmedAllows(0,0,genCrestDb(0),10,confTrim,-1e9)
+          &&genConfirmedAllows(-30,0,genCrestDb(0),10,confTrim,-1e9)
+          &&!genConfirmedAllows(-30,0,genCrestDb(0),20,confTrim,-1e9)
+          &&!genConfirmedAllows(-30,3,genCrestDb(3),0,0,-1e9)
+          &&genConfirmedAllows(-30,3,genCrestDb(3),0,0,0),
+          "Xac nhan Trim/muc khong mo cheo, Vuong xac nhan rieng");
+      // Electro v4-1: Pink da xac nhan dau ra -20, doi Vuong cung
+      // RMS -20 van chua xac nhan Vuong -> canh bao rieng. Vuong da
+      // xac nhan -20, Pink xac nhan len -12 khong mo Vuong -12.
+      chk(genConfirmedAllows(-20,0,genCrestDb(0),0,-20,-1e9)
+          &&!genConfirmedAllows(-20,3,genCrestDb(3),0,-20,-1e9)
+          &&genSquareUnconfirmed(-20,genCrestDb(3),0,-1e9)
+          &&genConfirmedAllows(-20,3,genCrestDb(3),0,-20,-20)
+          &&!genConfirmedAllows(-12,3,genCrestDb(3),0,-12,-20)
+          &&genSquareUnconfirmed(-12,genCrestDb(3),0,-20)
+          // Dang Vuong -20, tang Trim +5 len -15 vuot tran Vuong
+          // -20 (du duoi tran chung -12) van canh bao; ha/giu Trim
+          // hoac Pink thi khong.
+          &&genSquareTrimUnconfirmed(3,-20,0,5,-20)
+          &&!genSquareTrimUnconfirmed(3,-20,5,5,-20)
+          &&!genSquareTrimUnconfirmed(3,-20,5,0,-20)
+          &&!genSquareTrimUnconfirmed(0,-20,0,5,-20),
+          "Pink xac nhan -20 doi Vuong cung RMS van canh bao rieng, Vuong tran rieng theo muc");
+      // Electro v4-3: dang pending/hold chi doi freq (muc/loai giu
+      // nguyen, ke ca yeu cau cu 0 dang hold) thi khong tao lai
+      // pending 0; doi muc/loai that hoac khong pending/hold thi
+      // di duong canh bao thuong.
+      chk(genFreqOnlyWhilePendingOrHold(true,0,0,5,5)
+          &&genFreqOnlyWhilePendingOrHold(true,-48,-48,0,0)
+          &&!genFreqOnlyWhilePendingOrHold(true,0,-30,5,5)
+          &&!genFreqOnlyWhilePendingOrHold(true,0,0,3,5)
+          &&!genFreqOnlyWhilePendingOrHold(false,0,0,5,5),
+          "Pending/hold doi freq khong tao lai pending muc 0 cu, doi muc/loai van canh bao"); }
+    { // Electro v5: tran Trim HIEU DUNG khong tho; crest>96 khong kep.
+      double confEff=genTrimOutputDb(-12.1,genCrestDb(0),24);
+      chk(near(effectiveTrimDbForActualRms(-12.1,genCrestDb(0),24),0,0.01)
+          &&near(confEff,-12.1,0.01)
+          &&!genConfirmedAllows(0,2,genCrestDb(2),24,confEff,-1e9)
+          &&!genConfirmedAllows(0,5,0.0,24,confEff,-1e9)
+          &&near(sanitizeGenCrestDb(120.0),120.0,0.01)
+          &&near(clampGenLevelDbForCrest(0,120.0),-120.1,0.01),
+          "Tran Trim hieu dung -12.1 khong mo Sine/WAV 0, crest 120 khong kep 96"); }
     { // Sine yeu cau 0: RMS that -3.11 sau crest, peak khong xen.
       Generator g;g.type=2;g.freq=1000;g.levelDb=0;g.on=true;
       double e=0,peak=0;for(int i=0;i<96000;++i){float v=g.next(sr);
@@ -162,6 +205,63 @@ bool stage5SelfTest(juce::String& log){
         if(i>=24000){e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}}
       chk(w.crestForType(5)<0.01&&near(10*std::log10(e/24000),-0.1,0.2)
           &&peak<=0.991,"WAV crest 0 RMS callback -0.1 khop nhan, khong -12.1"); }
+    { // Electro v4-2: WAV crest cao dang phat (cached), nap WAV crest
+      // 0 moi: crestForType la ban moi nhung Trim tran phai theo
+      // cached dang phat va loai sap chuyen, lay crest lon hon.
+      Generator w;w.type=5;w.levelDb=-20;w.on=true;
+      std::vector<float> hi(4800,0.01f);hi[0]=1.0f; // crest ~35 dB
+      w.setWavData(hi,sr);
+      for(int i=0;i<4800;++i)w.next(sr); // cached = ban crest cao
+      double cachedCrest=w.activeCachedCrestDb();
+      w.setWavData(std::vector<float>(4800,0.25f),sr); // ban moi crest 0, chua next
+      double trimCrest=genTrimCrestDb(w.activeCachedCrestDb(),
+                                      w.crestForType(0)); // sap chuyen Pink 12
+      chk(cachedCrest>30&&w.crestForType(5)<0.01
+          &&near(w.activeCachedCrestDb(),cachedCrest,0.01)
+          &&near(trimCrest,cachedCrest,0.01)
+          &&genTrimCrestDb(0,20)==20&&genTrimCrestDb(20,0)==20
+          // RMS hold theo cached: peak sat tran, Trim +24 bi tran ~0;
+          // neu dung crest moi 0 thi Trim duoc +24 day peak xen.
+          &&effectiveTrimDbForCrest(-0.1-cachedCrest,trimCrest,24)<=0.01
+          &&effectiveTrimDbForCrest(-0.1-cachedCrest,w.crestForType(5),24)>20,
+          "Trim tran theo crest WAV cached dang phat + loai sap chuyen, lay lon hon");
+      // Electro v7: UI tran Trim dung cung crest cached callback
+      // (genTrimCrestDb(activeCached, crest loai dich)) chu khong
+      // crest WAV moi nap rieng; callback chay tiep thi cached
+      // chuyen sang ban moi va crest cong bo cap nhat theo.
+      double uiTrimCrest=genTrimCrestDb(w.activeCachedCrestDb(),
+                                        w.crestForType(5));
+      chk(near(uiTrimCrest,cachedCrest,0.01)
+          &&effectiveTrimDbForActualRms(-0.1-cachedCrest,uiTrimCrest,24)<=0.01,
+          "UI Trim crest khop cached callback, khong lech WAV moi nap crest thap");
+      for(int i=0;i<4800;++i)w.next(sr);
+      chk(w.activeCachedCrestDb()<0.01,
+          "Callback chuyen WAV moi thi crest cached cong bo cap nhat crest thap");
+      // Electro v8: tat han + nap WAV crest thap: crest tinh Play
+      // la crest dich thap, yeu cau 0 dau ra -0,1 vuot tran xac
+      // nhan cu -12,1 nen phai canh bao lai, khong an theo cached.
+      double offCrest=genTrimCrestDbForState(cachedCrest,0.0,false);
+      chk(offCrest<0.01
+          &&near(genTrimCrestDbForState(cachedCrest,0.0,true),cachedCrest,0.01)
+          &&genNeedsWarningCrest(0,5,offCrest,0)
+          &&!genConfirmedAllows(0,5,offCrest,0,-12.1,-1e9)
+          &&near(genOutputDbCrest(0,offCrest,0),-0.1,0.01),
+          "Tat nap WAV crest thap Play 0 canh bao lai, khong an cached cu");
+      { Generator off;off.type=5;off.levelDb=-20;off.on=true;
+        off.setWavData(hi,sr);
+        for(int i=0;i<4800;++i)off.next(sr);
+        off.on=false;
+        for(int i=0;i<48000&&off.audible();++i)off.next(sr);
+        off.setWavData(std::vector<float>(4800,0.25f),sr);
+        off.next(sr); // im lang: dong bo cached sang ban moi
+        chk(!off.audible()&&off.activeCachedCrestDb()<0.01,
+            "Tat han dong bo crest cached sang WAV moi nap crest thap"); }
+      chk(genFreqOnlyCancelsTrimPending(true,0,0,5,5)
+          &&genFreqOnlyCancelsTrimPending(true,-48,-48,0,0)
+          &&!genFreqOnlyCancelsTrimPending(false,0,0,5,5)
+          &&!genFreqOnlyCancelsTrimPending(true,0,-30,5,5)
+          &&!genFreqOnlyCancelsTrimPending(true,0,0,3,5),
+          "Freq-only huy pending Trim, doi muc/loai hoac khong pending thi khong"); }
     // SPL: A/C/Z, Fast/Slow, Leq/percentile, Cal Offset cong that
     { SplMeter m; m.weight=1; m.fast=true; m.calOffset=94.0;
       std::vector<double> band{-20}, hz{1000};
@@ -177,7 +277,7 @@ bool stage5SelfTest(juce::String& log){
       z.update(band,hz,0.05,[](double){return 0.0;});
       chk(near(z.current,-10,0.6),"SPL Z + CalOffset 10"); }
     // Scope trigger + ring khong cap phat khi push
-    { ScopeRing ring; std::vector<float> l(8192),r(8192);
+    { auto ringOwned=std::make_unique<ScopeRing>(); ScopeRing& ring=*ringOwned; std::vector<float> l(8192),r(8192);
       for(int i=0;i<8192;++i){l[(size_t)i]=(float)std::sin(i*2*3.14159265*100/48000.0);r[(size_t)i]=-l[(size_t)i];}
       ring.push(l.data(),r.data(),8192);
       auto w=ring.window(2048,0.0,true);
@@ -278,7 +378,7 @@ bool stage5SelfTest(juce::String& log){
       chk(g.on.load()&&!g.sweepDone.load()&&10*std::log10(e/48000)>-23,
           "Reset qua co + bat lai: sweep chay lai tu dau"); }
     { // Scope mono: R=0 that, polarity chua ro thay vi corr 1 gia
-      ScopeRing ring; std::vector<float> l(8192);
+      auto ringOwned=std::make_unique<ScopeRing>(); ScopeRing& ring=*ringOwned; std::vector<float> l(8192);
       for(int i=0;i<8192;++i)l[(size_t)i]=(float)(0.1*std::sin(i*0.13));
       ring.pushMono(l.data(),8192);
       auto w=ring.window(8192,0.0,false);
@@ -332,7 +432,7 @@ bool stage5SelfTest(juce::String& log){
       chk(std::isfinite(m.percentile(inf))&&std::isfinite(m.percentile(-50)),
           "SPL percentile cuc tri kep, khong UB"); }
     { // Scope sanitize NaN/inf thanh 0
-      ScopeRing ring; std::vector<float> l(1024,0.1f),r(1024,-0.1f);
+      auto ringOwned=std::make_unique<ScopeRing>(); ScopeRing& ring=*ringOwned; std::vector<float> l(1024,0.1f),r(1024,-0.1f);
       l[100]=std::numeric_limits<float>::quiet_NaN();
       r[101]=std::numeric_limits<float>::infinity();
       ring.push(l.data(),r.data(),1024);

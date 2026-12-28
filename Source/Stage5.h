@@ -21,15 +21,22 @@ inline constexpr double genDefaultLevelDb=-48.0;
 inline double clampGenLevelDb(double db){
     if(!std::isfinite(db)) return genDefaultLevelDb;
     return juce::jlimit(-60.0,0.0,db);}
-// Parse o muc chat: trong/chu sai -> -48 (khong thanh 0 cao nhat);
-// "0"/"0 dB" hop le la muc yeu cau 0.
+// Parse o muc chat: trong/chu sai/duong -> -48 (khong thanh 0 cao
+// nhat); chi "0"/"0 dB" hop le la muc yeu cau 0, am hop le toi -60.
 inline bool parseGenLevelDb(const juce::String& text,double& out){
     auto t=text.trim().toLowerCase();
     if(t.endsWith("db"))t=t.dropLastCharacters(2).trim();
     if(t.isEmpty())return false;
+    // Khong nhan "+5"/"0x10"/"1 0": strtod doc hex/dau duong thanh
+    // muc cao roi kep 0 nguy hiem; o muc chi so thap phan co dau tru.
+    if(t.startsWithChar('+')||t.containsChar('x')||t.containsChar(' ')
+       ||t.containsChar('\t'))return false;
     auto* begin=t.toRawUTF8(); char* end=nullptr;
     double v=std::strtod(begin,&end);
     if(end==begin||*end!='\0'||!std::isfinite(v))return false;
+    // Electro v6: "5"/"5 dB"/"0.5"/"1e2" khong dau cong van la muc
+    // duong vuot tran 0; tu choi de noi goi ve -48, khong kep thanh 0.
+    if(v>0.0)return false;
     out=clampGenLevelDb(v); return true;}
 inline double clampGenFreqHz(double hz){
     if(!std::isfinite(hz)) return 1000.0;
@@ -54,11 +61,11 @@ inline constexpr double genPeakCeilingDb=-0.1;
 inline double clampGenLevelDbForType(double db,int type){
     return juce::jmin(clampGenLevelDb(db),
                        genPeakCeilingDb-genCrestDb(type));}
-// Crest that khong kep 24: WAV xung hep crest 40-60 dB, kep 24 lam
-// RMS/nhan cao hon that va peak xen. Tran 96 chi chan so vo ly/NaN;
-// RMS that co the duoi -60 de peak van <=-0,1 dBFS.
+// Crest that khong kep 24/96: WAV xung rat hep crest co the >96 dB,
+// kep bat ky tran nao cung lam RMS/nhan cao hon that va peak xen.
+// Chi chan am/NaN; RMS that co the rat thap de peak <=-0,1 dBFS.
 inline double sanitizeGenCrestDb(double crestDb){
-    return std::isfinite(crestDb)?juce::jlimit(0.0,96.0,crestDb):12.0;}
+    return std::isfinite(crestDb)?juce::jmax(0.0,crestDb):12.0;}
 inline double clampGenLevelDbForCrest(double db,double crestDb){
     return juce::jmin(clampGenLevelDb(db),
                        genPeakCeilingDb-sanitizeGenCrestDb(crestDb));}
@@ -74,6 +81,16 @@ inline double effectiveTrimDbForCrest(double levelDb,double crestDb,double trimD
     double room=genPeakCeilingDb-clampGenLevelDbForCrest(levelDb,crestDb)
                 -sanitizeGenCrestDb(crestDb);
     return juce::jlimit(-24.0,juce::jmin(24.0,room),clampTrimDb(trimDb));}
+// Trim HIEU DUNG theo RMS THAT dang phat (da sau crest/hold): room
+// = tran peak - (RMS+crest). Xac nhan Trim chi ghi dau ra hieu dung
+// nay; ghi RMS+Trim THO (+24) thanh tran +11,9 mo duong doi Sine/
+// WAV crest thap muc 0 khong canh bao (Electro v5).
+inline double effectiveTrimDbForActualRms(double actualRmsDb,double crestDb,
+                                          double trimDb){
+    double room=genPeakCeilingDb-actualRmsDb-sanitizeGenCrestDb(crestDb);
+    return juce::jlimit(-24.0,juce::jmin(24.0,room),clampTrimDb(trimDb));}
+inline double genTrimOutputDb(double actualRmsDb,double crestDb,double trimDb){
+    return actualRmsDb+effectiveTrimDbForActualRms(actualRmsDb,crestDb,trimDb);}
 // Canh bao theo RMS that sau crest + Trim ra lon nhat: tang Trim
 // khong vong qua canh bao nhu chi xet muc o UI.
 inline bool genNeedsWarningCrest(double levelDb,int type,double crestDb,
@@ -91,14 +108,62 @@ inline bool genCrossesWarningCrest(double oldLevel,int oldType,double oldCrest,
 // Xac nhan chi mo dung tran dau ra da xac nhan (RMS that+Trim) va
 // dung dang Vuong neu da xac nhan Vuong: xac nhan Trim khong mo
 // muc 0, xac nhan muc khong mo Trim cao hon tran da xac nhan.
+// Vuong co tran xac nhan RIENG theo muc (confirmedSquareOutDb):
+// Pink da xac nhan -20 doi Vuong cung RMS -20 van phai canh bao
+// rieng; Vuong da xac nhan -20 roi Pink xac nhan len -12 thi Vuong
+// -12 van phai canh bao lai, khong an theo tran RMS chung.
 inline double genOutputDbCrest(double levelDb,double crestDb,double trimDb){
     return clampGenLevelDbForCrest(levelDb,crestDb)
            +effectiveTrimDbForCrest(levelDb,crestDb,trimDb);}
+inline bool genSquareUnconfirmed(double levelDb,double crestDb,
+                                 double trimDb,double confirmedSquareOutDb){
+    return genOutputDbCrest(levelDb,crestDb,trimDb)
+           >confirmedSquareOutDb+0.01;}
+// Tang Trim khi dang Vuong day dau ra vuot tran Vuong da xac nhan
+// (du van duoi tran RMS chung cua Pink) cung phai canh bao rieng.
+inline bool genSquareTrimUnconfirmed(int type,double actualRmsDb,
+        double oldTrimDb,double newTrimDb,double confirmedSquareOutDb){
+    return clampGenType(type)==3&&newTrimDb>oldTrimDb+0.01
+        &&actualRmsDb+newTrimDb>confirmedSquareOutDb+0.01;}
 inline bool genConfirmedAllows(double levelDb,int type,double crestDb,
                                double trimDb,double confirmedOutDb,
-                               bool confirmedSquare){
+                               double confirmedSquareOutDb){
     return genOutputDbCrest(levelDb,crestDb,trimDb)<=confirmedOutDb+0.01
-        &&(clampGenType(type)!=3||confirmedSquare);}
+        &&(clampGenType(type)!=3
+           ||!genSquareUnconfirmed(levelDb,crestDb,trimDb,
+                                   confirmedSquareOutDb));}
+// Tran Trim theo crest LON HON giua WAV dang phat that (cached o
+// callback) va loai sap chuyen: nap WAV crest thap moi khong duoc
+// thay crest cached crest cao dang phat lam Trim day peak xen.
+inline double genTrimCrestDb(double activeCachedCrestDb,double wantCrestDb){
+    return juce::jmax(sanitizeGenCrestDb(activeCachedCrestDb),
+                      sanitizeGenCrestDb(wantCrestDb));}
+// Electro v8: khi da TAT/im lang, crest cached cua WAV cu khong con
+// la tieng dang phat; lay max cached cao lam Play yeu cau 0 voi WAV
+// crest thap moi tinh dau ra -12,1 (an theo tran da xac nhan cu) va
+// bo canh bao, trong khi RMS that -0,1. Chi khi dang phat/con fade
+// moi lay max cached+dich; tat han thi dung dung crest dich.
+inline double genTrimCrestDbForState(double activeCachedCrestDb,
+        double wantCrestDb,bool playingOrFading){
+    return playingOrFading
+        ?genTrimCrestDb(activeCachedCrestDb,wantCrestDb)
+        :sanitizeGenCrestDb(wantCrestDb);}
+// Dang pending canh bao/hold RMS ma chi doi tan so (muc yeu cau va
+// loai giu nguyen): chi doi tan so, khong tao lai pending nguy hiem
+// muc yeu cau cu (vd WAV hold yeu cau 0 RMS giu -30, doi freq khong
+// phai xac nhan tang len 0). Doi muc/loai that thi khong vao day.
+inline bool genFreqOnlyWhilePendingOrHold(bool pendingOrHold,
+        double wantLevelDb,double curLevelDb,int wantType,int curType){
+    return pendingOrHold
+        &&std::abs(wantLevelDb-curLevelDb)<=0.01
+        &&clampGenType(wantType)==clampGenType(curType);}
+// Freq-only phai huy CA pending Trim (Electro v7): hop Trim cu khoa
+// theo phien cu, doi tan so xong ma de hop song thi xac nhan Trim
+// ap len phien moi. Chi freq-only + dang pending Trim moi huy.
+inline bool genFreqOnlyCancelsTrimPending(bool trimPending,
+        double wantLevelDb,double curLevelDb,int wantType,int curType){
+    return trimPending&&genFreqOnlyWhilePendingOrHold(true,
+        wantLevelDb,curLevelDb,wantType,curType);}
 inline bool genCrossesWarning(double oldLevel,int oldType,
                               double newLevel,int newType,
                               double oldTrimDb=0.0,double newTrimDb=0.0){
@@ -164,6 +229,21 @@ struct Generator {
         auto d=wavData.load(std::memory_order_acquire);
         return d?sanitizeGenCrestDb(d->crestDb):12.0;}
     int activeTypeValue() const{return activeType;} // chi callback/process doc
+    // Crest cua loai DANG phat that o callback: WAV lay crest ban
+    // cached dang phat, KHONG lay crest WAV moi nap (wavData) chua
+    // chuyen sang. Callback cong bo qua atomic de UI doc cung gia
+    // tri callback dung cho tran Trim, khong doc cachedWav (shared_ptr
+    // callback so huu) tu UI thread gay race/lech crest (Electro v7).
+    std::atomic<double> activeCachedCrestAtomic{12.0};
+    std::atomic<bool> audibleAtomic{false}; // dang phat hoac con fade ra
+    bool audible() const{return audibleAtomic.load(std::memory_order_acquire);}
+    double activeCachedCrestDb() const{
+        return sanitizeGenCrestDb(activeCachedCrestAtomic.load(
+            std::memory_order_acquire));}
+    void publishActiveCachedCrest(){ // chi callback goi
+        double c=(clampGenType(activeType)!=5)?genCrestDb(activeType)
+            :(cachedWav?sanitizeGenCrestDb(cachedWav->crestDb):12.0);
+        activeCachedCrestAtomic.store(c,std::memory_order_release);}
     std::shared_ptr<const WavData> cachedWav; // chi callback so huu
     uint64_t cachedWavGen=0; size_t wavPos=0;   // chi callback so huu
     void setWavData(std::vector<float> s,double rate){
@@ -198,14 +278,23 @@ struct Generator {
         phase=0;sweepT=0;bpLow=bpBand=0;pink.reset(42);
         pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
         rng=22222;wavPos=0;curGain=0;
-        activeType=clampGenType(type.load());pendingType=-1; }
+        activeType=clampGenType(type.load());pendingType=-1;
+        publishActiveCachedCrest(); }
     static double crestDb(int t){return genCrestDb(t);} // peak-RMS
     float next(double sr){
         if(!std::isfinite(sr)||sr<=0) return 0.0f;
         ensureCoeffs(sr);
         applyPendingReset();
         bool isOn=on.load();
-        if(!isOn&&curGain<1e-6){activeType=clampGenType(type.load());pendingType=-1;return 0.0f;}
+        if(!isOn&&curGain<1e-6){activeType=clampGenType(type.load());pendingType=-1;
+            // Tat han: dong bo cached sang WAV moi nap luc tat, crest
+            // cong bo la crest ban sap phat, khong giu crest cu.
+            uint64_t wg=wavGen.load(std::memory_order_acquire);
+            if(wg!=cachedWavGen){cachedWavGen=wg;
+                cachedWav=wavData.load(std::memory_order_acquire);wavPos=0;}
+            audibleAtomic.store(false,std::memory_order_release);
+            publishActiveCachedCrest();return 0.0f;}
+        audibleAtomic.store(isOn||curGain>=1e-6,std::memory_order_release);
         int wantType=clampGenType(type.load());
         if(wantType!=activeType){
             if(!isOn||curGain<1e-4){activeType=wantType;pendingType=-1;}
@@ -226,6 +315,7 @@ struct Generator {
         auto crestCb=[this](int t){return clampGenType(t)==5
             ?(cachedWav?sanitizeGenCrestDb(cachedWav->crestDb):12.0)
             :genCrestDb(t);};
+        publishActiveCachedCrest(); // UI tran Trim doc dung ban dang phat
         double crest=juce::jmax(crestCb(activeType),crestCb(wantType));
         double lv=juce::jmin(clampGenLevelDb(levelDb.load()),
                              genPeakCeilingDb-sanitizeGenCrestDb(crest));

@@ -60,6 +60,17 @@ public:
  double generatorLevelDb() const {return gen.levelDb.load();} // RMS that
  double generatorRequestedLevelDb() const {return genRequestedLevelDb.load();}
  double generatorCrestDb() const {return crestDbForType(gen.type.load());}
+ // Crest tran Trim DUNG CHUNG callback + UI: lon hon giua ban WAV
+ // cached dang phat that va loai sap chuyen. UI dung crestDbForType
+ // (WAV moi nap crest thap) rieng thi nhan/canh bao/xac nhan Trim
+ // lech callback dang tran theo cached crest cao (Electro v7).
+ double generatorTrimCrestDbForType(int t) const {
+   // Dang phat/con fade: max cached+dich. Da tat han: crest dich
+   // that (WAV moi nap crest thap), khong an tran xac nhan cu.
+   return genTrimCrestDbForState(gen.activeCachedCrestDb(),
+       crestDbForType(t),(pinkOn.load()&&gen.on.load())||gen.audible());}
+ double generatorTrimCrestDb() const {
+   return generatorTrimCrestDbForType(gen.type.load());}
  // Chi bao sweep xong cua dung epoch dang cho: Play moi/Stop sau khi
  // sweep xong tang epoch nen timer cu khong tat duoc luot phat moi.
  bool sweepFinished(){
@@ -129,12 +140,19 @@ public:
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);if(fr.bandDb[i]>-119.999)fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size()&&fr.peakDb[i]>-119.999)fr.peakDb[i]+=w==1?a:c; } // sentinel -120 khong bi nang thanh nang luong
  return fr;}
+ // Khung do chong hu CO DINH: 1/12 Oct, FFT8192, Z (khong A/C), tho
+ // truoc mic-correction/Averaging hien thi. Doi Oct/Weighting/Avg/FFT
+ // tren giao dien khong doi nguong -18dB cua detector. Khong cham
+ // peak-hold hien thi (updatePeakHold=false).
+ SpectrumFrame feedbackSpectrum(int idx=0){
+  return spectrumEngines[idx&3].compute(12,8192,false);}
  void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
  bool isOpen() const {return backend!=nullptr;}
  bool deviceLost() const {return backend&&backend->deviceLost();}
  const StreamConfig& openConfig() const {return config;}
+ uint64_t streamGeneration() const {return streamGen.load();}
 private:
  friend bool audioBackendSelfTest(juce::String&);
  void process(const float*,const float*,float*,float*,int,double,int,bool discontinuity=false);
@@ -143,7 +161,7 @@ private:
  std::atomic<bool> pinkOn{false}; std::atomic<uint64_t> genEpoch{0};
  std::atomic<double> polCorr{0};
  std::atomic<int> actualInputChannels{0}; std::atomic<bool> seenCallback{false};
- std::atomic<bool> streamRunning{false};
+ std::atomic<bool> streamRunning{false}; std::atomic<uint64_t> streamGen{0};
  std::atomic<int> inUseMask{3},outUseMask{3};
  std::atomic<uint64_t> tfGeneration{0}; uint64_t appliedTfGen=0; bool wasStereo=false;
  // Timestamp callback: ky vong don dieu theo frames block truoc;

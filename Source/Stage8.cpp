@@ -1163,91 +1163,395 @@ XoverResult autoCrossover(const AlignPosition& pos, const AlignConfig& cfg) {
 }
 
 // --- Chong hu ---
+namespace {
+// Bien dt chat: dt khong huu han/<=0 la khung loi, bo qua han (khong
+// xac nhan, khong gia han, khong lam gia). dt lon la khoang trong that:
+// van lam gia/xoa dau theo thoi gian troi (kep 10s de tranh tran so),
+// nhung khong duoc cong don thoi gian ben qua khoang trong do.
+constexpr double kFbEps = 1e-9;
+// Muc band dBFS vat ly: cong suat dai <= tong RMS^2, mau clip vuot
+// 1.0 cung chi vai dB. +240dB la du lieu hong, khong phai hu that:
+// loai o/muc vuot +12dB thay vi bao do gia.
+constexpr double kFbMaxLevelDb = 12.0;
+constexpr size_t kFbMaxCandidates = 32;
+bool fbLevelOk(double db) { return finiteIn(db, -240.0, kFbMaxLevelDb); }
+bool fbDtValid(double dtSec) { return std::isfinite(dtSec) && dtSec > 0.0; }
+double fbAgeDt(double dtSec) { return std::min(dtSec, 10.0); }
+} // namespace
 void FeedbackDetector::reset() {
     candidates_.clear(); confirmed_.clear(); hasPrevMedian_ = false;
 }
 void FeedbackDetector::tick(double dtSec) {
-    if (!finiteIn(dtSec, 0.0, 10.0)) dtSec = 0.0;
-    for (auto& c : candidates_) c.sinceSeenSec += dtSec;
+    if (!fbDtValid(dtSec)) return;
+    // Trang thai noi bo hong (hz/muc NaN-Inf-ngoai dai) bi loai ngay,
+    // khong de log2(hz hong) lam sai gan/hold.
     candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
-        [](const Candidate& c) { return c.sinceSeenSec > 1.0; }),
+        [](const Candidate& c) {
+            return !finiteIn(c.hz, 10.0, 24000.0) || !fbLevelOk(c.levelDb)
+                || !finiteIn(c.prominenceDb, 0.0, 252.0)
+                || !finiteIn(c.sustainedSec, 0.0, 3600.0)
+                || !finiteIn(c.sinceSeenSec, 0.0, 3600.0); }),
         candidates_.end());
-    for (auto& m : confirmed_) { m.ageSec += dtSec; m.sinceSeenSec += dtSec; }
     confirmed_.erase(std::remove_if(confirmed_.begin(), confirmed_.end(),
-        [](const FeedbackMark& m) { return m.sinceSeenSec > 6.0; }),
+        [](const FeedbackMark& m) {
+            return !finiteIn(m.hz, 10.0, 24000.0) || !fbLevelOk(m.levelDb)
+                || !finiteIn(m.sinceSeenSec, 0.0, 3600.0); }),
+        confirmed_.end());
+    const double dt = fbAgeDt(dtSec);
+    for (auto& c : candidates_) {
+        c.sinceSeenSec += dt;
+        if (c.sinceSeenSec > kFeedbackGapSec + kFbEps) {
+            c.sustainedSec = 0.0; c.seenPrevFrame = false;
+        }
+    }
+    candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
+        [](const Candidate& c) { return c.sinceSeenSec > 1.0 + kFbEps; }),
+        candidates_.end());
+    for (auto& m : confirmed_) { m.ageSec += dt; m.sinceSeenSec += dt; }
+    confirmed_.erase(std::remove_if(confirmed_.begin(), confirmed_.end(),
+        [](const FeedbackMark& m) {
+            return m.sinceSeenSec > kFeedbackHoldSec + kFbEps; }),
         confirmed_.end());
 }
 void FeedbackDetector::update(const SpectrumFrame& frame, double dtSec) {
-    if (!finiteIn(dtSec, 0.0, 10.0)) dtSec = 0.0;
+    if (!fbDtValid(dtSec)) return; // dt=0/am/NaN/Inf: khong doi trang thai
+    const double dt = fbAgeDt(dtSec);
     if (!frame.valid || frame.bandDb.size() < 7
-        || frame.bandDb.size() != frame.centerHz.size()) { tick(dtSec); return; }
-    for (size_t i = 0; i < frame.bandDb.size(); ++i)
-        if (!finiteIn(frame.bandDb[i], -240.0, 240.0)
-            || !finiteIn(frame.centerHz[i], 1.0, 100000.0)
-            || (i > 0 && !(frame.centerHz[i] > frame.centerHz[i - 1])))
-            { tick(dtSec); return; }
-    std::vector<double> sorted = frame.bandDb;
+        || frame.bandDb.size() != frame.centerHz.size()
+        || frame.bandDb.size() > 4096) { tick(dtSec); return; }
+    // Sanitize centerHz/bandDb theo tung o: o NaN/Inf/<=0/ngoai dai
+    // vat ly (10-24000Hz) hoac khong tang nghiem ngat bi BO, khong
+    // lam hong ca khung va khong lam gia dau oan. Chi khi con <7 o
+    // sach moi coi la khung loi (tick).
+    std::vector<double> cleanHz, cleanDb;
+    std::vector<int> cleanIdx; // chi so o goc: phat hien lo du lieu
+    for (size_t i = 0; i < frame.bandDb.size(); ++i) {
+        const double hz = frame.centerHz[i], db = frame.bandDb[i];
+        if (!finiteIn(hz, 10.0, 24000.0) || !fbLevelOk(db))
+            continue;
+        if (!cleanHz.empty() && !(hz > cleanHz.back())) continue;
+        cleanHz.push_back(hz); cleanDb.push_back(db);
+        cleanIdx.push_back((int)i);
+    }
+    // Hai o sach chi la lang gieng that khi lien tiep o goc va gan
+    // nhau (khung detector 1/12 Oct: buoc ~0,083). Qua lo (o hong bi
+    // bo) khong gom plateau, khong suy prominence/noi suy Hz.
+    auto adjacent = [&](int a, int b) {
+        return cleanIdx[(size_t)b] == cleanIdx[(size_t)a] + (b - a)
+            && std::log2(cleanHz[(size_t)b] / cleanHz[(size_t)a])
+                   <= 0.25 * (b - a);
+    };
+    // Prominence dinh don duoc phep thieu MOT o lang gieng (o hong)
+    // mien tong span hep; noi suy Hz thi khong (duoi).
+    auto nearSpan = [&](int a, int b) {
+        return cleanIdx[(size_t)b] - cleanIdx[(size_t)a] <= (b - a) + 1
+            && std::log2(cleanHz[(size_t)b] / cleanHz[(size_t)a]) <= 0.5;
+    };
+    if (cleanDb.size() < 7) { tick(dtSec); return; }
+    std::vector<double> sorted = cleanDb;
     std::sort(sorted.begin(), sorted.end());
     const double median = sorted[sorted.size() / 2];
     const double medianDrop = hasPrevMedian_ ? prevMedianDb_ - median : 0.0;
-    struct Peak { double hz, level, prominence; };
-    std::vector<Peak> peaks;
-    const int n = (int)frame.bandDb.size();
-    for (int i = 2; i < n - 2; ++i) {
-        const double level = frame.bandDb[(size_t)i];
-        if (level < -70.0) continue;
-        const double neigh = (frame.bandDb[(size_t)i - 2] + frame.bandDb[(size_t)i - 1]
-                            + frame.bandDb[(size_t)i + 1] + frame.bandDb[(size_t)i + 2]) / 4.0;
-        const double prominence = level - neigh;
-        // Dinh hep: cao hon lang gieng >=7dB va cao hon nen chung >=10dB.
-        if (prominence >= 7.0 && level - median >= 10.0
-            && level >= frame.bandDb[(size_t)i - 1]
-            && level >= frame.bandDb[(size_t)i + 1])
-            peaks.push_back({frame.centerHz[(size_t)i], level, prominence});
-    }
-    std::sort(peaks.begin(), peaks.end(),
-              [](const Peak& a, const Peak& b) { return a.prominence > b.prominence; });
-    if (peaks.size() > 8) peaks.resize(8);
-    for (auto& c : candidates_) {
-        c.sinceSeenSec += dtSec;
-        // Dinh ngat quang (hat/nhac ngan lap lai) khong duoc cong don:
-        // mat dinh qua 0.12s thi tinh lai thoi gian ben tu dau.
-        if (c.sinceSeenSec > 0.12) { c.sustainedSec = 0.0; c.seenPrevFrame = false; }
-    }
-    for (auto& p : peaks) {
-        Candidate* match = nullptr;
-        for (auto& c : candidates_)
-            if (std::abs(std::log2(p.hz / c.hz)) < 1.0 / 6.0) { match = &c; break; }
-        if (!match) {
-            candidates_.push_back({p.hz, p.level, p.prominence, 0.0, 0.0, p.level, false});
-            match = &candidates_.back();
+    struct Peak { double hz, level, prominence; int idx; };
+    std::vector<Peak> rawPeaks;
+    const int n = (int)cleanDb.size();
+    // Cao nguyen (plateau) CHUOI: run o ke nhau muc gan bang nhau
+    // (lech <=0,25dB/o, tong lech <=0,5dB) va >=-18dB la MOT dinh
+    // vat ly du run dai hon 1/6 octave. Gom ca run, Hz la trung
+    // binh nhan cua run, prominence do voi o NGOAI run. Khong gom
+    // thi hai dau run thanh hai dau, o giua khong qua cua hep.
+    std::vector<bool> inPlateau((size_t)n, false);
+    for (int i = 0; i < n;) {
+        if (!feedbackIsRed(cleanDb[(size_t)i])) { ++i; continue; }
+        int j = i;
+        double lo = cleanDb[(size_t)i], hi = cleanDb[(size_t)i];
+        while (j + 1 < n && feedbackIsRed(cleanDb[(size_t)j + 1])
+               && adjacent(j, j + 1)
+               && std::abs(cleanDb[(size_t)j + 1] - cleanDb[(size_t)j]) <= 0.25
+               && std::max(hi, cleanDb[(size_t)j + 1])
+                      - std::min(lo, cleanDb[(size_t)j + 1]) <= 0.5) {
+            ++j;
+            lo = std::min(lo, cleanDb[(size_t)j]);
+            hi = std::max(hi, cleanDb[(size_t)j]);
         }
+        if (j > i) {
+            // Tam plateau theo trong so cong suat (o cao hon keo Hz
+            // ve phia no), khong chi trung binh nhan mu.
+            double logSum = 0.0, wSum = 0.0;
+            for (int k = i; k <= j; ++k) {
+                const double w = std::pow(10.0, cleanDb[(size_t)k] / 10.0);
+                logSum += w * std::log2(cleanHz[(size_t)k]); wSum += w;
+            }
+            // Phai tut ca HAI phia run: mep doc cua tieng rong (mot
+            // phia thap, mot phia van do) khong phai dinh hep, du
+            // trung binh lang gieng lam prominence du 7dB.
+            double leftSum = 0.0, rightSum = 0.0; int leftCnt = 0, rightCnt = 0;
+            for (int k = i - 2; k < i; ++k)
+                if (k >= 0 && adjacent(k, i)) { leftSum += cleanDb[(size_t)k]; ++leftCnt; }
+            for (int k = j + 1; k <= j + 2; ++k)
+                if (k < n && adjacent(j, k)) { rightSum += cleanDb[(size_t)k]; ++rightCnt; }
+            const double prominence = (leftCnt >= 2 && rightCnt >= 2)
+                ? hi - std::max(leftSum / leftCnt, rightSum / rightCnt) : 0.0;
+            if (prominence >= 7.0 && hi - median >= 10.0) {
+                // Chi plateau DUOC NHAN moi chan vong dinh don; plateau
+                // bi loai (prominence thieu) khong duoc nuot dinh that
+                // nam trong run khoi vong kiem tra don.
+                for (int k = i; k <= j; ++k) inPlateau[(size_t)k] = true;
+                rawPeaks.push_back({std::pow(2.0, logSum / wSum),
+                                    hi, prominence, (i + j) / 2});
+            }
+        }
+        i = j + 1;
+    }
+    for (int i = 2; i < n - 2; ++i) {
+        if (inPlateau[(size_t)i]) continue;
+        const double level = cleanDb[(size_t)i];
+        if (!feedbackIsRed(level)) continue; // duoi -18dB: khong bao/gia han
+        // Lang gieng phai gan that (o sach bi bo tao lo hong lon thi
+        // khong suy prominence qua lo).
+        if (!nearSpan(i - 2, i) || !nearSpan(i, i + 2))
+            continue;
+        const double leftAvg = (cleanDb[(size_t)i - 2] + cleanDb[(size_t)i - 1]) / 2.0;
+        const double rightAvg = (cleanDb[(size_t)i + 1] + cleanDb[(size_t)i + 2]) / 2.0;
+        // Prominence theo phia CAO hon: bin do tren mep doc tieng
+        // rong khong thanh dinh chi vi phia thap keo trung binh xuong.
+        const double prominence = level - std::max(leftAvg, rightAvg);
+        // Dinh hep: cao hon lang gieng >=7dB va cao hon nen chung >=10dB.
+        // Tieng rong du >=-18dB cung khong qua duoc cua nay.
+        if (prominence >= 7.0 && level - median >= 10.0
+            && level >= cleanDb[(size_t)i - 1]
+            && level >= cleanDb[(size_t)i + 1]) {
+            // Noi suy parabol tren log-freq tu 3 o quanh dinh: Hz
+            // that nam giua hai tam o thi dau/notch phai theo do,
+            // khong nhay theo tam o. Dinh kep trong khoang lang
+            // gieng, muc noi suy kep [level, level+3] va tran vat ly.
+            const double x0 = std::log2(cleanHz[(size_t)i - 1]);
+            const double x1 = std::log2(cleanHz[(size_t)i]);
+            const double x2 = std::log2(cleanHz[(size_t)i + 1]);
+            const double y0 = cleanDb[(size_t)i - 1], y2 = cleanDb[(size_t)i + 1];
+            const double den = (x0 - x1) * (x0 - x2) * (x1 - x2);
+            double vx = x1, vy = level;
+            // Lang gieng qua lo du lieu: khong noi suy vao lo, giu
+            // Hz o that.
+            if (adjacent(i - 1, i) && adjacent(i, i + 1)
+                && std::abs(den) > 1e-12) {
+                const double a = (x2 * (level - y0) + x1 * (y0 - y2)
+                                  + x0 * (y2 - level)) / den;
+                const double b = (x2 * x2 * (y0 - level)
+                                  + x1 * x1 * (y2 - y0)
+                                  + x0 * x0 * (level - y2)) / den;
+                if (a < -1e-9) {
+                    vx = std::min(x2, std::max(x0, -b / (2.0 * a)));
+                    const double c = level - a * x1 * x1 - b * x1;
+                    vy = a * vx * vx + b * vx + c;
+                }
+            }
+            vy = std::min(kFbMaxLevelDb,
+                          std::min(level + 3.0, std::max(level, vy)));
+            rawPeaks.push_back({std::pow(2.0, vx), vy, prominence, i});
+        }
+    }
+    std::sort(rawPeaks.begin(), rawPeaks.end(),
+              [](const Peak& a, const Peak& b) { return a.prominence > b.prominence; });
+    if (rawPeaks.size() > 64) rawPeaks.resize(64); // tran cung dinh tho
+    // Gom cum: cac o dinh trong 1/6 octave la MOT dinh vat ly (cao
+    // nguyen/plateau), chi giu o noi nhat. Khong de mot dinh cong don
+    // thoi gian ben nhieu lan trong cung mot khung.
+    std::vector<Peak> peaks;
+    for (auto& p : rawPeaks) {
+        bool clustered = false;
+        for (auto& q : peaks)
+            if (std::abs(std::log2(p.hz / q.hz)) < kFeedbackMatchOct) {
+                clustered = true; break;
+            }
+        if (!clustered) peaks.push_back(p);
+        if (peaks.size() >= 8) break;
+    }
+    // Lam gia ung vien truoc khi gan: khoang trong >0.12s cat dut
+    // thoi gian ben, ke ca khi dinh van xuat hien o khung nay.
+    for (auto& c : candidates_) {
+        c.sinceSeenSec += dt;
+        if (c.sinceSeenSec > kFeedbackGapSec + kFbEps) {
+            c.sustainedSec = 0.0; c.seenPrevFrame = false;
+        }
+    }
+    // Gan dinh<->ung vien MOT-MOT TOI UU (khong tham lam): toi da
+    // so cap ghep truoc, tong khoang cach nho nhat sau. Tham lam
+    // gan nhat truoc co the cuop ung vien duy nhat cua dinh khac,
+    // lam dau/ung vien do het han oan du van con dinh that.
+    // Min-cost max-flow nho (<=8 dinh, ung vien/dau it): tang dan
+    // tung cap theo duong ngan nhat (SPFA) cho toi da cap + chi
+    // phi toi thieu cho so cap do.
+    auto optimalPairs = [](const std::vector<double>& aHz,
+                           const std::vector<double>& bHz) {
+        // Tran cung: ung vien phinh (dt nho, dinh xoay nhanh) khong
+        // duoc lam flow/DP treo hay tran chi so. Chi ghep 32x32 dau
+        // (dinh da <=8, dau <=8, ung vien da cat o duoi).
+        const int A = std::min((int)aHz.size(), 32);
+        const int B = std::min((int)bHz.size(), 32);
+        std::vector<int> aToB(aHz.size(), -1);
+        if (A == 0 || B == 0) return aToB;
+        // Node: 0=source, 1..A, A+1..A+B, A+B+1=sink
+        const int N = A + B + 2, SRC = 0, SNK = N - 1;
+        struct Edge { int to, rev, cap; double cost; };
+        std::vector<std::vector<Edge>> g((size_t)N);
+        auto addEdge = [&](int u, int v, double cost) {
+            g[(size_t)u].push_back({v, (int)g[(size_t)v].size(), 1, cost});
+            g[(size_t)v].push_back({u, (int)g[(size_t)u].size() - 1, 0, -cost});
+        };
+        for (int i = 0; i < A; ++i) addEdge(SRC, 1 + i, 0.0);
+        for (int j = 0; j < B; ++j) addEdge(1 + A + j, SNK, 0.0);
+        for (int i = 0; i < A; ++i)
+            for (int j = 0; j < B; ++j) {
+                if (!finiteIn(aHz[(size_t)i], 10.0, 24000.0)
+                    || !finiteIn(bHz[(size_t)j], 10.0, 24000.0)) continue;
+                const double d = std::abs(std::log2(aHz[(size_t)i] / bHz[(size_t)j]));
+                if (d < kFeedbackMatchOct) addEdge(1 + i, 1 + A + j, d);
+            }
+        const double INF = 1e100;
+        for (;;) {
+            std::vector<double> dist((size_t)N, INF);
+            std::vector<int> prevNode((size_t)N, -1), prevEdge((size_t)N, -1);
+            std::vector<bool> inQ((size_t)N, false);
+            dist[SRC] = 0.0;
+            std::vector<int> q{ SRC }; inQ[SRC] = true;
+            while (!q.empty()) {
+                const int u = q.front(); q.erase(q.begin());
+                inQ[(size_t)u] = false;
+                for (int ei = 0; ei < (int)g[(size_t)u].size(); ++ei) {
+                    const Edge& e = g[(size_t)u][(size_t)ei];
+                    if (e.cap > 0 && dist[(size_t)u] + e.cost < dist[(size_t)e.to] - 1e-12) {
+                        dist[(size_t)e.to] = dist[(size_t)u] + e.cost;
+                        prevNode[(size_t)e.to] = u;
+                        prevEdge[(size_t)e.to] = ei;
+                        if (!inQ[(size_t)e.to]) { q.push_back(e.to); inQ[(size_t)e.to] = true; }
+                    }
+                }
+            }
+            if (dist[SNK] >= INF / 2) break; // het cap ghep duoc
+            for (int v = SNK; v != SRC; v = prevNode[(size_t)v]) {
+                Edge& e = g[(size_t)prevNode[(size_t)v]][(size_t)prevEdge[(size_t)v]];
+                e.cap -= 1;
+                g[(size_t)v][(size_t)e.rev].cap += 1;
+            }
+        }
+        for (int i = 0; i < A; ++i)
+            for (auto& e : g[(size_t)(1 + i)])
+                if (e.to > A && e.to < SNK && e.cap == 0
+                    && g[(size_t)e.to][(size_t)e.rev].cap == 1)
+                    aToB[(size_t)i] = e.to - 1 - A;
+        return aToB;
+    };
+    if (candidates_.size() > kFbMaxCandidates) {
+        std::sort(candidates_.begin(), candidates_.end(),
+            [](const Candidate& a, const Candidate& b) {
+                if ((a.sinceSeenSec == 0.0) != (b.sinceSeenSec == 0.0))
+                    return a.sinceSeenSec == 0.0;
+                return a.prominenceDb > b.prominenceDb; });
+        candidates_.resize(kFbMaxCandidates);
+    }
+    std::vector<double> peakHz, candHz;
+    for (auto& p : peaks) peakHz.push_back(p.hz);
+    for (auto& c : candidates_) candHz.push_back(c.hz);
+    const std::vector<int> peakToCand = optimalPairs(peakHz, candHz);
+    for (size_t i = 0; i < peaks.size(); ++i) {
+        const Peak& p = peaks[i];
+        size_t ci;
+        if (peakToCand[i] >= 0) {
+            ci = (size_t)peakToCand[i];
+        } else {
+            candidates_.push_back({p.hz, p.level, p.prominence,
+                                   0.0, 0.0, p.level, false});
+            ci = candidates_.size() - 1;
+        }
+        Candidate& match = candidates_[ci];
         // Ring-out: nen chung sut nhanh ma dinh sut cham hon han.
-        if (medianDrop >= 8.0 && (match->levelDb - p.level) <= medianDrop - 6.0)
-            match->ringOut = true;
-        match->hz = p.hz; match->levelDb = p.level;
-        match->prominenceDb = p.prominence;
+        if (medianDrop >= 8.0 && (match.levelDb - p.level) <= medianDrop - 6.0)
+            match.ringOut = true;
+        match.hz = p.hz; match.levelDb = p.level;
+        match.prominenceDb = p.prominence;
         // Khung dau tien chi danh dau thay dinh; tu khung ke tiep moi
-        // cong dt, nen 0.6s la thoi gian ben that, khong som mot khung.
-        if (match->seenPrevFrame) match->sustainedSec += dtSec;
-        match->seenPrevFrame = true;
-        match->sinceSeenSec = 0.0;
+        // cong dt (dt<=0.12s vi khoang trong lon hon da cat o tren),
+        // nen 0.6s la thoi gian ben that, khong som mot khung.
+        if (match.seenPrevFrame) match.sustainedSec += dt;
+        match.seenPrevFrame = true;
+        match.sinceSeenSec = 0.0;
     }
     for (auto& c : candidates_) if (c.sinceSeenSec > 0.0) c.seenPrevFrame = false;
     candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
-        [](const Candidate& c) { return c.sinceSeenSec > 1.0; }),
+        [](const Candidate& c) { return c.sinceSeenSec > 1.0 + kFbEps; }),
         candidates_.end());
+    // Tran cung SAU khi them ung vien moi: dinh xoay nhanh khong
+    // phinh danh sach qua 32. Giu ung vien dang thay/da ben lau/
+    // prominence cao, bo ung vien cu yeu truoc.
+    if (candidates_.size() > kFbMaxCandidates) {
+        std::stable_sort(candidates_.begin(), candidates_.end(),
+            [](const Candidate& a, const Candidate& b) {
+                const bool aSeen = a.sinceSeenSec == 0.0;
+                const bool bSeen = b.sinceSeenSec == 0.0;
+                if (aSeen != bSeen) return aSeen;
+                if (a.sustainedSec != b.sustainedSec)
+                    return a.sustainedSec > b.sustainedSec;
+                return a.prominenceDb > b.prominenceDb;
+            });
+        candidates_.resize(kFbMaxCandidates);
+    }
     prevMedianDb_ = median; hasPrevMedian_ = true;
-    // Xac nhan hu khi dinh ben >=0.6s (v0628), toi da 8 notch.
-    for (auto& m : confirmed_) { m.ageSec += dtSec; m.sinceSeenSec += dtSec; }
-    for (auto& c : candidates_) {
-        if (c.sustainedSec < 0.6 || c.sinceSeenSec > 0.0) continue; // chi khi dinh con thay khung nay
+    // Lam gia + XOA dau het hold TRUOC khi gia han: dinh xuat hien lai
+    // sau khoang trong >3s khong duoc hoi sinh dau da het han, phai
+    // ben lai du 0.6s moi xac nhan lai.
+    for (auto& m : confirmed_) { m.ageSec += dt; m.sinceSeenSec += dt; }
+    confirmed_.erase(std::remove_if(confirmed_.begin(), confirmed_.end(),
+        [](const FeedbackMark& m) {
+            return m.sinceSeenSec > kFeedbackHoldSec + kFbEps; }),
+        confirmed_.end());
+    // Gia han/cap nhat dau: CHI ung vien dinh hep >=-18dB da ben du
+    // 0.6s (vong xac nhan duoi). Dinh hep THOANG QUA (1 vai khung),
+    // duoi -18dB hay tieng rong deu khong doi Hz/muc/notch, khong gia
+    // han; dau giu nguyen roi tat dung sau 3s.
+    std::vector<double> markHz;
+    std::vector<bool> markClaimed(confirmed_.size(), false);
+    // Xac nhan hu khi dinh ben >=0.6s, toi da 8 notch. Ung vien<->dau
+    // mot-mot; ung vien nam trong vung dau da bi ung vien khac chiem
+    // khung nay thi khong tao dau trung.
+    std::vector<double> confCandHz;
+    std::vector<size_t> confCandIdx;
+    for (size_t i = 0; i < candidates_.size(); ++i) {
+        const Candidate& c = candidates_[i];
+        if (c.sustainedSec < kFeedbackSustainSec - kFbEps
+            || c.sinceSeenSec > 0.0 || !feedbackIsRed(c.levelDb)) continue;
+        confCandHz.push_back(c.hz); confCandIdx.push_back(i);
+    }
+    if (confCandIdx.size() > 16) {
+        std::vector<size_t> ord(confCandIdx.size());
+        for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+        std::sort(ord.begin(), ord.end(), [&](size_t a, size_t b) {
+            return candidates_[confCandIdx[a]].prominenceDb
+                 > candidates_[confCandIdx[b]].prominenceDb; });
+        std::vector<double> hz2; std::vector<size_t> idx2;
+        for (size_t i = 0; i < 16; ++i) {
+            hz2.push_back(confCandHz[ord[i]]); idx2.push_back(confCandIdx[ord[i]]); }
+        confCandHz = hz2; confCandIdx = idx2;
+    }
+    markHz.clear();
+    for (auto& m : confirmed_) markHz.push_back(m.hz);
+    const std::vector<int> candToMark = optimalPairs(confCandHz, markHz);
+    for (size_t k = 0; k < confCandIdx.size(); ++k) {
+        const Candidate& c = candidates_[confCandIdx[k]];
         FeedbackMark* mark = nullptr;
-        for (auto& m : confirmed_)
-            if (std::abs(std::log2(c.hz / m.hz)) < 1.0 / 6.0) { mark = &m; break; }
-        if (!mark) {
-            if (confirmed_.size() >= 8) continue;
+        if (candToMark[k] >= 0) {
+            if (markClaimed[(size_t)candToMark[k]]) continue;
+            mark = &confirmed_[(size_t)candToMark[k]];
+            markClaimed[(size_t)candToMark[k]] = true;
+        } else {
+            bool nearExisting = false;
+            for (auto& m : confirmed_)
+                if (std::abs(std::log2(c.hz / m.hz)) < kFeedbackMatchOct) {
+                    nearExisting = true; break;
+                }
+            if (nearExisting || confirmed_.size() >= 8) continue;
             confirmed_.push_back(FeedbackMark());
+            markClaimed.push_back(true);
             mark = &confirmed_.back();
             mark->ageSec = 0.0;
         }
@@ -1256,14 +1560,12 @@ void FeedbackDetector::update(const SpectrumFrame& frame, double dtSec) {
         mark->notchGainDb = -juce::jlimit(3.0, 12.0, c.prominenceDb * 0.7);
         mark->notchQ = juce::jlimit(8.0, 30.0, 4.0 + c.prominenceDb);
         mark->sinceSeenSec = 0.0;
+        mark->redAlert = feedbackIsRed(mark->levelDb);
         mark->ringOut = mark->ringOut || c.ringOut;
         mark->confidence = juce::jlimit(0.0, 1.0,
             0.4 + c.prominenceDb / 40.0 + (c.ringOut ? 0.3 : 0.0)
             + std::min(0.2, c.sustainedSec / 10.0));
     }
-    confirmed_.erase(std::remove_if(confirmed_.begin(), confirmed_.end(),
-        [](const FeedbackMark& m) { return m.sinceSeenSec > 6.0; }),
-        confirmed_.end());
 }
 
 // --- Preset / bao cao ---
@@ -1365,7 +1667,10 @@ bool alignSessionParse(const juce::String& text,
 juce::String feedbackNotchCsv(const std::vector<FeedbackMark>& marks) {
     juce::String out = "hz,level_dbfs,prominence_db,notch_gain_db,notch_q,ring_out,confidence\n";
     for (auto& m : marks) {
-        if (!finiteIn(m.hz, 1.0, 100000.0)
+        // Chi xuat dau do con trong hold; dau cu/duoi -18 khong vao CSV.
+        if (!m.redAlert || !feedbackIsRed(m.levelDb)
+            || !finiteIn(m.sinceSeenSec, 0.0, kFeedbackHoldSec + 1e-9)
+            || !finiteIn(m.hz, 1.0, 100000.0)
             || !finiteIn(m.levelDb, -240.0, 240.0)
             || !finiteIn(m.prominenceDb, 0.0, 240.0)
             || !finiteIn(m.notchGainDb, -24.0, 0.0)
@@ -1716,9 +2021,9 @@ bool stage8SelfTest(juce::String& log) {
         return f;
     };
     FeedbackDetector det;
-    for (int i = 0; i < 4; ++i) det.update(specWithPeak(-25, -50), 0.05); // 0.2s
+    for (int i = 0; i < 4; ++i) det.update(specWithPeak(-16, -50), 0.05); // 0.2s
     check(det.marks().empty(), U("chống hú: đỉnh thoáng qua chưa báo"));
-    for (int i = 0; i < 12; ++i) det.update(specWithPeak(-25, -50), 0.05); // +0.6s
+    for (int i = 0; i < 12; ++i) det.update(specWithPeak(-16, -50), 0.05); // +0.6s
     log += "GOLDEN chonghu marks=" + juce::String((int)det.marks().size());
     if (!det.marks().empty())
         log += " hz=" + juce::String(det.marks()[0].hz, 0)
@@ -1729,19 +2034,24 @@ bool stage8SelfTest(juce::String& log) {
           && det.marks()[0].notchGainDb <= -3.0 && det.marks()[0].notchQ >= 8.0,
           U("chống hú: đỉnh hẹp bền -> dấu Hz + notch đề xuất"));
     // Ring-out: nen sut 20dB, dinh chi sut 3dB.
-    det.update(specWithPeak(-28, -70), 0.05);
+    det.update(specWithPeak(-19 + 4, -70), 0.05); // dinh -15, van >=-18
     check(!det.marks().empty() && det.marks()[0].ringOut,
           U("chống hú: Ring-out khi nền sụt, đỉnh còn kéo dài"));
-    // Mo dan sau 6s khong con dinh.
-    for (int i = 0; i < 130; ++i) det.update(specWithPeak(-70, -70), 0.05);
-    check(det.marks().empty(), U("chống hú: dấu mờ dần/xóa sau 6s hết hú"));
+    // Hold 3s: mat dinh van giu dau/Hz, qua 3s moi tat.
+    const double heldHz = det.marks().empty() ? 0.0 : det.marks()[0].hz;
+    for (int i = 0; i < 59; ++i) det.update(specWithPeak(-70, -70), 0.05); // 2,95s
+    check(det.marks().size() == 1 && det.marks()[0].hz == heldHz
+              && det.marks()[0].redAlert,
+          U("chống hú: mất đỉnh vẫn giữ đỏ + Hz trong 3s"));
+    for (int i = 0; i < 3; ++i) det.update(specWithPeak(-70, -70), 0.05); // >3s
+    check(det.marks().empty(), U("chống hú: quá 3s hết đỉnh thì tắt dấu đỏ"));
     // Nhac rong: dinh khong hep (lang gieng cung cao) -> khong bao.
     FeedbackDetector det2;
     SpectrumFrame broad; broad.valid = true;
     for (int i = 0; i <= 60; ++i) {
         const double hz = 20.0 * std::pow(1000.0, i / 60.0);
         broad.centerHz.push_back(hz);
-        broad.bandDb.push_back(-30.0 - 6.0 * std::abs(std::log2(hz / 1000.0)));
+        broad.bandDb.push_back(-12.0 - 6.0 * std::abs(std::log2(hz / 1000.0)));
         broad.peakDb.push_back(broad.bandDb.back());
     }
     for (int i = 0; i < 30; ++i) det2.update(broad, 0.05);
@@ -1754,7 +2064,7 @@ bool stage8SelfTest(juce::String& log) {
             const double hz = 20.0 * std::pow(1000.0, i / 120.0);
             double db = -55.0;
             for (double ph : peakHz)
-                if (std::abs(std::log2(hz / ph)) < 0.03) db = -24.0;
+                if (std::abs(std::log2(hz / ph)) < 0.03) db = -16.0;
             f.centerHz.push_back(hz); f.bandDb.push_back(db); f.peakDb.push_back(db);
         }
         return f;
@@ -1764,14 +2074,368 @@ bool stage8SelfTest(juce::String& log) {
     check(detMulti.marks().empty(), U("chống hú: 0,5s chưa đủ bền 0,6s"));
     for (int i = 0; i < 3; ++i) detMulti.update(specWithPeaks({630.0, 2500.0}), 0.05);
     check(detMulti.marks().size() == 2, U("chống hú: nhiều đỉnh bền cùng báo"));
-    for (int i = 0; i < 130; ++i) detMulti.update(specWithPeaks({}), 0.05);
-    check(detMulti.marks().empty(), U("chống hú: nhiều dấu hết hú thì xóa"));
+    for (int i = 0; i < 59; ++i) detMulti.update(specWithPeaks({}), 0.05);
+    check(detMulti.marks().size() == 2,
+          U("chống hú: nhiều dấu cùng giữ Hz trong 3s"));
+    for (int i = 0; i < 3; ++i) detMulti.update(specWithPeaks({}), 0.05);
+    check(detMulti.marks().empty(), U("chống hú: nhiều dấu quá 3s thì tắt"));
     FeedbackDetector detBurst;
     for (int burst = 0; burst < 4; ++burst) {
         for (int i = 0; i < 4; ++i) detBurst.update(specWithPeaks({1000.0}), 0.05);
         for (int i = 0; i < 4; ++i) detBurst.update(specWithPeaks({}), 0.05);
     }
     check(detBurst.marks().empty(), U("chống hú: đỉnh ngắn lặp lại không cộng dồn"));
+    // Bien nguong do Nguyen chot: -18,1 khong do; dung -18 va -17,9 do.
+    for (double lvl : {-18.1, -18.0, -17.9}) {
+        FeedbackDetector detEdge;
+        for (int i = 0; i < 16; ++i) detEdge.update(specWithPeak(lvl, -50), 0.05);
+        if (lvl < -18.0)
+            check(detEdge.marks().empty(),
+                  U("chống hú: -18,1 dB dưới ngưỡng, không báo đỏ giả"));
+        else
+            check(detEdge.marks().size() == 1 && detEdge.marks()[0].redAlert
+                      && std::abs(detEdge.marks()[0].levelDb - lvl) < 1e-9,
+                  lvl == -18.0 ? U("chống hú: đúng -18 dB báo đỏ")
+                               : U("chống hú: -17,9 dB báo đỏ"));
+        if (lvl == -18.0) {
+            const double edgeHz = detEdge.marks()[0].hz;
+            for (int i = 0; i < 59; ++i)
+                detEdge.update(specWithPeak(-18.1, -50), 0.05); // 2,95s
+            check(detEdge.marks().size() == 1
+                      && detEdge.marks()[0].hz == edgeHz
+                      && detEdge.marks()[0].levelDb == -18.0,
+                  U("chống hú: tụt dưới -18 dB vẫn giữ đỏ + Hz 3s"));
+            // Dinh moi phai ben lai du 0.6s moi cap nhat muc/hold;
+            // mot khung thoang qua khong nhay notch (test rieng duoi).
+            for (int i = 0; i < 14; ++i)
+                detEdge.update(specWithPeak(-17.0, -50), 0.05);
+            check(detEdge.marks().size() == 1
+                      && detEdge.marks()[0].levelDb == -17.0
+                      && detEdge.marks()[0].sinceSeenSec == 0.0,
+                  U("chống hú: đỉnh bền mới cập nhật mức + tính lại hold 3s"));
+            for (int i = 0; i < 59; ++i)
+                detEdge.update(specWithPeak(-70, -50), 0.05);
+            check(detEdge.marks().size() == 1,
+                  U("chống hú: hold tính lại từ đỉnh mới, chưa tắt sớm"));
+            for (int i = 0; i < 3; ++i)
+                detEdge.update(specWithPeak(-70, -50), 0.05);
+            check(detEdge.marks().empty(),
+                  U("chống hú: quá 3s từ đỉnh mới thì tắt"));
+        }
+    }
+    // Electro KHONG DAT: duoi -18/tieng rong khong gia han, mot dinh
+    // mot dau, bien dt chat.
+    {
+        // Dinh hep tut xuong -18,1 van con do noi: khong cap nhat
+        // Hz/muc, khong gia han, tat dung sau hold 3s.
+        FeedbackDetector d;
+        for (int i = 0; i < 16; ++i) d.update(specWithPeak(-16, -50), 0.05);
+        const double hz0 = d.marks().empty() ? 0.0 : d.marks()[0].hz;
+        for (int i = 0; i < 59; ++i) d.update(specWithPeak(-18.1, -50), 0.05);
+        check(d.marks().size() == 1 && d.marks()[0].hz == hz0
+                  && d.marks()[0].levelDb == -16.0,
+              U("chống hú: đỉnh -18,1 dB không cập nhật/gia hạn dấu"));
+        for (int i = 0; i < 2; ++i) d.update(specWithPeak(-18.1, -50), 0.05);
+        check(d.marks().empty(),
+              U("chống hú: đỉnh dưới -18 dB giữ dấu tối đa 3s rồi tắt"));
+        // Tieng rong -12 dB (bang gan dau >=-18, khong dinh hep):
+        // khong giu dau vo han.
+        FeedbackDetector dBroad;
+        for (int i = 0; i < 16; ++i) dBroad.update(specWithPeak(-16, -50), 0.05);
+        SpectrumFrame loud; loud.valid = true;
+        for (int i = 0; i <= 60; ++i) {
+            loud.centerHz.push_back(20.0 * std::pow(1000.0, i / 60.0));
+            loud.bandDb.push_back(-12.0);
+            loud.peakDb.push_back(-12.0);
+        }
+        for (int i = 0; i < 60; ++i) dBroad.update(loud, 0.05); // dung 3,0s
+        check(dBroad.marks().size() == 1
+                  && dBroad.marks()[0].levelDb == -16.0,
+              U("chống hú: tiếng rộng không cập nhật mức, giữ đúng 3s"));
+        dBroad.update(loud, 0.05);
+        check(dBroad.marks().empty(),
+              U("chống hú: tiếng rộng >=-18 dB không giữ dấu vô hạn"));
+        // Dinh hep THOANG QUA lech Hz/muc manh hon: khong nhay
+        // Hz/notch, khong gia han dau da xac nhan.
+        {
+            auto specPeakAt = [](double peakHz, double peakDb) {
+                SpectrumFrame f; f.valid = true;
+                for (int i = 0; i <= 120; ++i) {
+                    const double hz = 20.0 * std::pow(1000.0, i / 120.0);
+                    const double db =
+                        std::abs(std::log2(hz / peakHz)) < 0.03 ? peakDb : -55.0;
+                    f.centerHz.push_back(hz);
+                    f.bandDb.push_back(db); f.peakDb.push_back(db);
+                }
+                return f;
+            };
+            FeedbackDetector dTr;
+            for (int i = 0; i < 16; ++i) dTr.update(specPeakAt(1000, -16), 0.05);
+            const double hz0 = dTr.marks().empty() ? 0.0 : dTr.marks()[0].hz;
+            const double notch0 =
+                dTr.marks().empty() ? 0.0 : dTr.marks()[0].notchGainDb;
+            for (int i = 0; i < 20; ++i) dTr.update(specPeakAt(1000, -70), 0.05);
+            for (int i = 0; i < 3; ++i) dTr.update(specPeakAt(1100, -10), 0.05);
+            check(dTr.marks().size() == 1 && dTr.marks()[0].hz == hz0
+                      && dTr.marks()[0].levelDb == -16.0
+                      && dTr.marks()[0].notchGainDb == notch0
+                      && dTr.marks()[0].sinceSeenSec > 1.0,
+                  U("chống hú: đỉnh thoáng qua không nhảy Hz/notch, không gia hạn"));
+            for (int i = 0; i < 40; ++i) dTr.update(specPeakAt(1000, -70), 0.05);
+            check(dTr.marks().empty(),
+                  U("chống hú: sau đỉnh thoáng qua dấu vẫn tắt đúng hold 3s"));
+        }
+        // Mot dinh nam giua hai dau: chi dau gan nhat duoc cap nhat.
+        FeedbackDetector dTwo;
+        for (int i = 0; i < 16; ++i)
+            dTwo.update(specWithPeaks({630.0, 750.0}), 0.05);
+        const bool twoMarks = dTwo.marks().size() == 2;
+        const double hzA = twoMarks ? dTwo.marks()[0].hz : 0.0;
+        const double hzB = twoMarks ? dTwo.marks()[1].hz : 0.0;
+        for (int i = 0; i < 60; ++i)
+            dTwo.update(specWithPeaks({700.0}), 0.05); // 3,0s
+        int changed = 0;
+        if (twoMarks) {
+            if (dTwo.marks().size() > 0 && dTwo.marks()[0].hz != hzA) ++changed;
+            if (dTwo.marks().size() > 1 && dTwo.marks()[1].hz != hzB) ++changed;
+        }
+        check(twoMarks && dTwo.marks().size() == 2 && changed == 1,
+              U("chống hú: một đỉnh chỉ cập nhật một dấu gần nhất"));
+        dTwo.update(specWithPeaks({700.0}), 0.05);
+        check(dTwo.marks().size() == 1,
+              U("chống hú: dấu không được đỉnh gia hạn tắt sau 3s"));
+        // Cao nguyen hai o dinh ke nhau la mot dinh: khong cong don
+        // thoi gian ben hai lan moi khung.
+        SpectrumFrame plateau; plateau.valid = true;
+        for (int i = 0; i <= 100; ++i) {
+            const double hz = 100.0 * std::pow(2.0, i * 0.04);
+            const double db = (i == 83 || i == 84) ? -16.0 : -50.0;
+            plateau.centerHz.push_back(hz);
+            plateau.bandDb.push_back(db); plateau.peakDb.push_back(db);
+        }
+        FeedbackDetector dPlat;
+        for (int i = 0; i < 8; ++i) dPlat.update(plateau, 0.05); // ben 0,35s
+        check(dPlat.marks().empty(),
+              U("chống hú: cao nguyên hai ô không cộng dồn bền gấp đôi"));
+        for (int i = 0; i < 5; ++i) dPlat.update(plateau, 0.05); // ben 0,6s
+        check(dPlat.marks().size() == 1,
+              U("chống hú: cao nguyên bền đủ 0,6s chỉ một dấu"));
+        // Bien dt: 0/am/NaN/Inf bo qua; khung cach 0,2s khong cong
+        // don ben; dt lon khong xac nhan ngay, khong hoi sinh dau.
+        FeedbackDetector dDt;
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        for (double badDt : {0.0, -0.05, nan, inf})
+            for (int i = 0; i < 30; ++i)
+                dDt.update(specWithPeak(-16, -50), badDt);
+        check(dDt.marks().empty(),
+              U("chống hú: dt 0/âm/NaN/Inf không xác nhận dấu"));
+        for (int i = 0; i < 12; ++i) dDt.update(specWithPeak(-16, -50), 0.05);
+        check(dDt.marks().empty(),
+              U("chống hú: bền 0,55s chưa xác nhận"));
+        dDt.update(specWithPeak(-16, -50), 0.05); // ben dung 0,6s
+        check(dDt.marks().size() == 1,
+              U("chống hú: bền đúng 0,6s xác nhận"));
+        dDt.tick(nan); dDt.tick(0.0); dDt.tick(-1.0);
+        check(dDt.marks().size() == 1,
+              U("chống hú: tick dt lỗi không làm già dấu"));
+        dDt.tick(3.0);
+        check(dDt.marks().size() == 1,
+              U("chống hú: tick đúng 3,0s vẫn giữ dấu"));
+        dDt.tick(0.05);
+        check(dDt.marks().empty(),
+              U("chống hú: tick quá 3s tắt dấu"));
+        FeedbackDetector dGap;
+        for (int i = 0; i < 10; ++i) dGap.update(specWithPeak(-16, -50), 0.2);
+        check(dGap.marks().empty(),
+              U("chống hú: khung cách 0,2s không cộng dồn bền"));
+        FeedbackDetector dJump;
+        for (int i = 0; i < 16; ++i) dJump.update(specWithPeak(-16, -50), 0.05);
+        dJump.update(specWithPeak(-16, -50), 10.0);
+        check(dJump.marks().empty(),
+              U("chống hú: dt lớn không hồi sinh dấu đã hết hold"));
+    }
+    // Electro: gan toi uu (khong tham lam), plateau chuoi dai,
+    // sanitize centerHz tung o.
+    {
+        auto specExact = [](std::vector<double> peakOct) {
+            SpectrumFrame f; f.valid = true;
+            for (int i = -100; i <= 100; ++i) {
+                const double oct = i * 0.01;
+                const double hz = 1000.0 * std::pow(2.0, oct);
+                double db = -55.0;
+                for (double po : peakOct)
+                    if (std::abs(oct - po) < 1e-9) db = -16.0;
+                f.centerHz.push_back(hz);
+                f.bandDb.push_back(db); f.peakDb.push_back(db);
+            }
+            return f;
+        };
+        // Ung vien X=-0,01 Y=+0,16; dinh moi P1=+0,01 (gan X nhat
+        // nhung chi P1 toi duoc Y), P2=-0,16 (chi toi duoc X).
+        // Tham lam: P1 cuop X, P2 tao dau thu ba, Y het han oan.
+        // Toi uu: P2->X, P1->Y, van dung 2 dau o Hz moi.
+        FeedbackDetector dOpt;
+        for (int i = 0; i < 14; ++i) dOpt.update(specExact({-0.01, 0.16}), 0.05);
+        const bool optTwo = dOpt.marks().size() == 2;
+        for (int i = 0; i < 14; ++i) dOpt.update(specExact({0.01, -0.16}), 0.05);
+        bool optHz = dOpt.marks().size() == 2;
+        if (optHz) {
+            const double h0 = std::log2(dOpt.marks()[0].hz / 1000.0);
+            const double h1 = std::log2(dOpt.marks()[1].hz / 1000.0);
+            optHz = (std::abs(h0 - 0.01) < 0.005 && std::abs(h1 + 0.16) < 0.005)
+                 || (std::abs(h1 - 0.01) < 0.005 && std::abs(h0 + 0.16) < 0.005);
+        }
+        check(optTwo && optHz,
+              U("chống hú: gán tối ưu không cướp ứng viên, dấu không hết hạn oan"));
+        // Plateau chuoi 9 o (span 0,32 octave > 1/6): mot dau duy
+        // nhat o tam run, ben du 0,6s moi bao.
+        SpectrumFrame plat9; plat9.valid = true;
+        for (int i = 0; i <= 100; ++i) {
+            const double hz = 100.0 * std::pow(2.0, i * 0.04);
+            const double db = (i >= 80 && i <= 88) ? -16.0 : -50.0;
+            plat9.centerHz.push_back(hz);
+            plat9.bandDb.push_back(db); plat9.peakDb.push_back(db);
+        }
+        FeedbackDetector dPlat9;
+        for (int i = 0; i < 8; ++i) dPlat9.update(plat9, 0.05);
+        check(dPlat9.marks().empty(),
+              U("chống hú: plateau chuỗi dài không cộng dồn bền"));
+        for (int i = 0; i < 5; ++i) dPlat9.update(plat9, 0.05);
+        const double platCenter = 100.0 * std::pow(2.0, 84 * 0.04);
+        check(dPlat9.marks().size() == 1
+                  && std::abs(std::log2(dPlat9.marks()[0].hz / platCenter)) < 0.02,
+              U("chống hú: plateau chuỗi dài gom một dấu ở tâm"));
+        // Mep doc tieng rong: nua phai do -12dB, nua trai -50dB.
+        // Bin do o mep khong tut ca hai phia -> khong dinh/dau gia.
+        SpectrumFrame slope; slope.valid = true;
+        for (int i = 0; i <= 100; ++i) {
+            const double hz = 100.0 * std::pow(2.0, i * 0.04);
+            const double db = i >= 50 ? -12.0 : -50.0;
+            slope.centerHz.push_back(hz);
+            slope.bandDb.push_back(db); slope.peakDb.push_back(db);
+        }
+        FeedbackDetector dSlope;
+        for (int i = 0; i < 30; ++i) dSlope.update(slope, 0.05);
+        check(dSlope.marks().empty(),
+              U("chống hú: mép dốc tiếng rộng không thành đỉnh đỏ"));
+        // Ung vien phinh: dinh xoay nhanh dt nho khong treo/tran,
+        // dau van <=8.
+        FeedbackDetector dMany;
+        for (int i = 0; i < 400; ++i) {
+            SpectrumFrame f = specWithPeak(-16, -50);
+            const double shift = std::pow(2.0, (i % 40) * 0.2);
+            for (auto& hz : f.centerHz) hz *= shift;
+            dMany.update(f, 0.001);
+        }
+        check(dMany.marks().size() <= 8,
+              U("chống hú: ứng viên phình có trần, dấu không quá 8"));
+        // centerHz hong tung o (NaN/0/Inf/trung/ngoai dai) + bandDb
+        // NaN: bo o hong, dinh sach van xac nhan; o dinh centerHz
+        // NaN khong tao dau gia.
+        SpectrumFrame dirty = specWithPeak(-16, -50);
+        dirty.centerHz[3] = std::numeric_limits<double>::quiet_NaN();
+        dirty.centerHz[5] = 0.0;
+        dirty.centerHz[7] = std::numeric_limits<double>::infinity();
+        dirty.centerHz[9] = dirty.centerHz[8]; // trung, khong tang
+        dirty.centerHz[11] = 999999.0;         // ngoai dai
+        dirty.bandDb[13] = std::numeric_limits<double>::quiet_NaN();
+        FeedbackDetector dDirty;
+        for (int i = 0; i < 16; ++i) dDirty.update(dirty, 0.05);
+        check(dDirty.marks().size() == 1
+                  && std::abs(std::log2(dDirty.marks()[0].hz / 1000.0)) < 0.1,
+              U("chống hú: sanitize centerHz từng ô, đỉnh sạch vẫn báo"));
+        SpectrumFrame badPeak = specWithPeak(-70, -50);
+        badPeak.centerHz[30] = std::numeric_limits<double>::quiet_NaN();
+        badPeak.bandDb[30] = -10.0; badPeak.peakDb[30] = -10.0;
+        FeedbackDetector dBad;
+        for (int i = 0; i < 20; ++i) dBad.update(badPeak, 0.05);
+        check(dBad.marks().empty(),
+              U("chống hú: đỉnh centerHz NaN không tạo dấu giả"));
+    }
+    // Electro: noi suy Hz, plateau qua lo/loai chan dinh, tran ung
+    // vien, muc +240dB hong.
+    {
+        auto frameAt = [](const std::vector<std::pair<double,double>>& pts) {
+            SpectrumFrame f; f.valid = true;
+            for (int i = 0; i <= 100; ++i) {
+                const double hz = 100.0 * std::pow(2.0, i * 0.04);
+                double db = -50.0;
+                for (auto& pt : pts)
+                    if (std::abs(std::log2(hz / pt.first)) < 1e-9) db = pt.second;
+                f.centerHz.push_back(hz);
+                f.bandDb.push_back(db); f.peakDb.push_back(db);
+            }
+            return f;
+        };
+        const double hzC = 100.0 * std::pow(2.0, 84 * 0.04);
+        const double hzL = 100.0 * std::pow(2.0, 83 * 0.04);
+        const double hzR = 100.0 * std::pow(2.0, 85 * 0.04);
+        // Dinh lech phai (lang gieng phai cao hon trai): Hz noi suy
+        // nam giua tam o dinh va o phai, khong dung tam o.
+        FeedbackDetector dInterp;
+        auto fInterp = frameAt({{hzL, -30.0}, {hzC, -16.0}, {hzR, -20.0}});
+        for (int i = 0; i < 16; ++i) dInterp.update(fInterp, 0.05);
+        check(dInterp.marks().size() == 1
+                  && dInterp.marks()[0].hz > hzC
+                  && dInterp.marks()[0].hz < hzR
+                  && dInterp.marks()[0].levelDb >= -16.0
+                  && dInterp.marks()[0].levelDb <= -13.0,
+              U("chống hú: nội suy Hz giữa các tâm ô, không nhảy tâm ô"));
+        // Plateau qua lo: hai o do cach nhau mot o hong (NaN) khong
+        // gom thanh plateau tam o hong; dau nam o o that.
+        SpectrumFrame fHole = frameAt({{hzL, -16.0}, {hzR, -16.0}});
+        fHole.centerHz[84] = std::numeric_limits<double>::quiet_NaN();
+        FeedbackDetector dHole;
+        for (int i = 0; i < 16; ++i) dHole.update(fHole, 0.05);
+        check(dHole.marks().size() == 1
+                  && std::abs(std::log2(dHole.marks()[0].hz / hzC)) > 0.01,
+              U("chống hú: plateau không nối qua lỗ dữ liệu"));
+        // Plateau bi loai khong chan dinh don: run do ke tieng rong
+        // mot phia bi loai, nhung dinh hep that o canh van bao.
+        const double hzP = 100.0 * std::pow(2.0, 60 * 0.04);
+        auto fBlock = frameAt({{hzP, -10.0},
+            {100.0 * std::pow(2.0, 83 * 0.04), -16.0},
+            {100.0 * std::pow(2.0, 84 * 0.04), -16.0},
+            {100.0 * std::pow(2.0, 85 * 0.04), -12.0},
+            {100.0 * std::pow(2.0, 86 * 0.04), -12.0},
+            {100.0 * std::pow(2.0, 87 * 0.04), -12.0}});
+        FeedbackDetector dBlock;
+        for (int i = 0; i < 16; ++i) dBlock.update(fBlock, 0.05);
+        bool blockOk = false;
+        for (auto& m : dBlock.marks())
+            if (std::abs(std::log2(m.hz / hzP)) < 0.05) blockOk = true;
+        check(blockOk,
+              U("chống hú: plateau bị loại không chặn đỉnh hẹp thật"));
+        // Muc hong +240/+13dB: khong dau do gia; muc 0dB clip van bao.
+        for (double badLvl : {240.0, 13.0}) {
+            FeedbackDetector dBadLvl;
+            auto fBad = frameAt({{hzC, badLvl}});
+            for (int i = 0; i < 20; ++i) dBadLvl.update(fBad, 0.05);
+            check(dBadLvl.marks().empty(),
+                  U("chống hú: mức vượt trần vật lý không báo đỏ giả"));
+        }
+        FeedbackDetector dClip;
+        auto fClip = frameAt({{hzC, 0.0}});
+        for (int i = 0; i < 16; ++i) dClip.update(fClip, 0.05);
+        check(dClip.marks().size() == 1 && dClip.marks()[0].levelDb <= 12.0,
+              U("chống hú: đỉnh 0dB clip vẫn báo, mức trong trần"));
+        // Tran ung vien: dinh xoay nhanh nhieu vi tri roi dinh ben
+        // that van xac nhan, dau khong qua 8.
+        FeedbackDetector dCap;
+        for (int i = 0; i < 300; ++i) {
+            const double hz = 100.0 * std::pow(2.0, (i % 50) * 0.13);
+            dCap.update(frameAt({{hz, -16.0}}), 0.001);
+        }
+        check(dCap.marks().size() <= 8,
+              U("chống hú: ứng viên có trần cứng, dấu không quá 8"));
+        for (int i = 0; i < 16; ++i) dCap.update(fInterp, 0.05);
+        bool capOk = false;
+        for (auto& m : dCap.marks())
+            if (std::abs(std::log2(m.hz / hzC)) < 0.1) capOk = true;
+        check(capOk,
+              U("chống hú: sau ứng viên phình đỉnh bền thật vẫn báo"));
+    }
     // Preset vong tron + bao cao/export.
     auto preset = alignSessionSerialize(session, cfg);
     std::vector<AlignPosition> loaded; AlignConfig cfg2;

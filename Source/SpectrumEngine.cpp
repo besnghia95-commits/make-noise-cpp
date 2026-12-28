@@ -40,7 +40,7 @@ static void fft(std::vector<std::complex<double>>& a){
   for(int i=0;i<n;i+=len){std::complex<double> w(1,0);
    for(int j=0;j<len/2;++j){auto u=a[i+j],v=a[i+j+len/2]*w;a[i+j]=u+v;a[i+j+len/2]=u-v;w*=wl;}}}
 }
-SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSize=(fftReq==4096||fftReq==8192||fftReq==16384||fftReq==32768)?fftReq:8192;
+SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq,bool updatePeakHold){ int fftSize=(fftReq==4096||fftReq==8192||fftReq==16384||fftReq==32768)?fftReq:8192;
  SpectrumFrame fr;
  if(bandsPerOctave!=3&&bandsPerOctave!=6&&bandsPerOctave!=12&&bandsPerOctave!=24&&bandsPerOctave!=48) bandsPerOctave=48;
  // Lay fftSize mau moi nhat
@@ -107,16 +107,22 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSiz
  fr.splDbRelative=pA>0?std::max(-120.0,10*std::log10(pA)):-120;
  if(!std::isfinite(fr.splDbRelative)) fr.splDbRelative=-120;
  // Peak hold, decay cham 0.2dB/frame (~4dB/s o 20Hz). Frame loi
- // (NaN/Inf/chua du mau) khong cap nhat peak-hold.
- if(peakBands!=bandsPerOctave||peakHold.size()!=fr.bandDb.size()){
-  peakHold.assign(fr.bandDb.size(),-120.0); peakBands=bandsPerOctave;
- }
- if(finite&&w>=(uint64_t)fftSize)
-  for(size_t i=0;i<fr.bandDb.size();++i){
-   double held=std::isfinite(peakHold[i])?peakHold[i]-0.2:-120.0;
-   peakHold[i]=std::max(fr.bandDb[i],held);
+ // (NaN/Inf/chua du mau) khong cap nhat peak-hold. Khung phu chong hu
+ // (updatePeakHold=false, Oct co dinh khac hien thi) khong cham vao
+ // peakHold/peakBands, peakDb cua no chi la bandDb hien tai.
+ if(!updatePeakHold){
+  fr.peakDb=fr.bandDb;
+ }else{
+  if(peakBands!=bandsPerOctave||peakHold.size()!=fr.bandDb.size()){
+   peakHold.assign(fr.bandDb.size(),-120.0); peakBands=bandsPerOctave;
   }
- fr.peakDb=peakHold;
+  if(finite&&w>=(uint64_t)fftSize)
+   for(size_t i=0;i<fr.bandDb.size();++i){
+    double held=std::isfinite(peakHold[i])?peakHold[i]-0.2:-120.0;
+    peakHold[i]=std::max(fr.bandDb[i],held);
+   }
+  fr.peakDb=peakHold;
+ }
  fr.valid=finite&&w>=(uint64_t)fftSize;
  return fr;
 }
@@ -142,6 +148,14 @@ std::string SpectrumEngine::goldenSelfTest(){
      "SPL A tu binPow ~ RMS sine 1kHz");
  chk(std::abs(fr3.splDbRelative-fr48.splDbRelative)<0.3,
      "SPL khong doi theo Oct 1/3 vs 1/48");
+ // Khung chong hu co dinh 1/12 Oct (updatePeakHold=false) xen giua
+ // hai khung hien thi 1/48 khong reset peak-hold hien thi.
+ {auto fb=compute(12,8192,false); auto fr48b=compute(48);
+  bool peakKept=fb.valid&&fb.peakDb==fb.bandDb
+   &&fr48b.peakDb.size()==fr48.peakDb.size();
+  if(peakKept)for(size_t i=0;i<fr48.peakDb.size();++i)
+   if(fr48b.peakDb[i]<fr48.peakDb[i]-0.01)peakKept=false;
+  chk(peakKept,"khung chong hu 1/12 khong reset peak-hold 1/48");}
  // Tong nang luong dai (bo san -120) xap xi nang luong RMS: trong
  // so phan so tong=1, khong dem trung bin qua dai ke.
  double bandPow=0;

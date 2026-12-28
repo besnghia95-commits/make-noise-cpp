@@ -178,14 +178,30 @@ double metresToDelayMs(double metres, double tempC);
 
 // --- Chong hu tu dong (v0626-v0629): tu chay khi RTA nhay, khong can
 // bat/tat, khong mo hop. Dinh hep ben >=0.6s, toi da 8 notch, dau Hz tren
-// RTA/Spectrograph, mo dan sau 6s khong con thay. Chi de xuat notch
-// nhap tay, khong tu cat audio/ghi DSP.
+// RTA/Spectrograph. Chi de xuat notch nhap tay, khong tu cat audio/ghi DSP.
+// Nguyen chot 2026-12-28: nguong bao do chong hu la -18 dB. Chi DINH
+// HEP ben >=0.6s dat >= -18 dB moi bao do/gia han dau; dinh hep
+// thoang qua, duoi -18 dB, tieng rong (bang gan dau >= -18 nhung
+// khong con dinh hep ben) khong cap
+// nhat Hz/muc, khong gia han. Khi dinh tut/mat, dau do + Hz/muc cu giu
+// nguyen 3s ke tu lan cuoi thay dinh hep >= -18 dB roi moi tat. Gan
+// dinh<->ung vien/dau la mot-mot moi khung: mot dinh khong cap nhat
+// nhieu dau, cao nguyen (plateau) khong cong don thoi gian ben nhieu lan.
+inline constexpr double kFeedbackRedThresholdDb = -18.0;
+inline constexpr double kFeedbackHoldSec = 3.0;
+inline constexpr double kFeedbackSustainSec = 0.6;
+inline constexpr double kFeedbackGapSec = 0.12;   // mat dinh qua day: tinh lai ben
+inline constexpr double kFeedbackMatchOct = 1.0 / 6.0;
+inline bool feedbackIsRed(double levelDb) {
+    return std::isfinite(levelDb) && levelDb >= kFeedbackRedThresholdDb;
+}
 struct FeedbackMark {
     double hz = 0, levelDb = -120, prominenceDb = 0;
     double notchGainDb = -6, notchQ = 12;  // de xuat nhap tay DSP
     double ageSec = 0;                      // tuoi tu khi xac nhan hu
     double sinceSeenSec = 0;                // thoi gian tu lan cuoi con dinh
     bool ringOut = false;                   // dinh con keo dai khi nen sut
+    bool redAlert = false;                  // true chi khi levelDb >= -18
     double confidence = 0;                  // 0..1
 };
 class FeedbackDetector {
