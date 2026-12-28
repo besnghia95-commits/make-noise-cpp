@@ -366,9 +366,10 @@ juce::String CaptureStore::serializeSessionSzs() const {
             if (!std::isfinite(fr.centerHz[i]) || fr.centerHz[i] <= 0
                 || !std::isfinite(fr.magDb[i]))
                 continue;
-            const bool hasPhase = i < fr.phaseDeg.size()
+            const bool isTf = kindAt((int)h) == kindTF;
+            const bool hasPhase = isTf && i < fr.phaseDeg.size()
                 && std::isfinite(fr.phaseDeg[i]);
-            const bool hasCoh = i < fr.coherence.size()
+            const bool hasCoh = isTf && i < fr.coherence.size()
                 && std::isfinite(fr.coherence[i]);
             out += name + " #" + juce::String((int)h + 1) + ";"
                 + szsNumber(fr.centerHz[i], 1) + ";"
@@ -395,6 +396,7 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         TFFrame frame;
         int colour = 0;
         bool tf = false;
+        bool hasTfColumn = false;
         bool hasPhase = false;
         double delayMs = std::numeric_limits<double>::quiet_NaN();
         juce::String stamp;
@@ -452,8 +454,10 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         }
         group->frame.phaseDeg.push_back(phase);
         group->frame.coherence.push_back(coh);
-        if (parts.size() >= 7 && parts[6].trim() == "1")
-            group->tf = true;
+        if (parts.size() >= 7) {
+            group->hasTfColumn = true;
+            if (parts[6].trim() == "1") group->tf = true;
+        }
         // v0630: meta lay tu dong dau co Stamp; file cu thieu 2 cot -> rong.
         if (group->stamp.isEmpty() && parts.size() >= 9
             && parts[8].trim().isNotEmpty()) {
@@ -484,8 +488,9 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         history.push_back(std::move(group.frame));
         histMeta.push_back(group.name);
         histVisible.push_back(true);
-        histKind.push_back(group.tf || group.hasPhase ? kindTF
-                                                       : kindSpectrum);
+        histKind.push_back(group.hasTfColumn
+            ? (group.tf ? kindTF : kindSpectrum)
+            : (group.hasPhase ? kindTF : kindSpectrum));
         histColour.push_back(group.colour);
         histOffset.push_back(0.0);
         histDelayMs.push_back(group.delayMs);
@@ -646,10 +651,26 @@ bool captureKindSelfTest(juce::String& log) {
               && szsBack.kindAt(0) == CaptureStore::kindTF
               && std::isnan(szsBack.histDelayMs[0])
               && szsBack.histStamp[0].isEmpty());
+        const juce::String oldSpecSzs =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp\r\n"
+            "SpecCu #1;100,0;-30,00;0;0,00;0,0;;\r\n"
+            "SpecCu #1;1000,0;-20,00;0;0,00;0,0;;\r\n";
+        check(juce::String::fromUTF8("Phiên .szs Spectrum cũ Phase/Coh 0 TfMag trống giữ Spectrum"),
+              szsBack.parseSessionSzs(oldSpecSzs, &szsErr)
+              && szsBack.history.size() == 1
+              && szsBack.kindAt(0) == CaptureStore::kindSpectrum);
+        const juce::String noTfColSzs =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct\r\n"
+            "TfCu #1;100,0;-3,00;2;45,00;90,0\r\n"
+            "TfCu #1;1000,0;0,00;2;0,00;99,0\r\n";
+        check(juce::String::fromUTF8("Phiên .szs thiếu cột TfMag có Phase nhận TF"),
+              szsBack.parseSessionSzs(noTfColSzs, &szsErr)
+              && szsBack.history.size() == 1
+              && szsBack.kindAt(0) == CaptureStore::kindTF);
         check(juce::String::fromUTF8("Phiên .szs hỏng giữ nguyên Data Bar"),
               !szsBack.parseSessionSzs("khong phai phien", &szsErr)
               && szsBack.history.size() == 1
-              && szsBack.histMeta[0] == "Cu");
+              && szsBack.histMeta[0] == "TfCu");
     }
     return allOk;
 }
