@@ -36,19 +36,23 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  // Giu TOAN BO trang thai Generator/Pink qua doi cong + khoi phuc:
  // close() goi stop() tat Pink. Khoi phuc khong reset Generator,
  // khong xoa analyzer (setPinkEnabled co analyzer.clear()).
- struct GenState{bool pinkOn;double pinkDb;int type;double freq,levelDb;bool on;
+ struct GenState{bool pinkOn;double pinkDb;int type;double freq,levelDb,requestedDb;bool on;
   std::shared_ptr<const Generator::WavData> wav;
   int outMask;double trim[2];bool loopback;};
  GenState keep{pinkOn.load(),pinkDb.load(),gen.type.load(),gen.freq.load(),
-  gen.levelDb.load(),gen.on.load(),gen.wavSnapshot(),
+  gen.levelDb.load(),genRequestedLevelDb.load(),gen.on.load(),gen.wavSnapshot(),
   genOutMask.load(),{trimDb[0].load(),trimDb[1].load()},
   loopbackOn.load()};
  auto restorePink=[this,keep]{
   // Doi/khoi phuc thiet bi: Generator EP TAT, khong tu phat tren loa
   // moi khong canh bao lai. Chi giu thong so/mask/trim.
-  pinkOn=false;pinkDb=keep.pinkDb;gen.type=keep.type;gen.freq=keep.freq;
-  gen.levelDb=keep.levelDb;gen.on=false;
+  genEpoch.fetch_add(1);gen.epoch=genEpoch.load();
+  pinkOn=false;gen.type=keep.type;gen.freq=keep.freq;
+  genRequestedLevelDb=clampGenLevelDb(keep.requestedDb);
   if(gen.wavSnapshot()!=keep.wav)gen.restoreWavSnapshot(keep.wav);
+  clearGenHold();gen.levelDb=clampGenLevelDbForCrest(genRequestedLevelDb.load(),generatorCrestDb());
+  pinkDb=gen.levelDb.load();gen.on=false;
+  gen.sweepDone=false;gen.sweepDoneEpoch=0;
   genOutMask=keep.outMask;trimDb[0]=keep.trim[0];trimDb[1]=keep.trim[1];
   loopbackOn=keep.loopback;};
  close(); // dong cu de tranh Exclusive/ASIO tu chan chinh minh khi mo thu
@@ -93,20 +97,35 @@ juce::Result AudioEngine::start(){ if(!backend) return juce::Result::fail(juce::
  for(auto&e:tfEngines)e.reset(); analyzer.clear(); seenCallback=false;
  actualInputChannels=0; streamRunning=true; // callback co the den truoc start() tra ve
  auto r=backend->start(); meter.running=r.wasOk(); streamRunning=r.wasOk(); lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage(); return r;}
-void AudioEngine::stop(){ streamRunning=false; if(backend)backend->stop(); meter.running=false; pinkOn=false; gen.on=false; lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
+void AudioEngine::stop(){ streamRunning=false; if(backend)backend->stop(); meter.running=false;
+ genEpoch.fetch_add(1);gen.epoch=genEpoch.load();
+ pinkOn=false; gen.on=false; clearGenHold();
+ gen.sweepDone=false; gen.sweepDoneEpoch=0;
+ lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
 void AudioEngine::close(){ stop(); if(backend){backend->close();backend.reset();}
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0; }
 void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
- pinkDb=clampGenLevelDb(levelDbfs);
- bool was=pinkOn.exchange(on);
- gen.levelDb=pinkDb.load();
- // Sweep da tu tat (gen.on=false, sweepDone=true) ma bam Phat lai
- // thi reset chay lai tu dau; doi muc +/- khi dang phat that thi
- // khong reset (dap tieng video ASIO 28/12).
- bool sweepRestart=on&&(gen.type.load()==4||gen.type.load()==6)
-                   &&gen.sweepDone.load();
- if(on&&(!was||sweepRestart)){gen.reset();analyzer.clear();}
- gen.on=on; } // reset truoc khi bat: callback khong thay sweep cu
+ // Tat KHONG ghi de muc (Nguyen 28/12: tat o -3 bat lai nho nhu -48).
+ // Dang phat ma goi true lai = chi doi muc qua API level, khong epoch/
+ // reset (khong khut nhip). Epoch chi tang o chuyen trang thai that:
+ // tat->phat, phat->tat, sweep xong->Play lai. Timer sweepFinished cua
+ // epoch cu khong tat duoc luot moi.
+ if(on&&pinkOn.load()&&gen.on.load()&&!gen.sweepDone.load()){
+   setGeneratorLevel(levelDbfs); return; }
+ uint64_t epoch=genEpoch.fetch_add(1)+1; gen.epoch=epoch;
+ clearGenHold(); // phien Play/tat moi: hold WAV phien cu het hieu luc
+ if(on){
+   genRequestedLevelDb=clampGenLevelDb(levelDbfs);
+   gen.levelDb=clampGenLevelDbForCrest(genRequestedLevelDb.load(),generatorCrestDb());
+   pinkDb=gen.levelDb.load();
+   bool sweepType=gen.type.load()==4||gen.type.load()==6;
+   gen.sweepDone=false; gen.sweepDoneEpoch=0;
+   if(sweepType){gen.reset();gen.epoch=epoch;analyzer.clear();}
+   gen.on=true; pinkOn=true; // gen.on truoc: pinkEnabled khong bao gia
+ }else{
+   gen.on=false; pinkOn=false;
+   gen.sweepDone=false; gen.sweepDoneEpoch=0;
+ } }
 LiveIrResult AudioEngine::liveIr(int idx){
  return tfUsable(idx)?tfEngines[idx&3].liveIr():LiveIrResult{};}
 void AudioEngine::setTfChannels(int idx,int mea,int ref){
@@ -183,8 +202,16 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  float peakL=0,peakR=0,outPeakL=0,outPeakR=0;
  double sumL=0,sumR=0,xy=0;
  int om=genOutMask.load(); bool loop=loopbackOn.load();
- float gL=(float)std::pow(10.0,clampTrimDb(trimDb[0].load())/20.0);
- float gR=(float)std::pow(10.0,clampTrimDb(trimDb[1].load())/20.0);
+ // Tran trim theo crest: trim +24 khong day Generator qua peak tran,
+ // limiter cuoi chi la luoi an toan, khong phai cach chuan hoa muc.
+ double genLv=gen.levelDb.load(); int genTy=gen.type.load();
+ // Trim tran theo crest lon hon giua loai dang phat that (active,
+ // callback thread so huu) va loai sap chuyen: WAV crest thap dung
+ // crest file, doi loai giua chung Trim khong day peak vuot tran.
+ double crest=juce::jmax(generatorCrestDb(),
+                         gen.crestForType(gen.activeTypeValue()));
+ float gL=(float)std::pow(10.0,effectiveTrimDbForCrest(genLv,crest,trimDb[0].load())/20.0);
+ float gR=(float)std::pow(10.0,effectiveTrimDbForCrest(genLv,crest,trimDb[1].load())/20.0);
  double aMask=1.0-std::exp(-1.0/(sr*0.005));
  int outUse=outUseMask.load();
  double targetL=((om&1)&&(outUse&1))?1.0:0.0, targetR=((loop||(om&2))&&(outUse&2))?1.0:0.0;
@@ -279,7 +306,84 @@ bool audioBackendSelfTest(juce::String& log){
    preferredPairedDevice(noAsio,pin,pout)&&pin==2&&pout==3);
   std::vector<DeviceInfo> waveOnly(devs.begin(),devs.begin()+2);
   check(U("Chỉ Wave: mặc định cặp Wave cùng soundcard"),
-   preferredPairedDevice(waveOnly,pin,pout)&&pin==0&&pout==1);}
+   preferredPairedDevice(waveOnly,pin,pout)&&pin==0&&pout==1);
+  // WASAPI Exclusive dung thu tu Exclusive -> Shared -> Wave, va la
+  // mac dinh khi khong ASIO/Shared.
+  std::vector<DeviceInfo> excl;
+  {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:9|Line (UMC204HD)";
+   d.name="Line (UMC204HD)";d.inputChannels=2;excl.push_back(d);
+   d.id="winmm-out:9|Speakers (UMC204HD)";d.name="Speakers (UMC204HD)";
+   d.inputChannels=0;d.outputChannels=2;excl.push_back(d);
+   d.backend=BackendKind::WasapiExclusive;d.id="wasapi-ex-in:{E}";
+   d.name="Line (UMC204HD)";d.inputChannels=2;d.outputChannels=0;excl.push_back(d);
+   d.id="wasapi-ex-out:{F}";d.name="Speakers (UMC204HD)";
+   d.inputChannels=0;d.outputChannels=2;excl.push_back(d);}
+  {auto sortedEx=excl;sortDevicesByBackendPriority(sortedEx);
+   check(U("I-O thứ tự WASAPI Exclusive trước Wave/Win"),
+    sortedEx[0].backend==BackendKind::WasapiExclusive
+    &&sortedEx[2].backend==BackendKind::WinMM);
+   check(U("Không ASIO/Shared: mặc định WASAPI Exclusive trước Wave"),
+    preferredPairedDevice(excl,pin,pout)&&pin==2&&pout==3);}
+  // Cap 1/1 ASIO khong thang cap 2/2 du TF o WASAPI; trong cung backend
+  // cap 2/2 thang cap 1/1 dung truoc.
+  std::vector<DeviceInfo> monoVsTf;
+  {DeviceInfo d;d.backend=BackendKind::Asio;d.id="asio:MonoCard";
+   d.name="MonoCard";d.inputChannels=1;d.outputChannels=1;monoVsTf.push_back(d);
+   d.backend=BackendKind::WasapiShared;d.id="wasapi-in:{T}";
+   d.name="Line (UMC204HD)";d.inputChannels=2;d.outputChannels=0;monoVsTf.push_back(d);
+   d.id="wasapi-out:{U}";d.name="Speakers (UMC204HD)";
+   d.inputChannels=0;d.outputChannels=2;monoVsTf.push_back(d);}
+  check(U("Cặp 1/1 không thắng cặp 2/2 đủ TF"),
+   preferredPairedDevice(monoVsTf,pin,pout)&&pin==1&&pout==2);
+  {std::vector<DeviceInfo> sameBackend(monoVsTf.begin()+1,monoVsTf.end());
+   DeviceInfo m; m.backend=BackendKind::WasapiShared;m.id="wasapi-in:{M}";
+   m.name="Line (MonoCard2)";m.inputChannels=1;m.outputChannels=0;
+   sameBackend.insert(sameBackend.begin(),m);
+   m.id="wasapi-out:{N}";m.name="Speakers (MonoCard2)";
+   m.inputChannels=0;m.outputChannels=1;sameBackend.insert(sameBackend.begin()+1,m);
+   check(U("Cùng backend: cặp 2/2 TF thắng cặp 1/1 đứng trước"),
+    preferredPairedDevice(sameBackend,pin,pout)&&pin==2&&pout==3);}
+  // Khong cap hoan chinh: fallback backend con thiet bi, khong de ASIO trong.
+  std::vector<DeviceInfo> noPair;
+  {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:8|Microphone";
+   d.name="Microphone";d.inputChannels=1;noPair.push_back(d);
+   d.id="winmm-out:8|Speakers";d.name="Speakers";
+   d.inputChannels=0;d.outputChannels=2;noPair.push_back(d);}
+  {BackendKind wanted=BackendKind::Asio;int fi=-1,fo=-1;bool fb=false;
+   check(U("Không cặp hoàn chỉnh: fallback Wave/Win còn thiết bị"),
+    resolveIoDefaultBackend(noPair,false,BackendKind::Asio,{},{},wanted,fi,fo,fb)
+    &&wanted==BackendKind::WinMM&&fi==-1&&fo==-1&&!fb);
+   // Khoa con ghep duoc: giu nguyen. Khoa ASIO da mat: fallback uu tien.
+   wanted=BackendKind::WinMM;
+   check(U("Khóa còn ghép được: Refresh không tự nhảy backend"),
+    !resolveIoDefaultBackend(devs,true,BackendKind::WinMM,
+      "winmm-in:0|Line (UMC204HD 192k)","winmm-out:0|Speakers (UMC204HD 192k)",
+      wanted,fi,fo,fb)&&wanted==BackendKind::WinMM&&!fb);
+   wanted=BackendKind::Asio;
+   check(U("ASIO đã khóa nhưng mất: fallback cặp ưu tiên, báo fellBack"),
+    resolveIoDefaultBackend(devs,true,BackendKind::Asio,
+      "asio:DaMat","asio:DaMat",wanted,fi,fo,fb)
+    &&fb&&wanted==BackendKind::WasapiShared&&fi==2&&fo==3);}
+  // TF/delay: Exclusive thang Shared khi cung cap 2/2.
+  {std::vector<DeviceInfo> both;
+   auto mk2=[&](BackendKind b,const char*id,const char*n,int i,int o){
+    DeviceInfo d;d.backend=b;d.id=id;d.name=n;d.inputChannels=i;d.outputChannels=o;both.push_back(d);};
+   mk2(BackendKind::WasapiShared,"wasapi-in:{S}","Line (UMC204HD)",2,0);
+   mk2(BackendKind::WasapiShared,"wasapi-out:{T}","Speakers (UMC204HD)",0,2);
+   mk2(BackendKind::WasapiExclusive,"wasapi-ex-in:{E}","Line (UMC204HD)",2,0);
+   mk2(BackendKind::WasapiExclusive,"wasapi-ex-out:{F}","Speakers (UMC204HD)",0,2);
+   int pi=-1,po=-1;auto sorted=both;sortDevicesByBackendPriority(sorted);
+   check(U("TF/delay ưu tiên ASIO->Exclusive->Shared->Wave"),
+    sorted[0].backend==BackendKind::WasapiExclusive
+    &&preferredPairedDevice(both,pi,po)&&pi==2&&po==3
+    &&backendName(BackendKind::WasapiExclusive)=="WASAPI Exclusive"
+    &&backendName(BackendKind::WasapiShared)=="WASAPI Shared");}
+  // Settings cu chi co backend mac dinh: khong khoa. Co id/tick: khoa.
+  check(U("Settings cũ thiếu id/tick không khóa ưu tiên"),
+   !settingsBackendChoiceLocked(false,false,false,false));
+  check(U("Settings có id thiết bị đã khai thì khóa chọn tay"),
+   settingsBackendChoiceLocked(true,false,false,false)
+   &&settingsBackendChoiceLocked(false,false,true,false));}
  check(U("Tên chung chung Microphone/Speakers không tự ghép khác clock"),findPairedDevice(devs,5,false)==-1);
  check(U("Ghép index sai bị từ chối"),findPairedDevice(devs,99,false)==-1);
  // Video 27/12: WinMM cat ten thu "Headset Microphone (XS SoundCar"
@@ -452,7 +556,7 @@ bool audioBackendSelfTest(juce::String& log){
   const double inf=std::numeric_limits<double>::infinity();
   g.setGenerator(99,inf,100);
   check(U("setGenerator kẹp type/freq/level cực trị"),
-        g.generatorType()==7&&g.generatorFreq()==1000&&g.generatorLevelDb()==-6);
+        g.generatorType()==7&&g.generatorFreq()==1000&&g.generatorRequestedLevelDb()==0&&std::abs(g.generatorLevelDb()+4.8)<0.01);
   g.setGenerator(-5,nan,-100);
   check(U("setGenerator kẹp type âm/freq NaN/level thấp"),
         g.generatorType()==0&&g.generatorFreq()==1000&&g.generatorLevelDb()==-60);
@@ -480,7 +584,98 @@ bool audioBackendSelfTest(juce::String& log){
   // Bam Phat lai sau sweep xong: reset + chay lai
   g.gen.sweepDone=true;g.setPinkEnabled(true,-20);
   check(U("Phát lại sau sweep xong reset sweepDone"),
-        g.gen.on.load()&&!g.gen.sweepDone.load());}
+        g.gen.on.load()&&!g.gen.sweepDone.load());
+  // Sweep xong +/- (API level) khong tu phat; Play moi truoc timer thi
+  // sweepFinished epoch cu khong tat luot moi.
+  g.gen.on=false;g.gen.sweepDone=true;g.gen.sweepDoneEpoch=g.generatorEpoch();
+  g.setGeneratorLevel(-10);
+  check(U("Sweep xong doi muc khong tu phat lai"),
+        !g.gen.on.load()&&!g.pinkEnabled()&&g.generatorLevelDb()==-10
+        &&g.pinkLevelDbfs()==-10);
+  g.setPinkEnabled(true,-10); // Play lai truoc khi timer xu ly done cu
+  check(U("Play moi sau sweep: timer epoch cu khong tat"),
+        g.gen.on.load()&&g.pinkEnabled()&&!g.sweepFinished());
+  g.gen.on=false;g.gen.sweepDone=true;g.gen.sweepDoneEpoch=g.generatorEpoch();
+  check(U("Sweep xong dung epoch bao mot lan"),
+        g.sweepFinished()&&!g.sweepFinished()&&!g.pinkEnabled());
+  // Snapshot API: setGenerator khi tat dong bo pinkDb/gen level/editor
+  g.setGenerator(0,1000,0);
+  check(U("Snapshot Pink yeu cau 0, RMS that -12.1, khong tu phat"),
+        g.generatorRequestedLevelDb()==0
+        &&std::abs(g.generatorLevelDb()+12.1)<0.01
+        &&g.pinkLevelDbfs()==g.generatorLevelDb()&&!g.pinkEnabled());
+  g.setGenerator(2,1000,0);
+  check(U("Sine yeu cau 0 RMS that -3.11"),
+        g.generatorRequestedLevelDb()==0&&std::abs(g.generatorLevelDb()+3.11)<0.01);
+  { // Nap WAV crest thap khi dang phat khong tu tang RMS; Play moi go hold
+   g.setGenerator(0,1000,-30);g.setPinkEnabled(true,-30);
+   double before=g.generatorLevelDb();
+   g.setWav(std::vector<float>(4800,0.25f),48000);g.setGenerator(5,1000,0);
+   check(U("Nap WAV dang phat giu tran RMS phien, khong tu tang"),
+         g.generatorRequestedLevelDb()==0&&g.generatorLevelDb()<=before+0.01);
+   g.setPinkEnabled(false,0);g.setPinkEnabled(true,0);
+   check(U("Play moi go hold WAV, RMS theo crest file"),
+         std::abs(g.generatorLevelDb()+0.1)<0.01);
+   std::vector<float> imp(1000000,0.0f);imp[0]=1.0f;
+   g.setPinkEnabled(false,0);g.setWav(imp,48000);g.setGenerator(5,1000,0);
+   check(U("WAV crest 60 qua engine: RMS/nhan -60.1 khong kep 24"),
+         g.generatorCrestDb()>59&&std::abs(g.generatorLevelDb()+60.1)<0.05);}
+  { // Hold WAV: chinh tay tang dan di theo tung buoc, cho canh bao
+    // giu nguyen, Pink -24 xac nhan go hold dung -24.
+   AudioEngine h;h.config.input.inputChannels=2;h.setActiveEngineCounts(1,1);
+   h.setGenerator(0,1000,-30);h.setPinkEnabled(true,-30);
+   h.setWav(std::vector<float>(4800,0.25f),48000);h.setGenerator(5,1000,0);
+   bool held=h.generatorHoldActive()&&std::abs(h.generatorLevelDb()+30)<0.01;
+   h.setGeneratorLevel(-29);bool step1=std::abs(h.generatorLevelDb()+29)<0.01;
+   h.setGeneratorLevel(-28);bool step2=std::abs(h.generatorLevelDb()+28)<0.01;
+   h.setGenerator(5,1000,-10,true); // cho canh bao: giu RMS cu
+   bool keep=std::abs(h.generatorLevelDb()+28)<0.01;
+   check(U("Hold WAV tang dan theo muc tay, cho canh bao giu nguyen"),
+         held&&step1&&step2&&keep);
+   h.setGeneratorAndReleaseHold(0,1000,-24);h.setPinkEnabled(true,-24);
+   check(U("Pink -24 xac nhan go hold WAV, RMS dung -24"),
+         !h.generatorHoldActive()&&std::abs(h.generatorLevelDb()+24)<0.01);
+   h.setGenerator(1,1000,0);
+   check(U("White yeu cau 0 crest 4.77 RMS -4.87 engine khop callback"),
+         std::abs(h.generatorCrestDb()-4.77)<0.01
+         &&std::abs(h.generatorLevelDb()+4.87)<0.01);
+   // WAV crest thap qua process that: RMS -0.1, khong -12.1 callback
+   h.setPinkEnabled(false,0);h.setWav(std::vector<float>(4800,0.25f),48000);
+   h.setGenerator(5,1000,0);h.setPinkEnabled(true,0);
+   std::vector<float> zi(512,0),zoL(512),zoR(512);double e=0;long cnt=0;
+   for(int b=0;b<100;++b){h.process(zi.data(),zi.data(),zoL.data(),zoR.data(),
+     512,b*512/48000.0,2);
+     if(b>=50)for(int i=0;i<512;++i){e+=(double)zoL[(size_t)i]*zoL[(size_t)i];++cnt;}}
+   check(U("WAV crest 0 qua process RMS -0.1 khop nhan"),
+         std::abs(h.generatorLevelDb()+0.1)<0.01
+         &&std::abs(10*std::log10(e/juce::jmax(1L,cnt))+0.1)<0.5);}
+  g.stop();
+  check(U("Stop ep tat Generator, giu muc yeu cau"),
+        !g.pinkEnabled()&&!g.gen.on.load()&&g.generatorRequestedLevelDb()==0);}
+ { // Nguyen 28/12: -3 tat/bat lai khong roi ve -48; +/- lien tuc
+   AudioEngine g;g.config.input.inputChannels=2;g.setActiveEngineCounts(1,1);
+   g.setGenerator(2,1000,-3);g.setPinkEnabled(true,-3);
+   const int n=512;std::vector<float> in(n,0),oL(n),oR(n);
+   auto rmsBlocks=[&](int blocks){double e=0;long cnt=0;
+     for(int b=0;b<blocks;++b){g.process(in.data(),in.data(),oL.data(),oR.data(),n,b*n/48000.0,2);
+       for(int i=0;i<n;++i){e+=(double)oL[(size_t)i]*oL[(size_t)i];++cnt;}}
+     return 10*std::log10(e/juce::jmax(1L,cnt));};
+   rmsBlocks(20);
+   double rmsOn=rmsBlocks(50);
+   check(U("Generator -3 qua process dung RMS -3"),std::abs(rmsOn+3)<1.0);
+   g.setPinkEnabled(false,-48); // duong tat cu truyen -48
+   check(U("Tat Generator khong ghi de muc -3 thanh -48"),
+         !g.pinkEnabled()&&g.pinkLevelDbfs()==-3&&g.generatorLevelDb()==-3);
+   rmsBlocks(20); // fade tat
+   g.setPinkEnabled(true,g.pinkLevelDbfs()); // bat lai muc da giu
+   rmsBlocks(10);
+   double rmsBack=rmsBlocks(50);
+   check(U("Bat lai Generator -3 dung RMS, khong nho nhu -48"),
+         std::abs(rmsBack+3)<1.0);
+   bool cont=true;double prevRms=rmsBack;
+   for(double lv=-4;lv>=-8;lv-=1){g.setPinkEnabled(true,lv);rmsBlocks(5);
+     double r=rmsBlocks(25);cont=cont&&std::abs(r-lv)<1.2&&r<prevRms+0.3;prevRms=r;}
+   check(U("Giam dB lien tuc khi dang phat dung muc tung buoc"),cont);}
  // Listed != cfg bi chan (kenh/ten/identity), du id trung
  {StreamConfig good;good.input=devs[0];good.output=devs[1];
   StreamConfig c=good;c.input.inputChannels=1;
@@ -535,8 +730,8 @@ bool audioBackendSelfTest(juce::String& log){
      &&std::isfinite(oR[(size_t)i]);
     peak=juce::jmax(peak,std::abs(oL[(size_t)i]));
     if(std::abs(oL[(size_t)i])>=0.989f)limited=true;}}
-  check(U("Trim +24 quá mức: đỉnh kẹp 0.99, hữu hạn"),
-        fin&&peak<=0.99f&&limited&&g.meters().outPeakL.load()<=0.99f);}
+  check(U("Trim +24 tran crest: peak duoi tran, khong dua limiter xen"),
+        fin&&peak<=0.99f&&!limited&&g.meters().outPeakL.load()<=0.99f);}
  // Sanitize: vao NaN/inf + trim cuc tri khong lam hong meter/scope/ra
  {AudioEngine g;g.config.input.inputChannels=2;g.setActiveEngineCounts(1,1);
   g.setGenerator(2,1000,-20);g.setPinkEnabled(true,-20);

@@ -156,7 +156,7 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         // (rong khi khong dung WAV; type WAV ma khong co duong dan thi
         // nap se bao thieu file, khong phat im lang tuong da co).
         if (!intIn(gen, "type", 0, 7) || !numIn(gen, "freq", 10, 20000)
-            || !numIn(gen, "levelDb", -60, -6) || !intIn(gen, "mask", 1, 3)
+            || !numIn(gen, "levelDb", -60, 0) || !intIn(gen, "mask", 1, 3)
             || !strF(gen, "wavPath", 1024))
             return bad("generator");
         if (!intIn(spl, "weight", 0, 2) || !boolF(spl, "fast")
@@ -366,7 +366,7 @@ bool configSnapshotSelfTest(juce::String& log) {
     };
     reject("ioIncomplete false mà thiếu inputId bị từ chối", "device", "inputId", "");
     reject("generator freq ngoài miền bị từ chối", "generator", "freq", 5.0);
-    reject("generator level ngoài miền bị từ chối", "generator", "levelDb", 0.0);
+    reject("generator level ngoài miền bị từ chối", "generator", "levelDb", 0.1);
     reject("generator mask sai bị từ chối", "generator", "mask", 0);
     reject("tab active ngoài count bị từ chối", "tabs", "active", 5);
     reject("engine FFT sai bị từ chối", "engines", "specFft0", 12345);

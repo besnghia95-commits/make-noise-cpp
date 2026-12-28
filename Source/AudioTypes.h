@@ -121,27 +121,96 @@ inline int findPairedDevice(const std::vector<DeviceInfo>& devs,int idx,bool wan
   found=(int)i;}
  return found;
 }
-// Uu tien hien thi/chon mac dinh I-O (Nguyen chot 2026-12-28):
-// ASIO truoc, WASAPI (Shared roi Exclusive), Wave/WinMM cuoi.
+// Uu tien TF/delay I-O (Electro dinh chinh 2026-12-28):
+// ASIO -> WASAPI Exclusive -> WASAPI Shared -> Wave/WinMM.
 // Chi sap xep/uu tien: ghep cap cung soundcard/clock giu nguyen o tren.
 inline int backendPriority(BackendKind k){
  switch(k){case BackendKind::Asio:return 0;
-  case BackendKind::WasapiShared:return 1;
-  case BackendKind::WasapiExclusive:return 2;
+  case BackendKind::WasapiExclusive:return 1;
+  case BackendKind::WasapiShared:return 2;
   case BackendKind::WinMM:return 3;} return 4;}
 inline void sortDevicesByBackendPriority(std::vector<DeviceInfo>& devs){
  std::stable_sort(devs.begin(),devs.end(),[](const DeviceInfo& a,const DeviceInfo& b){
   return backendPriority(a.backend)<backendPriority(b.backend);});}
-// Cap thu/phat mac dinh: backend uu tien cao nhat co cap cung
-// soundcard/clock ghep duoc (findPairedDevice), khong ghep cheo backend.
+// Cap mac dinh trong mot backend: uu tien cap du TF (vao>=2 Mea/Ref va
+// ra>=2) truoc cap 1/1, roi cap co mot phia >=2, cuoi cung moi cap bat ky.
+// Trong cung muc, giu thu tu danh sach (on dinh).
+inline bool preferredPairedInBackend(const std::vector<DeviceInfo>& devs,
+                                     BackendKind backend,int& inIdx,int& outIdx){
+ inIdx=-1;outIdx=-1;
+ for(int pass=0;pass<3;++pass)
+  for(size_t i=0;i<devs.size();++i){auto& d=devs[i];
+   if(d.backend!=backend||d.inputChannels<=0)continue;
+   int pr=findPairedDevice(devs,(int)i,false); if(pr<0)continue;
+   int inCh=d.inputChannels,outCh=devs[(size_t)pr].outputChannels;
+   bool ok=pass==0?(inCh>=2&&outCh>=2)
+          :pass==1?(inCh>=2||outCh>=2):true;
+   if(ok){inIdx=(int)i;outIdx=pr;return true;}}
+ return false;}
+// Cap thu/phat mac dinh: cap du TF 2/2 o backend thap hon thang cap 1/1
+// o backend cao hon (TF can Mea+Ref); trong cung muc kenh thi ASIO ->
+// WASAPI Exclusive -> WASAPI Shared -> Wave/WinMM. Khong ghep cheo backend.
 inline bool preferredPairedDevice(const std::vector<DeviceInfo>& devs,int& inIdx,int& outIdx){
  inIdx=-1;outIdx=-1;
- for(int pri=0;pri<=3;++pri)
-  for(size_t i=0;i<devs.size();++i){auto& d=devs[i];
-   if(backendPriority(d.backend)!=pri||d.inputChannels<=0)continue;
-   int pr=findPairedDevice(devs,(int)i,false);
-   if(pr>=0){inIdx=(int)i;outIdx=pr;return true;}}
+ for(int pass=0;pass<3;++pass)
+  for(int pri=0;pri<=3;++pri)
+   for(size_t i=0;i<devs.size();++i){auto& d=devs[i];
+    if(backendPriority(d.backend)!=pri||d.inputChannels<=0)continue;
+    int pr=findPairedDevice(devs,(int)i,false); if(pr<0)continue;
+    int inCh=d.inputChannels,outCh=devs[(size_t)pr].outputChannels;
+    bool ok=pass==0?(inCh>=2&&outCh>=2)
+           :pass==1?(inCh>=2||outCh>=2):true;
+    if(ok){inIdx=(int)i;outIdx=pr;return true;}}
  return false;}
+// Khong co cap hoan chinh nao: backend mac dinh khong duoc trong khi con
+// thiet bi o backend thap hon. Uu tien backend co ca thu+phat (du chua
+// ghep duoc cung clock), roi backend co bat ky thiet bi nao, theo thu tu
+// ASIO -> WASAPI Exclusive -> WASAPI Shared -> Wave/WinMM.
+inline bool preferredBackendFallback(const std::vector<DeviceInfo>& devs,
+                                     BackendKind& backend){
+ for(int pass=0;pass<2;++pass)
+  for(int pri=0;pri<=3;++pri){bool hasIn=false,hasOut=false;
+   for(auto& d:devs)if(backendPriority(d.backend)==pri){
+    hasIn=hasIn||d.inputChannels>0;hasOut=hasOut||d.outputChannels>0;}
+   if(pass==0?(hasIn&&hasOut):(hasIn||hasOut)){
+    for(auto& d:devs)if(backendPriority(d.backend)==pri){
+     backend=d.backend;return true;}}}
+ return false;}
+// Khoa chon tay chi co hieu luc khi cap da khoa VAN ghep duoc cung
+// soundcard/clock trong danh sach that. ASIO mat/rut USB thi khong giu
+// khoa cung: fallback cap uu tien ASIO->Exclusive->Shared->Wave, bao ro
+// o UI, KHONG tu mo/phat (Refresh chi doi lua chon).
+inline bool lockedPairStillPairable(const std::vector<DeviceInfo>& devs,
+                                    BackendKind backend,
+                                    const juce::String& inId,
+                                    const juce::String& outId){
+ if(inId.isEmpty()||outId.isEmpty())return false;
+ for(size_t i=0;i<devs.size();++i)
+  if(devs[i].backend==backend&&devs[i].id==inId&&devs[i].inputChannels>0){
+   int pr=findPairedDevice(devs,(int)i,false);
+   return pr>=0&&devs[(size_t)pr].id==outId;}
+ return false;}
+inline bool resolveIoDefaultBackend(const std::vector<DeviceInfo>& devs,
+                                    bool choiceLocked,BackendKind current,
+                                    const juce::String& lockedInId,
+                                    const juce::String& lockedOutId,
+                                    BackendKind& wanted,int& inIdx,int& outIdx,
+                                    bool& fellBack){
+ wanted=current;inIdx=-1;outIdx=-1;fellBack=false;
+ if(choiceLocked&&lockedPairStillPairable(devs,current,lockedInId,lockedOutId))
+  return false; // cap khoa con ghep duoc: giu nguyen lua chon tay
+ if(preferredPairedDevice(devs,inIdx,outIdx)){
+  wanted=devs[(size_t)inIdx].backend;
+  fellBack=choiceLocked;return true;}
+ fellBack=choiceLocked;
+ return preferredBackendFallback(devs,wanted);}
+// Settings cu: truong backend luon co (mac dinh/migrate dien 4) nen
+// khong chung minh chon tay. Chi khoa khi co id thiet bi da khai hoac
+// tick I-O (chon tay backend/thiet bi ghi tick); settings cu thieu ca
+// hai thi uu tien ASIO->WASAPI->Wave + fallback quyet dinh.
+inline bool settingsBackendChoiceLocked(bool hasInputId,bool hasOutputId,
+                                        bool inTicked,bool outTicked){
+ return hasInputId||hasOutputId||inTicked||outTicked;}
 struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFrames=512; };
 // Validate TOAN BO cap thu/phat TRUOC khi dong thiet bi cu (AudioEngine
 // goi ham nay truoc close()): cung backend/clock, ASIO cung id driver,

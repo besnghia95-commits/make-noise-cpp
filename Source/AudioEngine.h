@@ -20,17 +20,62 @@ public:
  // Kep moi tham so ngay o cua vao; doi loai khi dang phat thi giu
  // phat (tru sweep da xong: chi bat lai khi setPinkEnabled/reset,
  // process khong tu bat lai sweep).
- void setGenerator(int type,double freqHz,double levelDbfs){
+ void setGenerator(int type,double freqHz,double levelDbfs,
+                   bool keepHold=false){
    // Chi doi thong so, KHONG tu bat phat: doi loai/muc sau khi sweep
    // xong hay sau Stop khong duoc tu phat lai. Bat/tat duy nhat qua
    // setPinkEnabled (nut Play + canh bao muc o UI).
+   // keepHold=true: duong cho canh bao xac nhan, RMS dang phat giu
+   // nguyen tran hold cu, khong tu nang len truoc khi anh xac nhan.
+   double req=clampGenLevelDb(levelDbfs);
+   noteExplicitGenLevel(req,clampGenType(type),keepHold);
    gen.type=clampGenType(type);gen.freq=clampGenFreqHz(freqHz);
-   gen.levelDb=clampGenLevelDb(levelDbfs);}
+   genRequestedLevelDb=req;
+   applyGenLevel();} // yeu cau toi 0, pinkDb=RMS that sau crest/hold WAV
+ // API doi muc rieng: +/-/sua o khi dang phat chi fade gain, khong
+ // reset, khong epoch moi, va sau sweep xong KHONG tu phat lai.
+ double setGeneratorLevel(double levelDbfs){
+   double req=clampGenLevelDb(levelDbfs);
+   noteExplicitGenLevel(req,gen.type.load(),false);
+   genRequestedLevelDb=req;
+   applyGenLevel(); return genRequestedLevelDb.load();}
+ // Nap WAV crest thap hon khi dang phat: giu tran RMS cua phien phat,
+ // khong tu tang tieng. Anh chinh muc tay tung buoc thi tran hold di
+ // theo muc tay do (khong ket o muc cu roi nhay khi xac nhan); Play
+ // moi/Pink -24 da xac nhan/xac nhan canh bao moi go hold han.
+ void releaseGeneratorHold(){clearGenHold();applyGenLevel();}
+ // Xac nhan canh bao/Pink -24: dat muc moi VA go hold trong mot lan
+ // ap duy nhat, khong lo muc yeu cau cu (0) giua release va set.
+ void setGeneratorAndReleaseHold(int type,double freqHz,double levelDbfs){
+   gen.type=clampGenType(type);gen.freq=clampGenFreqHz(freqHz);
+   genRequestedLevelDb=clampGenLevelDb(levelDbfs);
+   clearGenHold();applyGenLevel();}
+ bool generatorHoldActive() const {return genHoldRmsDb.load()<1e8;}
+ double generatorHoldDb() const {return genHoldRmsDb.load();}
+ uint64_t wavGeneration() const {return gen.wavGen.load();}
+ double crestDbForType(int t) const {return gen.crestForType(t);}
+ uint64_t generatorEpoch() const {return genEpoch.load();}
  int generatorType() const {return gen.type.load();}
  double generatorFreq() const {return gen.freq.load();}
- double generatorLevelDb() const {return gen.levelDb.load();}
- bool sweepFinished(){bool d=gen.sweepDone.exchange(false); return d;}
- void setWav(std::vector<float> s,double rate){gen.setWavData(std::move(s),rate);}
+ double generatorLevelDb() const {return gen.levelDb.load();} // RMS that
+ double generatorRequestedLevelDb() const {return genRequestedLevelDb.load();}
+ double generatorCrestDb() const {return crestDbForType(gen.type.load());}
+ // Chi bao sweep xong cua dung epoch dang cho: Play moi/Stop sau khi
+ // sweep xong tang epoch nen timer cu khong tat duoc luot phat moi.
+ bool sweepFinished(){
+   if(!gen.sweepDone.load()||gen.on.load()||!pinkOn.load())return false;
+   if(gen.sweepDoneEpoch.load()!=genEpoch.load())return false;
+   gen.sweepDone=false; gen.sweepDoneEpoch=0;
+   pinkOn=false; genEpoch.fetch_add(1); return true;}
+ void setWav(std::vector<float> s,double rate){
+   bool wasOn=pinkOn.load()&&gen.on.load(); double oldRms=gen.levelDb.load();
+   gen.setWavData(std::move(s),rate);
+   // Dang phat: WAV crest thap khong duoc tu nang RMS; crest cao thi
+   // RMS ha ngay theo crest that. Muc yeu cau giu nguyen cho Play sau.
+   if(wasOn){genHoldRmsDb=juce::jmin(genHoldRmsDb.load(),oldRms);
+     genHoldRequestedDb=genRequestedLevelDb.load();}
+   else clearGenHold();
+   applyGenLevel();}
  ScopeRing& scopeRing(){return ring;}
  // Stereo that chi khi KHAI >=2 kenh VA callback bao >=2 kenh: khai
  // mono ma callback bao stereo (WASAPI nhan doi) van la mono, khai
@@ -44,7 +89,7 @@ public:
  double lastCallbackTimestamp() const {return lastTimestamp.load();}
  uint64_t timestampXruns() const {return tsXruns.load();}
  std::pair<std::vector<float>,std::vector<float>> scopePair() const {return ring.window(1024,0.0,true);}
- bool pinkEnabled() const {return pinkOn.load();}
+ bool pinkEnabled() const {return pinkOn.load()&&gen.on.load();}
  // Chi push ring cho engine dang khai (mac dinh 1/1): callback ASIO
  // khong copy du lieu cho 4 Spectrum + 4 TF khi chi dung 1/1.
  void setActiveEngineCounts(int spec,int tf){
@@ -60,7 +105,7 @@ public:
  double outputTrimDb(int ch) const {return trimDb[ch&1].load();}
  void setLoopbackEnabled(bool on){loopbackOn=on;} bool loopbackEnabled() const {return loopbackOn.load();}
  int generatorOutputMask() const {return genOutMask.load();}
- double pinkLevelDbfs() const {return pinkDb.load();}
+ double pinkLevelDbfs() const {return gen.levelDb.load();}
  MeterState& meters(){return meter;}
  LoopbackResult analyzeLoopback();
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
@@ -82,7 +127,8 @@ public:
  TFFrame tf(int idx=0);
  void tfPair(int idx,TFFrame& mag,TFFrame& phase);
  juce::String tfGolden(){TFEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
- SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);if(fr.bandDb[i]>-119.999)fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size()&&fr.peakDb[i]>-119.999)fr.peakDb[i]+=w==1?a:c; // sentinel -120 khong bi nang thanh nang luong}return fr;}
+ SpectrumFrame spectrum(int bandsPerOctave,int idx=0){auto fr=spectrumEngines[idx&3].compute(bandsPerOctave,tfSettings[idx&3].specFft);int w=tfSettings[idx&3].specWeight;if(w&&fr.valid)for(size_t i=0;i<fr.bandDb.size();++i){double a=SpectrumEngine::aWeightDb(fr.centerHz[i]);double c=SpectrumEngine::cWeightDb(fr.centerHz[i]);if(fr.bandDb[i]>-119.999)fr.bandDb[i]+=w==1?a:c;if(i<fr.peakDb.size()&&fr.peakDb[i]>-119.999)fr.peakDb[i]+=w==1?a:c; } // sentinel -120 khong bi nang thanh nang luong
+ return fr;}
  void resetSpectrumPeak(int idx=-1){if(idx>=0)spectrumEngines[idx&3].resetPeak();else for(auto&e:spectrumEngines)e.resetPeak();}
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
@@ -94,7 +140,8 @@ private:
  void process(const float*,const float*,float*,float*,int,double,int,bool discontinuity=false);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  Generator gen; ScopeRing ring;
- std::atomic<bool> pinkOn{false}; std::atomic<double> polCorr{0};
+ std::atomic<bool> pinkOn{false}; std::atomic<uint64_t> genEpoch{0};
+ std::atomic<double> polCorr{0};
  std::atomic<int> actualInputChannels{0}; std::atomic<bool> seenCallback{false};
  std::atomic<bool> streamRunning{false};
  std::atomic<int> inUseMask{3},outUseMask{3};
@@ -103,7 +150,22 @@ private:
  // lech lon/lui/NaN dem xrun rieng, khong chan audio.
  std::atomic<double> lastTimestamp{-1.0}; std::atomic<int> lastBlockFrames{0};
  std::atomic<uint64_t> tsXruns{0};
- std::atomic<double> pinkDb{-48.0}; std::atomic<int> genOutMask{3};
+ std::atomic<double> pinkDb{-48.0},genRequestedLevelDb{-48.0},genHoldRmsDb{1e9};
+ // Muc yeu cau tai thoi diem dat hold: chinh tay doi muc khac gia tri
+ // nay = anh chu dong doi muc, tran hold di theo RMS muc tay (tang
+ // dan tung buoc khong ket). Doi loai/tan so ma muc giu nguyen thi
+ // hold giu nguyen (nap WAV/doi loai khong tu nang tieng).
+ std::atomic<double> genHoldRequestedDb{1e9};
+ void clearGenHold(){genHoldRmsDb=1e9;genHoldRequestedDb=1e9;}
+ void noteExplicitGenLevel(double req,int type,bool keepHold){
+  if(keepHold||!pinkOn.load()||!gen.on.load())return;
+  if(genHoldRmsDb.load()>=1e8)return;
+  if(std::abs(req-genHoldRequestedDb.load())<=0.01)return;
+  genHoldRequestedDb=req;
+  genHoldRmsDb=clampGenLevelDbForCrest(req,crestDbForType(type));}
+ void applyGenLevel(){double rms=clampGenLevelDbForCrest(genRequestedLevelDb.load(),generatorCrestDb());
+  if(pinkOn.load()&&gen.on.load())rms=juce::jmin(rms,genHoldRmsDb.load());
+  gen.levelDb=rms;pinkDb=rms;} std::atomic<int> genOutMask{3};
  std::atomic<double> trimDb[2]{{0.0},{0.0}}; std::atomic<bool> loopbackOn{false};
  std::atomic<int> specActive{1},tfActive{1}; double maskGainL=0,maskGainR=0;
  LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};

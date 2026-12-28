@@ -1795,7 +1795,7 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
  explicit IoConfigDialog(IoState s):st(std::move(s)){
   auto U=[](const char* t){return juce::String::fromUTF8(t);};
   loopbackTgl.setButtonText(U("Enable Make Noise Loopback"));
-  backendBox.addItem("ASIO",4);backendBox.addItem("WASAPI Shared",2);backendBox.addItem("WASAPI Exclusive",3);backendBox.addItem("Wave/WinMM",1); // hien thi ASIO->WASAPI->Wave, id giu enum+1
+  backendBox.addItem("ASIO",4);backendBox.addItem("WASAPI Exclusive",3);backendBox.addItem("WASAPI Shared",2);backendBox.addItem("Wave/WinMM",1); // TF/delay: ASIO->Exclusive->Shared->Wave, id giu enum+1
   rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1);
   bufferBox.addItemList({"128","256","512","1024"},1);
   for(auto*b:{&backendBox,&rateBox,&bufferBox})addAndMakeVisible(b);
@@ -1834,9 +1834,13 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
     if(id.isNotEmpty())for(size_t i=0;i<st.devices.size();++i)
      if(st.devices[i].id==id)f=(int)i; return f;};
    int ni=findId(inId),no=findId(outId);
-   st.inTicked=wasIn&&ni>=0; st.outTicked=wasOut&&no>=0;
-   if(ni>=0)st.inIdx=ni; else if(wasIn)st.inIdx=-1;
-   if(no>=0)st.outIdx=no; else if(wasOut)st.outIdx=-1;
+   // Fallback (ASIO mat): onRefresh da chon cap uu tien + tick Use dong
+   // bo hai tab; giu trang thai moi, khong ep ve id cu da mat.
+   bool fellBack=wasIn&&ni<0&&st.inTicked&&st.inIdx>=0;
+   if(!fellBack){
+    st.inTicked=wasIn&&ni>=0; st.outTicked=wasOut&&no>=0;
+    if(ni>=0)st.inIdx=ni; else if(wasIn)st.inIdx=-1;
+    if(no>=0)st.outIdx=no; else if(wasOut)st.outIdx=-1;}
    rebuild();};
   inRefresh.onClick=refresh;outRefresh.onClick=refresh;
   inRemove.onClick=[this]{if(inDev.selected>=0){auto idx=devIndex(true,inDev.selected);
@@ -1905,8 +1909,8 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
   t.frac={0.07,0.46,0.36,0.11};t.rows.clear();t.ticks.clear();t.meters.clear();t.selected=-1;
   for(size_t i=0;i<st.devices.size();++i){auto&d=st.devices[i];
    if(input?d.inputChannels<=0:d.outputChannels<=0)continue;
-   juce::String api=d.backend==mn::BackendKind::WinMM?"Wave":
-    (d.backend==mn::BackendKind::Asio?"ASIO":"WASAPI");
+   juce::String api=d.backend==mn::BackendKind::WinMM?"Wave/WinMM":
+    mn::backendName(d.backend); // ASIO / WASAPI Exclusive / WASAPI Shared ro rang
    bool used=(input?st.inTicked:st.outTicked)&&(int)i==(input?st.inIdx:st.outIdx);
    juce::String friendly=used?(input?st.friendlyIn:st.friendlyOut):juce::String();
    t.rows.push_back({"",api+": "+d.name,friendly.isNotEmpty()?friendly:d.name,
@@ -2104,7 +2108,10 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
               (juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,
               (juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,
               (juce::Component*)&status,(juce::Component*)&result,(juce::Component*)&octBox,(juce::Component*)&cursorLabel,(juce::Component*)&splLabel,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&tfLabel,(juce::Component*)&engineBox,(juce::Component*)&captureAllButton,(juce::Component*)&genBox,(juce::Component*)&polarityButton,(juce::Component*)&genLabel,(juce::Component*)&autoPeqButton,(juce::Component*)&subMapButton,(juce::Component*)&subBox,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&captureClearButton,(juce::Component*)&captureLastButton,(juce::Component*)&captureIdxBox,(juce::Component*)&captureHideButton,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&tfOctBox,(juce::Component*)&tfPhaseOctBox,(juce::Component*)&specChanBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox}) addAndMakeVisible(c);
- backendBox.addItem("ASIO",4);backendBox.addItem("WASAPI Shared",2);backendBox.addItem("WASAPI Exclusive",3);backendBox.addItem("Wave/WinMM",1); // hien thi ASIO->WASAPI->Wave, id giu enum+1 backendBox.setSelectedId(4);
+ backendBox.addItem("ASIO",4);backendBox.addItem("WASAPI Exclusive",3);
+ backendBox.addItem("WASAPI Shared",2);backendBox.addItem("Wave/WinMM",1);
+ // Hien thi ASIO->WASAPI->Wave, id giu enum+1; mac dinh ASIO (id 4).
+ backendBox.setSelectedId(4,juce::dontSendNotification);
  rateBox.addItemList({"44100 Hz","48000 Hz","96000 Hz"},1); rateBox.setSelectedId(2);
  bufferBox.addItemList({"128","256","512","1024"},1); bufferBox.setSelectedId(3);
  octBox.addItemList({"1/48 Oct","1/24 Oct","1/12 Oct","1/6 Oct","1/3 Oct"},1); octBox.setSelectedId(1); octBox.setTooltip(juce::String::fromUTF8("Độ mịn Oct của RTA"));
@@ -2152,11 +2159,102 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  auto applyGen=[this]{
   double fRaw=genFreqEditor.getText().getDoubleValue();
   double f=(fRaw>0&&std::isfinite(fRaw))?juce::jlimit(10.0,20000.0,fRaw):1000.0;
-  double lvRaw=genLevelEditor.getText().getDoubleValue();
-  // O trong/sai chu: getDoubleValue=0 khong duoc thanh -6 (nguy hiem nhat)
-  double lv=(lvRaw<0&&std::isfinite(lvRaw))?juce::jlimit(-60.0,-6.0,lvRaw):-48.0;
-  engine.setGenerator(genBox.getSelectedId()-1,f,lv);
-  genLabel.setText(juce::String::fromUTF8("Bộ phát RMS ")+juce::String(lv,1)+juce::String::fromUTF8(" dBFS, peak dự kiến ")+juce::String(lv+mn::Generator::crestDb(genBox.getSelectedId()-1),1)+" dBFS",juce::dontSendNotification);};
+  int wantType=juce::jlimit(0,7,genBox.getSelectedId()-1);
+  // Mac dinh -48, tu tang dan toi muc yeu cau 0. O trong/sai -> -48;
+  // "0" hop le. O hien muc yeu cau, nhan hien RMS that sau crest.
+  double wantLv=-48.0;
+  if(!mn::parseGenLevelDb(genLevelEditor.getText(),wantLv))wantLv=-48.0;
+  int curType=engine.generatorType();
+  double curLv=engine.generatorRequestedLevelDb();
+  double trimDb=juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1));
+  auto showGen=[this](double req,int gt){
+   genLevelEditor.setText(juce::String(req,std::abs(req-std::round(req))<0.05?0:1)+" dB",
+                          juce::dontSendNotification);
+   double rms=engine.generatorLevelDb(); double crest=engine.generatorCrestDb();
+   double trim=juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1));
+   genLabel.setText(juce::String::fromUTF8("Yêu cầu ")+juce::String(req,1)
+     +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(rms,1)
+     +juce::String::fromUTF8(" dBFS • peak ")+juce::String(rms+crest,1)
+     +juce::String::fromUTF8(" • Trim ")+juce::String(trim,1)+" dB",
+     juce::dontSendNotification);};
+  // Pending canh bao ma giam muc xuong vung an toan: huy pending/seq
+  // ngay, hop cu mo sau khong duoc tang lai muc da bo.
+  double curCrest=engine.crestDbForType(curType);
+  double wantCrest=engine.crestDbForType(wantType);
+  // Dang cho canh bao ma chi doi tan so/loai (o muc dang hien muc
+  // giu an toan): cap nhat pending moi nhat, khong huy pending, tieng
+  // giu nguyen tran hold. Giam muc xuong vung an toan that thi huy.
+  if(genWarnPending&&std::abs(wantLv-curLv)<=0.01){
+   // Chi doi loai/tan so o muc an toan dang giu: huy pending nguy
+   // hiem cu (0), khong giu 0 cho hop cu ap lai sau. Loai moi neu
+   // Vuong se qua canh bao rieng o duoi voi muc an toan hien tai.
+   ++genPlaySeq;genWarnPending=false;genPendingLevel=curLv;genPendingType=-1;
+   if(!mn::genNeedsWarningCrest(curLv,wantType,wantCrest,trimDb)
+      ||mn::genConfirmedAllows(curLv,wantType,wantCrest,trimDb,genConfirmedOutDb,genConfirmedSquare)){
+    engine.setGenerator(wantType,f,curLv,true);
+    genBox.setSelectedId(wantType+1,juce::dontSendNotification);
+    showGen(curLv,wantType); return curLv;}}
+  if(genWarnPending&&!mn::genNeedsWarningCrest(wantLv,wantType,wantCrest,trimDb)){
+   ++genPlaySeq;genWarnPending=false;genPendingLevel=wantLv;genPendingType=-1;}
+  // Xet theo RMS THAT dang phat (+Trim), khong chi muc yeu cau: WAV
+  // hold RMS -30 ma yeu cau 0, chinh sang muc nguy hiem khac van phai
+  // canh bao va giu RMS cu, khong nhay truoc xac nhan.
+  double actualOut=engine.generatorLevelDb()+trimDb;
+  bool wantWarn=mn::genNeedsWarningCrest(wantLv,wantType,wantCrest,trimDb);
+  bool confirmed=mn::genConfirmedAllows(wantLv,wantType,wantCrest,trimDb,genConfirmedOutDb,genConfirmedSquare);
+  if(engine.pinkEnabled()&&!confirmed&&wantWarn
+     &&(actualOut<=-24.0||genWarnPending
+        ||mn::genOutputDbCrest(wantLv,wantCrest,trimDb)>genConfirmedOutDb+0.01
+        ||mn::genCrossesWarningCrest(curLv,curType,curCrest,wantLv,wantType,wantCrest,trimDb,trimDb))){
+   genPendingLevel=wantLv; genPendingType=wantType; genPendingFreq=f;
+   double holdLv=curLv; // giu nguyen muc dang phat, khong nang len -24 truoc xac nhan
+   int holdType=(wantType==3)?curType:wantType;
+   engine.setGenerator(holdType,f,holdLv,true);
+   genBox.setSelectedId(holdType+1,juce::dontSendNotification);
+   showGen(holdLv,holdType);
+   if(!genWarnPending){
+    genWarnPending=true; uint64_t seq=++genPlaySeq;
+    uint64_t epoch=engine.generatorEpoch(),wavGen=engine.wavGeneration();
+    auto inId=engine.openConfig().input.id,outId=engine.openConfig().output.id;
+    double trim0=engine.outputTrimDb(0),trim1=engine.outputTrimDb(1);
+    int outMask=engine.generatorOutputMask();
+    int inUse=engine.channelUseInMask(),outUse=engine.channelUseOutMask();
+    auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+     .withTitle(juce::String::fromUTF8("Cảnh báo mức nguy hiểm"))
+     .withMessage(juce::String::fromUTF8("Mức ra (RMS thật + Trim) sắp vượt -24 dB hoặc dạng vuông có thể hỏng loa và hại tai. Tiếng vẫn giữ ở mức an toàn. Đã giảm gain loa chưa?"))
+     .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Đã giảm gain, tăng mức"),1).withRole(juce::MessageBoxButtonRole::destroy))
+     .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Giữ mức an toàn"),0).withRole(juce::MessageBoxButtonRole::cancel).withPreferredAction());
+    juce::AlertWindow::showAsync(opts,[this,seq,epoch,wavGen,inId,outId,trim0,trim1,outMask,inUse,outUse,showGen](int ch){
+     if(seq!=genPlaySeq)return; // callback cu khong xoa pending moi
+     genWarnPending=false;
+     // Khoa phien day du: thiet bi/Trim/WAV/mask/Use/mat thiet bi/
+     // dung phat doi sau khi hop mo thi hop cu khong ap len phien moi.
+     if(!engine.pinkEnabled()||epoch!=engine.generatorEpoch()
+        ||wavGen!=engine.wavGeneration()||engine.deviceLost()
+        ||!engine.meters().running.load()
+        ||inId!=engine.openConfig().input.id||outId!=engine.openConfig().output.id
+        ||trim0!=engine.outputTrimDb(0)||trim1!=engine.outputTrimDb(1)
+        ||outMask!=engine.generatorOutputMask()
+        ||inUse!=engine.channelUseInMask()||outUse!=engine.channelUseOutMask())return;
+     if(ch==1){
+       ++genTrimSeq;genTrimWarnPending=false; // hop Trim cu khong ap sau
+       double lv=mn::clampGenLevelDb(genPendingLevel);
+       int pt=genPendingType>=0?genPendingType:engine.generatorType();
+       genConfirmedOutDb=juce::jmax(genConfirmedOutDb,
+         mn::genOutputDbCrest(lv,engine.crestDbForType(pt),
+           juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1))));
+       if(pt==3)genConfirmedSquare=true;
+       engine.setGeneratorAndReleaseHold(pt,genPendingFreq,lv);
+       genFreqEditor.setText(juce::String(genPendingFreq,0),juce::dontSendNotification);
+       genBox.setSelectedId(pt+1,juce::dontSendNotification);
+       showGen(lv,pt);}
+     else {genBox.setSelectedId(engine.generatorType()+1,juce::dontSendNotification);
+       showGen(engine.generatorRequestedLevelDb(),engine.generatorType());}
+     updateButtons();repaintPanels();});}
+   return holdLv;}
+  if(!wantWarn){genConfirmedOutDb=-1e9;genConfirmedSquare=false;}
+  engine.setGenerator(wantType,f,wantLv);
+  showGen(wantLv,wantType); return wantLv;};
  genBox.onChange=[this,applyGen]{applyGen();repaintPanels();};
  genFreqEditor.setText("1000",juce::dontSendNotification);
  genFreqEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tần số phát (Hz)"),juce::Colours::grey); genFreqEditor.setTooltip(juce::String::fromUTF8("Tần số bộ phát (Hz)"));
@@ -2168,23 +2266,39 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  genLevelEditor.setJustification(juce::Justification::centred);
  genLevelEditor.setIndents(2,2);
  genLevelEditor.setFont(juce::FontOptions("Segoe UI",14.0f,juce::Font::bold));
- genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("-48 dB"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS): bấm vào sửa số, Enter áp dụng, giới hạn -60 đến -6 dB"));
+ genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("-48 dB"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS): bấm vào sửa số, Enter áp dụng, mặc định -48 dB, tự tăng dần, giới hạn mức yêu cầu -60 đến 0 dB; nhãn dưới hiện RMS thật sau crest để peak không xén"));
  genLevelEditor.onReturnKey=applyGen; genLevelEditor.onFocusLost=applyGen;
  genPlayButton.setButtonText(juce::String::fromUTF8("Phát bộ phát"));
- genPlayButton.onClick=[this,applyGen]{++genPlaySeq;
-  if(engine.pinkEnabled()){engine.setPinkEnabled(false,-48.0);updateButtons();repaintPanels();return;}
+ genPlayButton.onClick=[this,applyGen]{invalidateGenPending();
+  if(engine.pinkEnabled()){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());updateButtons();repaintPanels();return;}
   if(!engine.meters().running.load()){result.setText(juce::String::fromUTF8("Chưa chạy engine: khai I-O rồi bấm Chạy trước khi phát"),juce::dontSendNotification);cursorLabel.setText(result.getText(),juce::dontSendNotification);return;}
-  applyGen();
-  double lv=genLevelEditor.getText().getDoubleValue(); int gt=genBox.getSelectedId()-1;
-  uint64_t seq=genPlaySeq; int gt0=gt;
-  auto start=[this,lv,seq,gt0]{
-   // Hop canh bao async: chi phat neu van cung luot Play, engine con
-   // chay, muc/loai khong doi sau khi hop mo (Stop/doi muc huy luot).
-   if(seq!=genPlaySeq||!engine.meters().running.load()
-      ||std::abs(genLevelEditor.getText().getDoubleValue()-lv)>0.01
+  double lv=applyGen(); int gt=genBox.getSelectedId()-1;
+  uint64_t seq=genPlaySeq,epoch=engine.generatorEpoch(),wavGen=engine.wavGeneration();
+  auto inId=engine.openConfig().input.id,outId=engine.openConfig().output.id;
+  double trim0=engine.outputTrimDb(0),trim1=engine.outputTrimDb(1);
+  double freq0=engine.generatorFreq(); int gt0=gt;
+  int outMask=engine.generatorOutputMask();
+  int inUse=engine.channelUseInMask(),outUse=engine.channelUseOutMask();
+  auto start=[this,lv,seq,epoch,wavGen,inId,outId,trim0,trim1,freq0,gt0,outMask,inUse,outUse]{
+   // Khoa Play theo phien: thiet bi/Trim/WAV/epoch/muc/loai/tan so/
+   // mask/Use/mat thiet bi doi sau khi hop mo thi hop cu khong phat
+   // tren phien moi.
+   if(seq!=genPlaySeq||epoch!=engine.generatorEpoch()
+      ||wavGen!=engine.wavGeneration()
+      ||inId!=engine.openConfig().input.id||outId!=engine.openConfig().output.id
+      ||trim0!=engine.outputTrimDb(0)||trim1!=engine.outputTrimDb(1)
+      ||outMask!=engine.generatorOutputMask()
+      ||inUse!=engine.channelUseInMask()||outUse!=engine.channelUseOutMask()
+      ||freq0!=engine.generatorFreq()||engine.deviceLost()
+      ||!engine.meters().running.load()
+      ||[this,lv]{double v=-48;return !mn::parseGenLevelDb(genLevelEditor.getText(),v)||std::abs(v-lv)>0.01;}()
       ||genBox.getSelectedId()-1!=gt0)return;
+   if(mn::genNeedsWarningCrest(lv,gt0,engine.crestDbForType(gt0),juce::jmax(trim0,trim1))){
+     genConfirmedOutDb=mn::genOutputDbCrest(lv,engine.crestDbForType(gt0),juce::jmax(trim0,trim1));
+     genConfirmedSquare=(gt0==3);}
+   else{genConfirmedOutDb=-1e9;genConfirmedSquare=false;}
    engine.setPinkEnabled(true,lv);updateButtons();};
-  if(lv>-24||gt==3){auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+  if(mn::genNeedsWarningCrest(lv,gt,engine.crestDbForType(gt),juce::jmax(trim0,trim1))){auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
     .withTitle(juce::String::fromUTF8("Cảnh báo mức nguy hiểm"))
     .withMessage(juce::String::fromUTF8("Mức phát cao/dạng vuông có thể hỏng loa và hại tai. Đã giảm gain loa chưa?"))
     .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Đã giảm gain, phát"),1).withRole(juce::MessageBoxButtonRole::destroy))
@@ -2207,13 +2321,19 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     double dstRate=rateBox.getText().getDoubleValue();
     if(dstRate<=0)dstRate=48000;
     auto resampled=mn::resampleAudio(mono,rd->sampleRate,dstRate);
+    bool wasPlaying=engine.pinkEnabled();
+    invalidateGenPending(); // WAV moi huy hop canh bao/Play phien cu
     engine.setWav(std::move(resampled),dstRate); genWavPath=f.getFullPathName();
-    genBox.setSelectedId(6);
+    genBox.setSelectedId(6); // applyGen: dang phat giu tran RMS phien cu
     result.setText(juce::String::fromUTF8("Đã nạp WAV ")+f.getFileName()
      +" "+juce::String((int)rd->sampleRate)+"Hz"
      +(std::abs(rd->sampleRate-dstRate)>0.5
        ?juce::String::fromUTF8(" resample về ")+juce::String((int)dstRate)+"Hz"
-       :juce::String()),juce::dontSendNotification);});};
+       :juce::String())
+     +juce::String::fromUTF8(" • crest ")+juce::String(engine.crestDbForType(5),1)
+     +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(engine.generatorLevelDb(),1)
+     +" dBFS"+(wasPlaying?juce::String::fromUTF8(" (giữ mức phiên đang phát, không tự tăng)")
+                         :juce::String()),juce::dontSendNotification);});};
  splWeightBox.addItemList({"SPL Z","SPL A","SPL C"},1); splWeightBox.setSelectedId(2,juce::dontSendNotification);
  splWeightBox.onChange=[this]{splMeter.weight=splWeightBox.getSelectedId()-1;};
  splSpeedBox.addItemList({"Fast 125ms","Slow 1s"},1); splSpeedBox.setSelectedId(1,juce::dontSendNotification);
@@ -2339,7 +2459,33 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  status.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::bold));
  status.setMinimumHorizontalScale(0.65f);result.setMinimumHorizontalScale(0.65f);
  refreshButton.onClick=[this]{refreshDevices();};
- backendBox.onChange=[this]{backendChoiceLocked=true;invalidateTfDelayLocks(3); refreshDevices(); saveSettings();}; octBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); int vals[]={48,24,12,6,3}; engine.tfSettings[i].specBands=vals[juce::jlimit(0,4,octBox.getSelectedId()-1)]; specSmooth[i].clear(); saveSettings();};
+ backendBox.onChange=[this]{backendChoiceLocked=true;
+  // Doi backend tay: bo id thiet bi backend cu de Refresh dien cap cua
+  // backend moi, khong coi id cu la thiet bi mat tren backend moi.
+  persistedInputId={};persistedOutputId={};ioInTicked=false;ioOutTicked=false;
+  ioIncompleteDeclared=false;
+  inputBox.setSelectedId(0,juce::dontSendNotification);
+  outputBox.setSelectedId(0,juce::dontSendNotification);
+  invalidateTfDelayLocks(3); refreshDevices();
+  // Ghi tick de lan mo sau biet day la chon tay backend, khong phai
+  // backend mac dinh settings tu luu (settings cu khong khoa).
+  {int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
+   bool pairOk=ii>=0&&oo>=0&&ii<(int)devices.size()&&oo<(int)devices.size()
+    &&mn::findPairedDevice(devices,ii,false)==oo;
+   ioInTicked=pairOk;ioOutTicked=pairOk; // tick Use chi khi cap ghep duoc
+   if(pairOk){persistedInputId=devices[(size_t)ii].id;
+    persistedOutputId=devices[(size_t)oo].id;}}
+  saveSettings();};
+ // Chon tay thiet bi thu/phat o Ctrl: khoa lua chon ngay. Refresh/rut
+ // USB khong tu nhay backend/cap khac; cam lai thi ve dung id da chon.
+ inputBox.onChange=[this]{int i=inputBox.getSelectedId()-1;
+  if(i<0||i>=(int)devices.size())return;
+  backendChoiceLocked=true;ioInTicked=true;
+  persistedInputId=devices[(size_t)i].id;saveSettings();};
+ outputBox.onChange=[this]{int i=outputBox.getSelectedId()-1;
+  if(i<0||i>=(int)devices.size())return;
+  backendChoiceLocked=true;ioOutTicked=true;
+  persistedOutputId=devices[(size_t)i].id;saveSettings();}; octBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); int vals[]={48,24,12,6,3}; engine.tfSettings[i].specBands=vals[juce::jlimit(0,4,octBox.getSelectedId()-1)]; specSmooth[i].clear(); saveSettings();};
  tfOctBox.addItemList({"1/3 Oct","1/6 Oct","1/12 Oct","1/24 Oct","1/48 Oct"},1); tfOctBox.setSelectedId(2,juce::dontSendNotification);
  tfOctBox.setTooltip(juce::String::fromUTF8("Độ mịn Oct của Magnitude"));
  tfOctBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1);int vals[]={3,6,12,24,48};engine.tfSettings[i].bandsPerOctave=vals[juce::jlimit(0,4,tfOctBox.getSelectedId()-1)];saveSettings();repaint();};
@@ -2372,18 +2518,35 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   auto r=engine.start();
   status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
   result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();};
- stopButton.onClick=[this]{++genPlaySeq;engine.stop(); invalidateTfDelayLocks(3); status.setText(engine.status(),juce::dontSendNotification); updateButtons();};
- pinkButton.onClick=[this]{if(engine.pinkEnabled()){engine.setPinkEnabled(false,-48.0);updateButtons();repaintPanels();}else genPlayButton.triggerClick();};
+ stopButton.onClick=[this]{invalidateGenPending();engine.stop(); invalidateTfDelayLocks(3); status.setText(engine.status(),juce::dontSendNotification); updateButtons();};
+ pinkButton.onClick=[this]{if(engine.pinkEnabled()){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());updateButtons();repaintPanels();}else genPlayButton.triggerClick();};
  pink24Button.onClick=[this]{
   auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
    .withTitle(juce::String::fromUTF8("Cảnh báo mức phát")).withMessage(juce::String::fromUTF8("Pink -24 dBFS chỉ dùng loopback khi đã ngắt loa. Tiếp tục?"))
    .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Đã ngắt loa, phát"),1).withRole(juce::MessageBoxButtonRole::destroy))
    .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Hủy"),0).withRole(juce::MessageBoxButtonRole::cancel).withPreferredAction());
-  uint64_t seq=++genPlaySeq;
-  juce::AlertWindow::showAsync(opts,[this,seq](int choice){
-   if(choice==1&&seq==genPlaySeq&&engine.meters().running.load()){
-    genBox.setSelectedId(1,juce::dontSendNotification);
-    engine.setGenerator(0,1000,-24.0);
+  invalidateGenPending(); uint64_t seq=genPlaySeq;
+  uint64_t epoch=engine.generatorEpoch(),wavGen=engine.wavGeneration();
+  auto inId=engine.openConfig().input.id,outId=engine.openConfig().output.id;
+  double trim0=engine.outputTrimDb(0),trim1=engine.outputTrimDb(1);
+  int outMask=engine.generatorOutputMask();
+  int inUse=engine.channelUseInMask(),outUse=engine.channelUseOutMask();
+  double lv0=engine.generatorRequestedLevelDb(),freq0=engine.generatorFreq();
+  int gt0=engine.generatorType(); bool wasOn=engine.pinkEnabled();
+  juce::AlertWindow::showAsync(opts,[this,seq,epoch,wavGen,inId,outId,trim0,trim1,outMask,inUse,outUse,lv0,freq0,gt0,wasOn](int choice){
+   if(choice==1&&seq==genPlaySeq&&epoch==engine.generatorEpoch()
+      &&wavGen==engine.wavGeneration()
+      &&inId==engine.openConfig().input.id&&outId==engine.openConfig().output.id
+      &&trim0==engine.outputTrimDb(0)&&trim1==engine.outputTrimDb(1)
+      &&outMask==engine.generatorOutputMask()
+      &&inUse==engine.channelUseInMask()&&outUse==engine.channelUseOutMask()
+      &&lv0==engine.generatorRequestedLevelDb()&&freq0==engine.generatorFreq()
+      &&gt0==engine.generatorType()&&wasOn==engine.pinkEnabled()
+      &&!engine.deviceLost()&&engine.meters().running.load()){
+    // Pink -24 da xac nhan la phien moi: go hold WAV cu de RMS dung
+    // -24 that, khong bi tran hold phien truoc giu nho hon.
+    genConfirmedOutDb=-1e9;genConfirmedSquare=false;genBox.setSelectedId(1,juce::dontSendNotification);genLevelEditor.setText("-24 dB",juce::dontSendNotification);
+    engine.setGeneratorAndReleaseHold(0,1000,-24.0);
     engine.setPinkEnabled(true,-24.0);updateButtons();}});};
  analyzeButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang phân tích..."),juce::dontSendNotification);
   juce::Thread::launch([this]{ auto summary=engine.analyzeLoopback().summary;
@@ -2711,15 +2874,19 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    resized();repaint();};
   genMinusButton.setButtonText(juce::String::fromUTF8("\u2212"));genPlusButton.setButtonText("+");
   genMinusButton.setTooltip(U("Giảm mức phát 1 dB"));genPlusButton.setTooltip(U("Tăng mức phát 1 dB"));
-  auto stepLevel=[this](double d){double lv=juce::jlimit(-60.0,-6.0,genLevelEditor.getText().getDoubleValue()+d);
+  auto stepLevel=[this,applyGen](double d){
+   // Muc dang cho canh bao thi +/- tiep tuc tu muc yeu cau, khong tu
+   // muc an toan dang giu; con lai tu o hien thi/engine that.
+   double cur=genPendingLevel;
+   if(!genWarnPending&&!mn::parseGenLevelDb(genLevelEditor.getText(),cur))
+    cur=engine.generatorRequestedLevelDb();
+   double lv=mn::clampGenLevelDb(cur+d);
    genLevelEditor.setText(juce::String(lv,0)+" dB",juce::dontSendNotification);
-   if(genLevelEditor.onFocusLost)genLevelEditor.onFocusLost();
-   ++genPlaySeq;
-   if(engine.pinkEnabled()&&lv>-24.0){
-    engine.setPinkEnabled(false,-48.0);
-    result.setText(juce::String::fromUTF8("Đã dừng phát: mức trên -24 dB cần bấm Phát và xác nhận cảnh báo"),juce::dontSendNotification);
-    cursorLabel.setText(result.getText(),juce::dontSendNotification);}
-   else if(engine.pinkEnabled())engine.setPinkEnabled(true,lv);
+   // applyGen la cua duy nhat: dang phat fade mem, vuot nguong chua
+   // xac nhan thi giu muc an toan + canh bao khong dung tieng; sweep
+   // xong (pinkEnabled=false) chi doi muc, KHONG tu phat lai.
+   applyGen();
+   if(!engine.pinkEnabled()&&!genWarnPending)++genPlaySeq;
    updateButtons();repaintPanels();};
   genMinusButton.onClick=[stepLevel]{stepLevel(-1);};
   genPlusButton.onClick=[stepLevel]{stepLevel(1);};
@@ -2727,7 +2894,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   genOutputBox.setSelectedId(1,juce::dontSendNotification);
   genOutputBox.setTooltip(U("Kênh phát Generator: cả hai / trái / phải"));
   genOutputBox.onChange=[this]{int id=genOutputBox.getSelectedId();
-   engine.setGeneratorOutputMask(id==2?1:(id==3?2:3));repaintPanels();};
+   int mask=id==2?1:(id==3?2:3);
+   if(mask!=engine.generatorOutputMask())invalidateGenPending();
+   engine.setGeneratorOutputMask(mask);repaintPanels();};
   dataInfoButton.setButtonText(U("\u24d8"));dataInfoButton.setTooltip(U("Thông tin trace đang chọn"));
   dataInfoButton.onClick=[this]{int idx=captureIdxBox.getSelectedId()-1;
    cursorLabel.setText(idx>=0&&idx<(int)capture.histMeta.size()?capture.histMeta[(size_t)idx]
@@ -2766,7 +2935,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  std::function<void(juce::Component*)> listen=[&](juce::Component*c){c->addKeyListener(this);for(int i=0;i<c->getNumChildComponents();++i)listen(c->getChildComponent(i));};
  listen(this); addKeyListener(this);
  setSize(1000,720); grabKeyboardFocus(); // mac dinh vua 1024x768, khong cat (run93)
- refreshDevices(); splCalState.load(mn::SplCalState::defaultFile()); loadSettings();
+ refreshDevices(); splCalState.load(mn::SplCalState::defaultFile()); loadSettings(true);
  {auto mf=juce::File::getCurrentWorkingDirectory().getChildFile("mic-correction.csv");
   if(mf.existsAsFile()){juce::String err;mn::Curve curve;
    if(mn::parseCurveCsv(mf.loadFileAsString(),curve,err)){
@@ -3691,10 +3860,14 @@ void MainComponent::createSpectrumEngine(const juce::String&name,int deviceIdx,i
  if(deviceIdx>=0&&deviceIdx<(int)devices.size()){
   st.deviceId=devices[(size_t)deviceIdx].id;
   backendChoiceLocked=true;backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);
+  persistedInputId=devices[(size_t)deviceIdx].id;
+  persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
+   ?devices[(size_t)deviceIdx].id:juce::String();
   refreshDevices();inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
-  ioInTicked=true;
+  ioInTicked=true;persistedInputId=devices[(size_t)deviceIdx].id;
   if(devices[(size_t)deviceIdx].outputChannels>0){
-   outputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);ioOutTicked=true;}}
+   outputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);ioOutTicked=true;
+   persistedOutputId=devices[(size_t)deviceIdx].id;}}
  specCardRunning[i]=true;syncEngineCount();
  tfView=false;setMode(0);tfSelBox.setSelectedId(i+1);
  refreshEngineCards();resized();repaint();saveSettings();}
@@ -3711,10 +3884,14 @@ void MainComponent::createTfEngine(const juce::String&name,int deviceIdx,int mea
  if(deviceIdx>=0&&deviceIdx<(int)devices.size()){
   st.deviceId=devices[(size_t)deviceIdx].id;
   backendChoiceLocked=true;backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);
+  persistedInputId=devices[(size_t)deviceIdx].id;
+  persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
+   ?devices[(size_t)deviceIdx].id:juce::String();
   refreshDevices();inputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);
-  ioInTicked=true;
+  ioInTicked=true;persistedInputId=devices[(size_t)deviceIdx].id;
   if(devices[(size_t)deviceIdx].outputChannels>0){
-   outputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);ioOutTicked=true;}}
+   outputBox.setSelectedId(deviceIdx+1,juce::dontSendNotification);ioOutTicked=true;
+   persistedOutputId=devices[(size_t)deviceIdx].id;}}
  tfCardRunning[i]=true;syncEngineCount();
  tfView=true;setMode(0);tfSelBox.setSelectedId(i+1);
  refreshEngineCards();resized();repaint();saveSettings();}
@@ -3791,9 +3968,20 @@ void MainComponent::showIoConfig(int initialTab,bool demoTicked){
   // dung index cu se mo nham cong khac cong vua khai.
   juce::String wantInId=(s.inIdx>=0&&s.inIdx<(int)s.devices.size())?s.devices[(size_t)s.inIdx].id:juce::String();
   juce::String wantOutId=(s.outIdx>=0&&s.outIdx<(int)s.devices.size())?s.devices[(size_t)s.outIdx].id:juce::String();
+  { // Doi Use/Trim/thiet bi o I-O: huy hop canh bao/Play phien cu
+    // (hop Trim moi o duoi, neu co, khoa theo gia tri vua ap).
+    int newInUse=(s.inUse[0]?1:0)|(s.inUse[1]?2:0);
+    int newOutUse=(s.outUse[0]?1:0)|(s.outUse[1]?2:0);
+    // Trim doi rieng khong huy o day: pending Trim cap nhat gia tri
+    // moi nhat o duoi, pending khac tu khoa theo Trim cu trong callback.
+    if(newInUse!=engine.channelUseInMask()||newOutUse!=engine.channelUseOutMask()
+       ||(engine.isOpen()&&(wantInId!=engine.openConfig().input.id
+                            ||wantOutId!=engine.openConfig().output.id)))
+     invalidateGenPending();}
   ioIncompleteDeclared=wantInId.isEmpty()||wantOutId.isEmpty();
   ioInTicked=s.inTicked&&wantInId.isNotEmpty();
   ioOutTicked=s.outTicked&&wantOutId.isNotEmpty();
+  persistedInputId=wantInId;persistedOutputId=wantOutId;
   refreshDevices();
   int mappedIn=-1,mappedOut=-1;
   for(size_t i=0;i<devices.size();++i){
@@ -3804,9 +3992,59 @@ void MainComponent::showIoConfig(int initialTab,bool demoTicked){
   if(mappedOut>=0)outputBox.setSelectedId(mappedOut+1,juce::dontSendNotification);
   else outputBox.setSelectedId(0,juce::dontSendNotification);
   friendlyInName=s.friendlyIn;friendlyOutName=s.friendlyOut;
+  { // Tang Trim khi dang phat khong vong canh bao: RMS that+Trim
+    // vuot -24 chua xac nhan thi GIU Trim cu (tieng khong khut),
+    // canh bao async; xac nhan moi ap Trim moi, huy giu Trim cu.
+    double oldTrim=juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1));
+    double newTrim=juce::jmax(s.trim[0],s.trim[1]);
+    // Xet RMS THAT dang phat (WAV hold RMS nho hon muc yeu cau):
+    // Trim day muc ra that vuot -24 chua xac nhan thi giu Trim cu.
+    double actualRms=engine.generatorLevelDb();
+    bool crosses=engine.pinkEnabled()
+      &&actualRms+newTrim>-24.0
+      &&actualRms+newTrim>genConfirmedOutDb+0.01
+      &&(actualRms+oldTrim<=-24.0||genTrimWarnPending
+         ||actualRms+newTrim>genConfirmedOutDb+0.01);
+    if(genTrimWarnPending&&!crosses){++genTrimSeq;genTrimWarnPending=false;}
+    if(crosses){
+     genPendingTrim[0]=s.trim[0];genPendingTrim[1]=s.trim[1];
+     if(!genTrimWarnPending){genTrimWarnPending=true;uint64_t seq=++genTrimSeq;
+      uint64_t epoch=engine.generatorEpoch(),wavGen=engine.wavGeneration();
+      auto inId=engine.openConfig().input.id,outId=engine.openConfig().output.id;
+      double lv0=engine.generatorRequestedLevelDb();int gt0=engine.generatorType();
+      double trim0=engine.outputTrimDb(0),trim1=engine.outputTrimDb(1);
+      int outMask=engine.generatorOutputMask();
+      int inUse=(s.inUse[0]?1:0)|(s.inUse[1]?2:0);
+      int outUse=(s.outUse[0]?1:0)|(s.outUse[1]?2:0);
+      auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+       .withTitle(juce::String::fromUTF8("Cảnh báo Trim mức nguy hiểm"))
+       .withMessage(juce::String::fromUTF8("Tăng Trim làm mức ra vượt -24 dB, có thể hỏng loa và hại tai. Tiếng vẫn giữ Trim cũ. Đã giảm gain loa chưa?"))
+       .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Đã giảm gain, áp Trim"),1).withRole(juce::MessageBoxButtonRole::destroy))
+       .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Giữ Trim cũ"),0).withRole(juce::MessageBoxButtonRole::cancel).withPreferredAction());
+      juce::AlertWindow::showAsync(opts,[this,seq,epoch,wavGen,inId,outId,lv0,gt0,trim0,trim1,outMask,inUse,outUse](int ch){
+       if(seq!=genTrimSeq)return; // hop Trim cu khong xoa pending moi
+       genTrimWarnPending=false;
+       // Khoa phien: thiet bi/WAV/muc/loai/Trim cu/mask/Use/mat
+       // thiet bi/dung phat doi thi hop cu khong ap Trim len phien moi.
+       if(!engine.pinkEnabled()||epoch!=engine.generatorEpoch()
+          ||wavGen!=engine.wavGeneration()||engine.deviceLost()
+          ||!engine.meters().running.load()
+          ||inId!=engine.openConfig().input.id||outId!=engine.openConfig().output.id
+          ||lv0!=engine.generatorRequestedLevelDb()||gt0!=engine.generatorType()
+          ||trim0!=engine.outputTrimDb(0)||trim1!=engine.outputTrimDb(1)
+          ||outMask!=engine.generatorOutputMask()
+          ||inUse!=engine.channelUseInMask()||outUse!=engine.channelUseOutMask())return;
+       if(ch==1){++genPlaySeq;genWarnPending=false; // hop muc cu khong ap sau Trim
+        genConfirmedOutDb=juce::jmax(genConfirmedOutDb,
+          engine.generatorLevelDb()+juce::jmax(genPendingTrim[0],genPendingTrim[1]));
+        // Ap Trim pending MOI NHAT, khong go hold WAV (go hold lam
+        // RMS nhay len muc yeu cau ngoai pham vi xac nhan Trim).
+        engine.setOutputTrimDb(0,genPendingTrim[0]);
+        engine.setOutputTrimDb(1,genPendingTrim[1]);saveSettings();}
+       updateButtons();repaintPanels();});}
+    }else for(int i=0;i<2;++i)engine.setOutputTrimDb(i,s.trim[i]);}
   for(int i=0;i<2;++i){inChanName[i]=s.inChanName[i];outChanName[i]=s.outChanName[i];
-   calOffsetCh[i]=s.cal[i];inChanUse[i]=s.inUse[i];outChanUse[i]=s.outUse[i];
-   engine.setOutputTrimDb(i,s.trim[i]);}
+   calOffsetCh[i]=s.cal[i];inChanUse[i]=s.inUse[i];outChanUse[i]=s.outUse[i];}
   engine.setChannelUse(inChanUse[0],inChanUse[1],outChanUse[0],outChanUse[1]);
   splMeter.calOffset=calOffsetCh[splChannel()];
   calOffsetEditor.setText(juce::String(splMeter.calOffset,1),juce::dontSendNotification);
@@ -3914,13 +4152,11 @@ juce::var MainComponent::captureConfigSnapshot(){
   ui->setProperty("tfSlotVisible"+juce::String(i),tfSlotVisible[i]);}
  snap->setProperty("ui",juce::var(ui));
  auto* gen=new juce::DynamicObject();
- // Lay freq/level/type tu UI dang hien (so vua go chua Enter van la y
- // dinh nguoi dung), khong lay gia tri engine cu lech man hinh.
- {double gf=genFreqEditor.getText().getDoubleValue();
-  double gl=genLevelEditor.getText().getDoubleValue();
-  gen->setProperty("type",juce::jlimit(0,7,genBox.getSelectedId()-1));
-  gen->setProperty("freq",gf>=10&&gf<=20000?gf:engine.generatorFreq());
-  gen->setProperty("levelDb",gl>=-60&&gl<=-6?gl:engine.generatorLevelDb());}
+ // Snapshot lay dung API engine (muc da tran crest, pinkDb dong bo):
+ // o go chua Enter/canh bao dang giu khong lam snapshot lech muc that.
+ {gen->setProperty("type",engine.generatorType());
+  gen->setProperty("freq",engine.generatorFreq());
+  gen->setProperty("levelDb",engine.generatorRequestedLevelDb());}
  gen->setProperty("mask",engine.generatorOutputMask());
  gen->setProperty("wavPath",genWavPath);
  snap->setProperty("generator",juce::var(gen));
@@ -3973,6 +4209,8 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
  // thi refresh KHONG tu dien cap mac dinh mo nham soundcard khac.
  inputBox.setSelectedId(0,juce::dontSendNotification);
  outputBox.setSelectedId(0,juce::dontSendNotification);
+ persistedInputId=dev.getProperty("inputId","").toString();
+ persistedOutputId=dev.getProperty("outputId","").toString();
  ioIncompleteDeclared=true;
  refreshDevices();
  auto selectId=[this](juce::ComboBox&box,const juce::String&id,bool input){
@@ -4062,13 +4300,15 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
  // Generator: khoi phuc loai/tan so/muc/mask nhung LUON tat phat.
  {int gt=juce::jlimit(0,7,(int)gen.getProperty("type",0));
   double gf=juce::jlimit(10.0,20000.0,(double)gen.getProperty("freq",1000.0));
-  double gl=juce::jlimit(-60.0,-6.0,(double)gen.getProperty("levelDb",-48.0));
+  double gl=mn::clampGenLevelDb((double)gen.getProperty("levelDb",-48.0));
   int gm=juce::jlimit(1,3,(int)gen.getProperty("mask",3));
+  invalidateGenPending();
   engine.setPinkEnabled(false,gl);engine.setGenerator(gt,gf,gl);
+  // O hien muc yeu cau (toi 0), nhan duoi hien RMS that sau crest.
   engine.setGeneratorOutputMask(gm);
   genBox.setSelectedId(gt+1,juce::dontSendNotification);
   genFreqEditor.setText(juce::String(gf,0),juce::dontSendNotification);
-  genLevelEditor.setText(juce::String(gl,0)+" dB",juce::dontSendNotification);
+  genLevelEditor.setText(juce::String(gl,std::abs(gl-std::round(gl))<0.05?0:1)+" dB",juce::dontSendNotification);
   genOutputBox.setSelectedId(gm==1?2:(gm==2?3:1),juce::dontSendNotification);
   // WAV: nap lai file tu wavPath (sweep one-shot se reset khi bam Phat
   // qua setPinkEnabled, khong tu phat khi nap snapshot).
@@ -4090,9 +4330,10 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
     engine.setWav(mn::resampleAudio(mono,rd->sampleRate,dst),dst);
     wavNote=U("; đã nạp lại WAV ")+wf.getFileName();}
    else wavNote=U("; thiếu file WAV trong snapshot, nạp lại WAV trước khi phát");}
-  genLabel.setText(U("Bộ phát RMS ")+juce::String(gl,1)
-   +U(" dBFS, peak dự kiến ")
-   +juce::String(gl+mn::Generator::crestDb(gt),1)+" dBFS"+wavNote,
+  genLabel.setText(U("Yêu cầu ")+juce::String(gl,1)
+   +U(" dB • RMS thật ")+juce::String(engine.generatorLevelDb(),1)
+   +U(" dBFS • peak ")+juce::String(engine.generatorLevelDb()+engine.generatorCrestDb(),1)
+   +" dBFS"+wavNote,
    juce::dontSendNotification);}
  // SPL.
  splMeter.weight=juce::jlimit(0,2,(int)spl.getProperty("weight",1));
@@ -4331,20 +4572,24 @@ void MainComponent::refreshDevices(){
    if(prevBackend<0)prevBackend=(int)devices[(size_t)po].backend;}}
  devices=engine.listAllDevices(); inputBox.clear(juce::dontSendNotification); outputBox.clear(juce::dontSendNotification);
  auto wanted=(mn::BackendKind)juce::jlimit(0,3,backendBox.getSelectedId()-1);
- // Chua chon tay/settings hop le: mac dinh ASIO -> WASAPI -> Wave/Win
- // (backend uu tien cao nhat co cap cung soundcard). Lua chon cu con
- // hop le tren backend dang chon thi giu nguyen, khong ghi de.
- if(!backendChoiceLocked&&!ioIncompleteDeclared){
-  bool prevValid=false;
-  if(prevInId.isNotEmpty()&&prevOutId.isNotEmpty())
-   for(size_t i=0;i<devices.size()&&!prevValid;++i)
-    if(devices[i].id==prevInId&&devices[i].backend==wanted&&devices[i].inputChannels>0)
-     prevValid=mn::findPairedDevice(devices,(int)i,false)>=0
-      &&devices[(size_t)mn::findPairedDevice(devices,(int)i,false)].id==prevOutId;
-  int pin=-1,pout=-1;
-  if(!prevValid&&mn::preferredPairedDevice(devices,pin,pout)){
-   wanted=devices[(size_t)pin].backend;
-   backendBox.setSelectedId((int)wanted+1,juce::dontSendNotification);}}
+ auto lockedBackend=wanted; bool ioFellBack=false; int fbIn=-1,fbOut=-1;
+ juce::String lockedInId=prevInId.isNotEmpty()?prevInId:persistedInputId;
+ juce::String lockedOutId=prevOutId.isNotEmpty()?prevOutId:persistedOutputId;
+ // Khoa chi khi cap khoa van ghep duoc. ASIO mat: fallback uu tien
+ // Exclusive->Shared->Wave, chi doi LUA CHON + tick Use, khong tu mo/phat.
+ if(!ioIncompleteDeclared){
+  bool prevValid=mn::lockedPairStillPairable(devices,wanted,lockedInId,lockedOutId);
+  if(!prevValid&&mn::resolveIoDefaultBackend(devices,backendChoiceLocked,
+      wanted,lockedInId,lockedOutId,wanted,fbIn,fbOut,ioFellBack)){
+   backendBox.setSelectedId((int)wanted+1,juce::dontSendNotification);
+   if(ioFellBack&&fbIn>=0&&fbOut>=0){
+    backendChoiceLocked=false; // cap khoa da mat, khoa cu het hieu luc
+    persistedInputId=devices[(size_t)fbIn].id;
+    persistedOutputId=devices[(size_t)fbOut].id;
+    ioInTicked=true;ioOutTicked=true; // tick Use dong bo Input/Output
+    prevInId={};prevOutId={};
+    if(engine.meters().running.load())engine.stop(); // dung cu, khong phat cap moi
+   }}}
  for(size_t i=0;i<devices.size();++i){auto&d=devices[i]; if(d.backend!=wanted) continue;
   if(d.inputChannels>0) inputBox.addItem(d.name+" ("+juce::String(d.inputChannels)+juce::String::fromUTF8(" vào)"),(int)i+1);
   if(d.outputChannels>0) outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)i+1);}
@@ -4354,28 +4599,47 @@ void MainComponent::refreshDevices(){
    &&(input?devices[i].inputChannels>0:devices[i].outputChannels>0)){
    box.setSelectedId((int)i+1,juce::dontSendNotification);return true;}
   return false;};
- bool inOk=prevInId.isNotEmpty()&&selectId(inputBox,prevInId,true);
- bool outOk=prevOutId.isNotEmpty()&&selectId(outputBox,prevOutId,false);
+ // Lua chon tay da luu (persisted) la nguon dung khi prev rong sau rut
+ // USB: cam lai ve dung thiet bi, mat thi bao mat chu khong nhay cap khac.
+ juce::String wantInId=ioFellBack&&fbIn>=0?devices[(size_t)fbIn].id
+  :(prevInId.isNotEmpty()?prevInId
+  :(backendChoiceLocked?persistedInputId:juce::String()));
+ juce::String wantOutId=ioFellBack&&fbOut>=0?devices[(size_t)fbOut].id
+  :(prevOutId.isNotEmpty()?prevOutId
+  :(backendChoiceLocked?persistedOutputId:juce::String()));
+ bool inOk=wantInId.isNotEmpty()&&selectId(inputBox,wantInId,true);
+ bool outOk=wantOutId.isNotEmpty()&&selectId(outputBox,wantOutId,false);
  // Doi backend chu dong khong phai mat thiet bi: bo chon cu, chon cap mac dinh.
- if(prevBackend>=0&&prevBackend!=(int)wanted){prevInId={};prevOutId={};}
- bool hadPrev=prevInId.isNotEmpty()||prevOutId.isNotEmpty();
+ if(prevBackend>=0&&prevBackend!=(int)wanted&&!backendChoiceLocked){
+  prevInId={};prevOutId={};wantInId={};wantOutId={};}
+ bool hadPrev=wantInId.isNotEmpty()||wantOutId.isNotEmpty();
+ juce::String lostInName=prevInName.isNotEmpty()?prevInName:wantInId;
+ juce::String lostOutName=prevOutName.isNotEmpty()?prevOutName:wantOutId;
  juce::String lostMsg;
- if(hadPrev&&(!inOk||!outOk))
+ if(ioFellBack&&fbIn>=0&&fbOut>=0)
+  lostMsg=mn::backendName(lockedBackend)
+   +juce::String::fromUTF8(" đã mất/không ghép được cặp — đã chuyển chọn sang ")
+   +mn::backendName(wanted)+": "+devices[(size_t)fbIn].name
+   +juce::String::fromUTF8(" (chưa tự mở/phát; kiểm tra rồi bấm Chạy)");
+ else if(hadPrev&&(!inOk||!outOk))
   lostMsg=juce::String::fromUTF8("Thiết bị đã mất/rút: ")
-   +(!inOk?prevInName+juce::String::fromUTF8(" (thu) "):juce::String())
-   +(!outOk?prevOutName+juce::String::fromUTF8(" (phát)"):juce::String())
+   +(!inOk&&wantInId.isNotEmpty()?lostInName+juce::String::fromUTF8(" (thu) "):juce::String())
+   +(!outOk&&wantOutId.isNotEmpty()?lostOutName+juce::String::fromUTF8(" (phát)"):juce::String())
    +juce::String::fromUTF8(" — cắm lại rồi bấm Làm mới, chọn lại I-O, bấm Chạy");
- if(hadPrev&&(!inOk||!outOk)){
+ bool manualLost=!ioFellBack&&backendChoiceLocked&&hadPrev
+  &&((wantInId.isNotEmpty()&&!inOk)||(wantOutId.isNotEmpty()&&!outOk));
+ if(manualLost){
+  // Chon tay bi mat/rut: giu trang thai mat, KHONG tu dien cap/backend khac.
+  if(!inOk)inputBox.setSelectedId(0,juce::dontSendNotification);
+  if(!outOk)outputBox.setSelectedId(0,juce::dontSendNotification);
+ }else if(hadPrev&&(!inOk||!outOk)&&!backendChoiceLocked){
   if(!inOk)inputBox.setSelectedId(0,juce::dontSendNotification);
   if(!outOk)outputBox.setSelectedId(0,juce::dontSendNotification);
  }else if(!ioIncompleteDeclared&&(!inOk||!outOk)){
   // Mac dinh: cap thu/phat cung soundcard dau tien cua backend dang chon.
   // Khai I-O thieu cap thi KHONG tu dien: bam Chay khong mo nham thiet bi.
   int pairIn=-1,pairOut=-1;
-  for(size_t i=0;i<devices.size();++i){auto&d=devices[i];
-   if(d.backend!=wanted||d.inputChannels<=0)continue;
-   int pr=mn::findPairedDevice(devices,(int)i,false);
-   if(pr>=0){pairIn=(int)i;pairOut=pr;break;}}
+  mn::preferredPairedInBackend(devices,wanted,pairIn,pairOut);
   if(pairIn>=0){
    if(!inOk)inputBox.setSelectedId(pairIn+1,juce::dontSendNotification);
    if(!outOk)outputBox.setSelectedId(pairOut+1,juce::dontSendNotification);
@@ -4391,8 +4655,8 @@ void MainComponent::refreshDevices(){
  if(outputBox.getNumItems()==0){outputBox.addItem(
    juce::String::fromUTF8("Chưa thấy thiết bị phát — kiểm tra USB/driver"),999);
   outputBox.setSelectedId(999,juce::dontSendNotification);}
- if(!ioIncompleteDeclared&&!hadPrev&&inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0,juce::dontSendNotification);
- if(!ioIncompleteDeclared&&!hadPrev&&outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
+ if(!ioIncompleteDeclared&&!hadPrev&&!manualLost&&inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0,juce::dontSendNotification);
+ if(!ioIncompleteDeclared&&!hadPrev&&!manualLost&&outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
  int inCount=0,outCount=0;
  for(auto&d:devices)if(d.backend==wanted){if(d.inputChannels>0)++inCount;if(d.outputChannels>0)++outCount;}
  if(lostMsg.isNotEmpty()){status.setText(lostMsg,juce::dontSendNotification);
@@ -4403,7 +4667,7 @@ void MainComponent::refreshDevices(){
    +(inCount==0||outCount==0?juce::String::fromUTF8(" — kiểm tra USB/driver, thử backend khác"):juce::String()),
    juce::dontSendNotification);
 }
-juce::Result MainComponent::openSelected(){
+juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet bi huy hop cu
  int inIdx=inputBox.getSelectedId()-1,outIdx=outputBox.getSelectedId()-1;
  if(inIdx<0||outIdx<0||inIdx>=(int)devices.size()||outIdx>=(int)devices.size()){
   status.setText(juce::String::fromUTF8("Chưa chọn đủ thiết bị thu/phát"),juce::dontSendNotification);
@@ -4443,6 +4707,7 @@ void MainComponent::timerCallback(){
   if(comboPopupWasActive&&!popup)repaintPanels();
   comboPopupWasActive=popup;}
  if(engine.isOpen()&&engine.deviceLost()){
+  invalidateGenPending(); // mat thiet bi: hop canh bao/Play cu khong ap phien sau
   engine.close(); invalidateTfDelayLocks(3); updateButtons();
   status.setText(juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại USB, bấm Làm mới thiết bị, Mở thiết bị, Chạy"),juce::dontSendNotification);
   result.setText(status.getText(),juce::dontSendNotification);}
@@ -4528,7 +4793,7 @@ void MainComponent::timerCallback(){
     double have=sw==1?mn::SpectrumEngine::aWeightDb(f):(sw==2?mn::SpectrumEngine::cWeightDb(f):0.0);
     return want-have;});}
  splLabel.setText(splMeter.summary()+splCalLabel(),juce::dontSendNotification);
- if(engine.sweepFinished()){engine.setPinkEnabled(false,engine.pinkLevelDbfs());captureTFButton.triggerClick();
+ if(engine.sweepFinished()){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());captureTFButton.triggerClick();
   result.setText(juce::String::fromUTF8("Sweep one-shot xong: đã giữ Magnitude và tự Capture TF"),juce::dontSendNotification);
   updateButtons();}
  if(lastFrame.valid)readoutPeakMax=juce::jmax(readoutPeakMax,lastFrame.peakDbfs);
@@ -4541,7 +4806,7 @@ void MainComponent::timerCallback(){
   double rel=splMeter.current-splMeter.calOffset;
   if(rel>-119.0){splLeqEnergy+=std::pow(10.0,rel/10.0);
    splPeakA=juce::jmax(splPeakA,rel);}
-  ++splLeqCount; // sentinel im lang: tinh thoi gian, nang luong 0}
+  ++splLeqCount;} // sentinel im lang: tinh thoi gian, nang luong 0
  repaint();}
 juce::String MainComponent::tfCursorText(double hz){
  if(!lastTF.valid||lastTF.centerHz.empty())
@@ -4958,7 +5223,10 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
  activeTab=juce::jlimit(0,juce::jmax(0,(int)tabs.size()-1),activeTab);
  auto* obj=new juce::DynamicObject();
  obj->setProperty("schemaVersion",mn::SettingsStore::schemaVersion);
- obj->setProperty("oct",octBox.getSelectedId()); obj->setProperty("suiteSpectrumV2",true); obj->setProperty("genOutputMask",engine.generatorOutputMask()); obj->setProperty("engines",engineCount);
+ obj->setProperty("oct",octBox.getSelectedId()); obj->setProperty("suiteSpectrumV2",true); obj->setProperty("genOutputMask",engine.generatorOutputMask());
+ obj->setProperty("genType",engine.generatorType());
+ obj->setProperty("genFreq",engine.generatorFreq());
+ obj->setProperty("genLevelDb",engine.generatorRequestedLevelDb()); obj->setProperty("engines",engineCount);
  obj->setProperty("specEngines",specEngineCount);obj->setProperty("tfEngines",tfEngineCount);
  obj->setProperty("friendlyIn",friendlyInName);obj->setProperty("friendlyOut",friendlyOutName);
  obj->setProperty("loopback",engine.loopbackEnabled());obj->setProperty("activeOutputPreset",activeOutputPreset);
@@ -5069,7 +5337,7 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
  status.setText(errText,juce::dontSendNotification);
  return false;
 }
-void MainComponent::loadSettings(){ loadingSettings=true;
+void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
  auto selectById=[this](juce::ComboBox&box,const juce::String&id){
   for(size_t i=0;i<devices.size();++i)if(devices[i].id==id&&box.indexOfItemId((int)i+1)>=0){box.setSelectedId((int)i+1,juce::dontSendNotification);return;}};
  auto doc=settingsStore.load();
@@ -5185,15 +5453,39 @@ void MainComponent::loadSettings(){ loadingSettings=true;
   for(int i=0;i<4;++i)engine.tfSettings[i].specBands=48;
   octBox.setSelectedId(1,juce::dontSendNotification);}
  {int gm=(int)v.getProperty("genOutputMask",3);engine.setGeneratorOutputMask(gm);
-  genOutputBox.setSelectedId(gm==1?2:(gm==2?3:1),juce::dontSendNotification);}
+  genOutputBox.setSelectedId(gm==1?2:(gm==2?3:1),juce::dontSendNotification);
+  // Mo app: muc mac dinh -48 TUYET DOI (Nguyen chot), khong nho muc
+  // 0 cua phien truoc; anh tu tang dan. Nap lai settings trong phien
+  // (menu) giu muc yeu cau nhung van EP TAT phat.
+  invalidateGenPending();
+  int gt=mn::clampGenType((int)v.getProperty("genType",0));
+  double gf=mn::clampGenFreqHz((double)v.getProperty("genFreq",1000.0));
+  double gl=appStart?-48.0:mn::clampGenLevelDb((double)v.getProperty("genLevelDb",-48.0));
+  engine.setPinkEnabled(false,gl);engine.setGenerator(gt,gf,gl);
+  genBox.setSelectedId(gt+1,juce::dontSendNotification);
+  genFreqEditor.setText(juce::String(gf,0),juce::dontSendNotification);
+  genLevelEditor.setText(juce::String(gl,std::abs(gl-std::round(gl))<0.05?0:1)+" dB",juce::dontSendNotification);
+  genLabel.setText(juce::String::fromUTF8("Yêu cầu ")+juce::String(gl,1)
+   +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(engine.generatorLevelDb(),1)
+   +juce::String::fromUTF8(" dBFS, không tự phát"),juce::dontSendNotification);}
  tfDelaySlider.setValue(engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].delayMs,juce::dontSendNotification);
- backendChoiceLocked=true;backendBox.setSelectedId((int)v.getProperty("backend",4),juce::dontSendNotification);
+ {auto*vo2=v.getDynamicObject();
+  bool hasIn=vo2!=nullptr&&vo2->hasProperty("inputDeviceId")
+   &&v.getProperty("inputDeviceId","").toString().isNotEmpty();
+  bool hasOut=vo2!=nullptr&&vo2->hasProperty("outputDeviceId")
+   &&v.getProperty("outputDeviceId","").toString().isNotEmpty();
+  // Settings cu chi co backend mac dinh/migrate: khong khoa, uu tien
+  // ASIO->WASAPI->Wave + fallback quyet dinh. Co id/tick da khai thi khoa.
+  backendChoiceLocked=mn::settingsBackendChoiceLocked(
+   hasIn,hasOut,(bool)v.getProperty("ioInTicked",false),
+   (bool)v.getProperty("ioOutTicked",false));}
+ backendBox.setSelectedId(juce::jlimit(1,4,(int)v.getProperty("backend",4)),juce::dontSendNotification);
  rateBox.setSelectedId((int)v.getProperty("rate",2),juce::dontSendNotification);
  bufferBox.setSelectedId((int)v.getProperty("buffer",3),juce::dontSendNotification);
- refreshDevices();
  persistedInputId=v.getProperty("inputDeviceId","").toString();
- selectById(inputBox,persistedInputId);
  persistedOutputId=v.getProperty("outputDeviceId","").toString();
+ refreshDevices();
+ selectById(inputBox,persistedInputId);
  selectById(outputBox,persistedOutputId);
  ioInTicked=(bool)v.getProperty("ioInTicked",false);
  ioOutTicked=(bool)v.getProperty("ioOutTicked",false);

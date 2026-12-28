@@ -148,7 +148,7 @@ public:
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
- void timerCallback() override; bool saveSettings(); void loadSettings(); void refreshDevices(); juce::Result openSelected(); void deleteEngine(int idx,bool isTf); void updateButtons();
+ void timerCallback() override; bool saveSettings(); void loadSettings(bool appStart=false); void refreshDevices(); juce::Result openSelected(); void deleteEngine(int idx,bool isTf); void updateButtons();
  mn::AudioEngine engine; std::vector<mn::DeviceInfo> devices;
  juce::Label title,status,result;
  juce::ComboBox backendBox,inputBox,outputBox,rateBox,bufferBox,octBox;
@@ -250,6 +250,13 @@ private:
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
  double calOffsetCh[2]{0,0}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[2]{true,true},outChanUse[2]{true,true}; uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
+ bool genWarnPending=false,genTrimWarnPending=false; double genPendingLevel=-48,genPendingFreq=1000; int genPendingType=-1; uint64_t genTrimSeq=0;
+ double genConfirmedOutDb=-1e9; bool genConfirmedSquare=false; // tran dau ra da xac nhan, khong mo cheo Trim/muc
+ double genPendingTrim[2]{0,0}; // Trim cho xac nhan: cap nhat gia tri moi nhat, callback khong ap gia tri cu
+ // Khoa pending theo phien: Stop/Play moi/doi thiet bi/WAV/snapshot
+ // huy moi hop canh bao cu, callback cu khong xac nhan phien sau.
+ void invalidateGenPending(){++genPlaySeq;++genTrimSeq;
+  genWarnPending=false;genTrimWarnPending=false;genConfirmedOutDb=-1e9;genConfirmedSquare=false;} // canh bao vuot nguong khi dang phat: giu muc an toan, khong dung tieng
  juce::String outputPresetNames[9]; int activeOutputPreset=0;
  juce::String configNames[9]; bool configValid[9]{}; int configMode[9]{}; bool configTf[9]{};
  juce::String tfCursorText(double hz);

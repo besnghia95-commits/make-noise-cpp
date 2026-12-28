@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -13,10 +14,23 @@
 namespace mn {
 // Kep tham so Generator o MOI duong vao (UI, snapshot, goi truc tiep):
 // NaN khong duoc lot vao gain/pha (NaN mot lan la im lang/vo han mai),
-// muc phat khong bao gio vuot -6 dBFS RMS du noi goi truyen gi.
+// Nguyen chot 28/12: mac dinh -48 dB, anh tu tang dan, muc YEU CAU
+// toi da 0 dB. RMS that sau tran crest hien rieng o nhan, khong ghi
+// de muc yeu cau (Pink yeu cau 0 -> RMS that -12,1, o van hien 0).
+inline constexpr double genDefaultLevelDb=-48.0;
 inline double clampGenLevelDb(double db){
-    if(!std::isfinite(db)) return -48.0;
-    return juce::jlimit(-60.0,-6.0,db);}
+    if(!std::isfinite(db)) return genDefaultLevelDb;
+    return juce::jlimit(-60.0,0.0,db);}
+// Parse o muc chat: trong/chu sai -> -48 (khong thanh 0 cao nhat);
+// "0"/"0 dB" hop le la muc yeu cau 0.
+inline bool parseGenLevelDb(const juce::String& text,double& out){
+    auto t=text.trim().toLowerCase();
+    if(t.endsWith("db"))t=t.dropLastCharacters(2).trim();
+    if(t.isEmpty())return false;
+    auto* begin=t.toRawUTF8(); char* end=nullptr;
+    double v=std::strtod(begin,&end);
+    if(end==begin||*end!='\0'||!std::isfinite(v))return false;
+    out=clampGenLevelDb(v); return true;}
 inline double clampGenFreqHz(double hz){
     if(!std::isfinite(hz)) return 1000.0;
     return juce::jlimit(10.0,20000.0,hz);}
@@ -24,12 +38,79 @@ inline int clampGenType(int t){return juce::jlimit(0,7,t);}
 inline double clampTrimDb(double db){
     if(std::isnan(db)) return 0.0;
     return juce::jlimit(-24.0,24.0,db);} // +/-inf kep ve bien
+// Tran peak that: RMS + crest khong vuot -0.1 dBFS. Pink/White/WAV
+// crest ~12 dB nen RMS toi da ~-12.1 dBFS; ghi -3 RMS roi xen peak
+// 0.99 nhu cu lam RMS that thap hon so hien va meo tieng.
+inline double genCrestDb(int t){
+    // White deu [-sqrt3,sqrt3] RMS=1: crest 20log10(sqrt3)=4,77 dB,
+    // khong phai 12 nhu Pink (kep 12 lam RMS/nhan White lech that).
+    // WAV (5) crest do tu file o Generator::crestForType, 12 chi la
+    // du phong khi chua nap file.
+    switch(clampGenType(t)){case 1:return 4.77;case 2:return 3.01;
+              case 3:return 0.0;case 4:return 3.01;
+              case 7:return 4.7; // SMPTE 4:1 peak/RMS toi da ~4,69 dB
+              default:return 12.0;} }
+inline constexpr double genPeakCeilingDb=-0.1;
+inline double clampGenLevelDbForType(double db,int type){
+    return juce::jmin(clampGenLevelDb(db),
+                       genPeakCeilingDb-genCrestDb(type));}
+// Crest that khong kep 24: WAV xung hep crest 40-60 dB, kep 24 lam
+// RMS/nhan cao hon that va peak xen. Tran 96 chi chan so vo ly/NaN;
+// RMS that co the duoi -60 de peak van <=-0,1 dBFS.
+inline double sanitizeGenCrestDb(double crestDb){
+    return std::isfinite(crestDb)?juce::jlimit(0.0,96.0,crestDb):12.0;}
+inline double clampGenLevelDbForCrest(double db,double crestDb){
+    return juce::jmin(clampGenLevelDb(db),
+                       genPeakCeilingDb-sanitizeGenCrestDb(crestDb));}
+inline double effectiveTrimDb(double levelDb,int type,double trimDb){
+    // Trim I-O van luu -24..+24, nhung gain ap len Generator bi tran
+    // theo crest: level+crest+trim <= -0.1 dBFS, khong dua vao limiter.
+    double room=genPeakCeilingDb-clampGenLevelDbForType(levelDb,type)
+                -genCrestDb(type);
+    return juce::jlimit(-24.0,juce::jmin(24.0,room),clampTrimDb(trimDb));}
+// Canh bao theo RMS that sau crest + Trim ra lon nhat: tang Trim
+// khong vong qua canh bao nhu chi xet muc o UI.
+inline double effectiveTrimDbForCrest(double levelDb,double crestDb,double trimDb){
+    double room=genPeakCeilingDb-clampGenLevelDbForCrest(levelDb,crestDb)
+                -sanitizeGenCrestDb(crestDb);
+    return juce::jlimit(-24.0,juce::jmin(24.0,room),clampTrimDb(trimDb));}
+// Canh bao theo RMS that sau crest + Trim ra lon nhat: tang Trim
+// khong vong qua canh bao nhu chi xet muc o UI.
+inline bool genNeedsWarningCrest(double levelDb,int type,double crestDb,
+                                 double trimDb=0.0){
+    double out=clampGenLevelDbForCrest(levelDb,crestDb)
+               +effectiveTrimDbForCrest(levelDb,crestDb,trimDb);
+    return out>-24.0||clampGenType(type)==3;}
+inline bool genNeedsWarning(double levelDb,int type,double trimDb=0.0){
+    return genNeedsWarningCrest(levelDb,type,genCrestDb(type),trimDb);}
+inline bool genCrossesWarningCrest(double oldLevel,int oldType,double oldCrest,
+                              double newLevel,int newType,double newCrest,
+                              double oldTrimDb=0.0,double newTrimDb=0.0){
+    return !genNeedsWarningCrest(oldLevel,oldType,oldCrest,oldTrimDb)
+           &&genNeedsWarningCrest(newLevel,newType,newCrest,newTrimDb);}
+// Xac nhan chi mo dung tran dau ra da xac nhan (RMS that+Trim) va
+// dung dang Vuong neu da xac nhan Vuong: xac nhan Trim khong mo
+// muc 0, xac nhan muc khong mo Trim cao hon tran da xac nhan.
+inline double genOutputDbCrest(double levelDb,double crestDb,double trimDb){
+    return clampGenLevelDbForCrest(levelDb,crestDb)
+           +effectiveTrimDbForCrest(levelDb,crestDb,trimDb);}
+inline bool genConfirmedAllows(double levelDb,int type,double crestDb,
+                               double trimDb,double confirmedOutDb,
+                               bool confirmedSquare){
+    return genOutputDbCrest(levelDb,crestDb,trimDb)<=confirmedOutDb+0.01
+        &&(clampGenType(type)!=3||confirmedSquare);}
+inline bool genCrossesWarning(double oldLevel,int oldType,
+                              double newLevel,int newType,
+                              double oldTrimDb=0.0,double newTrimDb=0.0){
+    return genCrossesWarningCrest(oldLevel,oldType,genCrestDb(oldType),
+        newLevel,newType,genCrestDb(newType),oldTrimDb,newTrimDb);}
 // 0 Pink,1 White,2 Sine,3 Square,4 Sweep log one-shot,5 WAV,
 // 6 Pink Sweep (pink qua bandpass quet),7 SMPTE (60Hz+7kHz 4:1)
 struct Generator {
     std::atomic<int> type{0};
     std::atomic<double> freq{1000}, levelDb{-48};
     std::atomic<bool> on{false}, sweepDone{false};
+    std::atomic<uint64_t> epoch{0}, sweepDoneEpoch{0};
     double phase=0, sweepT=0, bpLow=0, bpBand=0;
     PinkNoise pink{42};
     // AGC chuan hoa RMS Pink ve 1.0 truoc khi nhan muc RMS dBFS o UI.
@@ -69,9 +150,20 @@ struct Generator {
     // + tang wavGen, callback chi nap lai shared_ptr khi gen doi (mot
     // lan), con lai doc ban cache cua rieng callback. Khong con data
     // race vector/wavNorm/wavPos giua UI va callback nhu ban cu.
-    struct WavData{std::vector<float> samples; double norm=1.0; double rate=48000;};
+    struct WavData{std::vector<float> samples; double norm=1.0; double rate=48000; double crestDb=12.0;};
     std::atomic<std::shared_ptr<const WavData>> wavData;
     std::atomic<uint64_t> wavGen{0};
+    // Crest WAV dang nap (atomic rieng de callback/process/UI doc
+    // khong nap shared_ptr tung mau): WAV crest thap (0-5 dB) phai
+    // dung crest file, khong kep 12 nhu Pink lam RMS callback -12,1
+    // trong khi nhan/engine hien -0,1.
+    // Crest WAV lay tu chinh snapshot du lieu (khong cong bo crest
+    // truoc data): crest va samples luon cung mot ban WAV.
+    double crestForType(int t) const{
+        if(clampGenType(t)!=5)return genCrestDb(t);
+        auto d=wavData.load(std::memory_order_acquire);
+        return d?sanitizeGenCrestDb(d->crestDb):12.0;}
+    int activeTypeValue() const{return activeType;} // chi callback/process doc
     std::shared_ptr<const WavData> cachedWav; // chi callback so huu
     uint64_t cachedWavGen=0; size_t wavPos=0;   // chi callback so huu
     void setWavData(std::vector<float> s,double rate){
@@ -80,6 +172,9 @@ struct Generator {
         for(auto& v:s){ if(!std::isfinite(v)) v=0.0f;
             v=juce::jlimit(-1.0f,1.0f,v); e+=(double)v*v; }
         d->norm=(e>0&&!s.empty())?1.0/std::sqrt(e/(double)s.size()):1.0;
+        {double peak=0; for(float v:s)peak=juce::jmax(peak,(double)std::abs(v));
+         double rms=(e>0&&!s.empty())?std::sqrt(e/(double)s.size()):0;
+         d->crestDb=(rms>0&&peak>0)?sanitizeGenCrestDb(20.0*std::log10(peak/rms)):12.0;}
         d->rate=(std::isfinite(rate)&&rate>0)?rate:48000.0;
         d->samples=std::move(s);
         wavData.store(std::shared_ptr<const WavData>(std::move(d)),
@@ -94,7 +189,7 @@ struct Generator {
     // tu UI thread: chi tang co, callback tu ap reset o mau ke tiep.
     std::atomic<uint64_t> resetGen{0};
     uint64_t appliedResetGen=0; // chi callback so huu
-    void reset(){ sweepDone.store(false);
+    void reset(){ sweepDone.store(false); sweepDoneEpoch.store(0);
         resetGen.fetch_add(1,std::memory_order_release); }
     void applyPendingReset(){ // chi callback goi
         uint64_t g=resetGen.load(std::memory_order_acquire);
@@ -104,9 +199,7 @@ struct Generator {
         pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
         rng=22222;wavPos=0;curGain=0;
         activeType=clampGenType(type.load());pendingType=-1; }
-    static double crestDb(int t){ // peak-RMS
-        switch(clampGenType(t)){case 2:return 3.01;case 3:return 0.0;case 4:return 3.01;
-                  case 7:return 4.0;default:return 12.0;} }
+    static double crestDb(int t){return genCrestDb(t);} // peak-RMS
     float next(double sr){
         if(!std::isfinite(sr)||sr<=0) return 0.0f;
         ensureCoeffs(sr);
@@ -120,7 +213,22 @@ struct Generator {
         }
         // Kep lai o callback du UI ghi thang vao atomic: muc cuc tri/
         // NaN khong duoc lam gain vo han hay dap tieng.
-        double lv=clampGenLevelDb(levelDb.load());
+        // Tran crest theo loai sap phat (pending) lan loai dang phat:
+        // doi sang Pink/Square khong co khoanh khac peak vuot tran.
+        // Crest THAT tung loai: WAV dung crest file (thap thi RMS
+        // duoc len -0,1 dung nhan, cao thi ha theo file), White 4,77.
+        // Chi trong khoang fade doi loai moi lay max hai loai de peak
+        // loai cu khong vuot tran; on dinh thi dung dung loai dang phat.
+        if(activeType==5||wantType==5){
+            uint64_t wg=wavGen.load(std::memory_order_acquire);
+            if(wg!=cachedWavGen){cachedWavGen=wg;
+                cachedWav=wavData.load(std::memory_order_acquire);wavPos=0;}}
+        auto crestCb=[this](int t){return clampGenType(t)==5
+            ?(cachedWav?sanitizeGenCrestDb(cachedWav->crestDb):12.0)
+            :genCrestDb(t);};
+        double crest=juce::jmax(crestCb(activeType),crestCb(wantType));
+        double lv=juce::jmin(clampGenLevelDb(levelDb.load()),
+                             genPeakCeilingDb-sanitizeGenCrestDb(crest));
         if(lv!=cachedLevelDb){cachedLevelDb=lv;cachedRms=std::pow(10.0,lv/20.0);}
         double rms=cachedRms;
         double target=(isOn&&pendingType<0)?rms:0.0;
@@ -141,7 +249,7 @@ struct Generator {
         case 3: s=(std::sin(phase)>=0?1.0:-1.0); phase+=twoPi*f/sr; break; // RMS=peak=1
         case 4: { // log sweep 20->20k, 10s, pha tich phan dung:
                   // f(t)=20*1000^(t/10); phase += 2pi*f(t)/sr moi mau
-                  if(sweepT>=10.0){on=false;sweepDone=true;s=0;break;}
+                  if(sweepT>=10.0){sweepDoneEpoch=epoch.load();on=false;sweepDone=true;s=0;break;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   s=std::sin(phase)*1.41421356; phase+=twoPi*ft/sr; sweepT+=1.0/sr; break; }
         case 5: { uint64_t g=wavGen.load(std::memory_order_acquire);
@@ -154,7 +262,7 @@ struct Generator {
                   // chuan hoa RMS file ve muc chon o UI (norm tinh khi nap)
                   s*=cachedWav->norm; } break;
         case 6: { // pink sweep: pink qua state-variable bandpass quet log
-                  if(sweepT>=10.0){on=false;sweepDone=true;s=0;break;}
+                  if(sweepT>=10.0){sweepDoneEpoch=epoch.load();on=false;sweepDone=true;s=0;break;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   double F=2.0*std::sin(3.141592653589793*ft/sr);
                   double in=normalizedPink(sr);

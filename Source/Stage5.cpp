@@ -72,6 +72,96 @@ bool stage5SelfTest(juce::String& log){
         for(int i=0;i<4800;++i)last=g.next(sr);
         chk(last==0.0f,"Generator tat fade ve 0");
     }
+    { // Nguyen 28/12: +/- lien tuc qua -24 toi -3 khong khut/dap,
+      // tat/bat lai o -3 dung RMS -3, khong roi ve -48.
+      Generator g; g.type=2; g.freq=1000; g.levelDb=-25; g.on=true;
+      float prev=0,maxJump=0; int silentRun=0,maxSilent=0;
+      auto run=[&](int n,double* rmsDb){
+          double e=0; for(int i=0;i<n;++i){float v=g.next(sr);
+              e+=(double)v*v;
+              maxJump=juce::jmax(maxJump,std::abs(v-prev));
+              if(std::abs(v)<1e-5f)++silentRun; else silentRun=0;
+              maxSilent=juce::jmax(maxSilent,silentRun); prev=v;}
+          if(rmsDb)*rmsDb=10*std::log10(e/n); };
+      run(12000,nullptr); // on dinh -25
+      for(double lv=-24;lv<=-3;lv+=1){g.levelDb=lv;run(12000,nullptr);}
+      double rmsOn=0; run(24000,&rmsOn);
+      chk(near(rmsOn,-3,0.7),"Tang lien tuc toi -3 dung RMS -3");
+      chk(maxSilent<240&&maxJump<0.35f,"Tang/giam dB lien tuc khong khut/click");
+      g.on=false; run(9600,nullptr); // tat 200ms, levelDb giu -3
+      chk(g.levelDb.load()==-3,"Tat Generator giu muc -3, khong ve -48");
+      g.on=true; run(4800,nullptr); // fade len 100ms
+      double rmsBack=0; run(24000,&rmsBack);
+      chk(near(rmsBack,-3,0.7),"Bat lai o -3 dung RMS -3, khong nho nhu -48");
+      silentRun=0;maxSilent=0; // bo khoang tat co chu dich o tren
+      for(double lv=-4;lv>=-10;lv-=1){g.levelDb=lv;run(6000,nullptr);}
+      chk(maxSilent<240,"Giam dB lien tuc khong dap tieng"); }
+    { // Pink ghi -3: tran crest kep RMS ve -12.1 that, peak <=0.99,
+      // khong xen peak lam RMS lech so hien/meo tieng nhu cu.
+      Generator g; g.type=0; g.levelDb=-3; g.on=true;
+      double e=0,peak=0; int silentRun=0,maxSilent=0;
+      for(int i=0;i<96000;++i){float v=g.next(sr);
+          if(i>=48000){e+=(double)v*v;
+          peak=juce::jmax(peak,(double)std::abs(v));
+          if(std::abs(v)<1e-5f)++silentRun; else silentRun=0;
+          maxSilent=juce::jmax(maxSilent,silentRun);}}
+      double rmsDb=10*std::log10(e/48000);
+      log+="GOLDEN pink-crest-cap RMS "+juce::String(rmsDb,2)
+           +" peak "+juce::String(20*std::log10(juce::jmax(1e-9,peak)),2)+"\n";
+      chk(peak<=0.991&&maxSilent<240&&near(rmsDb,-12.1,1.2),
+          "Pink -3 tran crest RMS -12.1 that, peak khong xen");
+      chk(near(clampGenLevelDbForType(0,0),-12.1,0.01)
+          &&near(clampGenLevelDbForType(0,2),-3.11,0.01)
+          &&near(clampGenLevelDbForType(0,3),-0.1,0.01)
+          &&near(clampGenLevelDbForType(0,7),-4.8,0.01),
+          "Yeu cau 0: RMS that Pink -12.1 Sine -3.11 Vuong -0.1 SMPTE -4.8");
+      {double v=-99;chk(parseGenLevelDb("0 dB",v)&&v==0
+          &&!parseGenLevelDb("",v)&&!parseGenLevelDb("abc",v)
+          &&parseGenLevelDb("-48",v)&&v==-48,
+          "O muc 0 hop le, trong/sai ve -48 khong thanh 0");}
+      chk(effectiveTrimDb(-6,2,24)<3.0&&effectiveTrimDb(-48,0,24)==24
+          &&effectiveTrimDb(-12.1,0,24)<=0.01,
+          "Tran trim theo crest, muc nho van trim +24");
+      chk(genCrossesWarning(-25,0,0,0)&&genCrossesWarning(-30,2,-30,3)
+          &&!genCrossesWarning(-20,0,0,0)&&!genCrossesWarning(-25,0,-24,0)
+          &&genCrossesWarning(-30,2,-30,2,0,24)
+          &&!genNeedsWarning(-48,0,24)&&genNeedsWarning(-47,0,24),
+          "Canh bao vuot -24/Vuong/Trim, mac dinh -48+Trim24 chua vuot");
+      // Xac nhan Trim toi dau ra -20 khong mo muc 0; xac nhan muc
+      // toi -20 khong mo Trim day dau ra len -10; Vuong can xac
+      // nhan rieng dang Vuong.
+      double confTrim=genOutputDbCrest(-30,genCrestDb(0),10);
+      chk(!genConfirmedAllows(0,0,genCrestDb(0),10,confTrim,false)
+          &&genConfirmedAllows(-30,0,genCrestDb(0),10,confTrim,false)
+          &&!genConfirmedAllows(-30,0,genCrestDb(0),20,confTrim,false)
+          &&!genConfirmedAllows(-30,3,genCrestDb(3),0,0,false)
+          &&genConfirmedAllows(-30,3,genCrestDb(3),0,0,true),
+          "Xac nhan Trim/muc khong mo cheo, Vuong xac nhan rieng"); }
+    { // Sine yeu cau 0: RMS that -3.11 sau crest, peak khong xen.
+      Generator g;g.type=2;g.freq=1000;g.levelDb=0;g.on=true;
+      double e=0,peak=0;for(int i=0;i<96000;++i){float v=g.next(sr);
+        if(i>=48000){e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}}
+      chk(near(10*std::log10(e/48000),-3.11,0.3)&&peak<=0.991,
+          "Sine yeu cau 0 RMS that -3.11, peak khong xen"); }
+    { // SMPTE yeu cau 0 crest 4.7: RMS -4.8, peak khong xen.
+      Generator g;g.type=7;g.levelDb=0;g.on=true;
+      double e=0,peak=0;for(int i=0;i<96000;++i){float v=g.next(sr);
+        if(i>=48000){e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}}
+      chk(near(10*std::log10(e/48000),-4.8,0.4)&&peak<=0.991,
+          "SMPTE yeu cau 0 RMS that -4.8 crest 4.7"); }
+    { // White crest that 4,77 + WAV crest thap: callback dung crest
+      // file/loai, RMS khop nhan/engine (khong kep 12 thanh -12,1).
+      Generator g;g.type=1;g.levelDb=0;g.on=true;
+      double e=0,peak=0;for(int i=0;i<96000;++i){float v=g.next(sr);
+        if(i>=48000){e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}}
+      chk(near(genCrestDb(1),4.77,0.01)&&near(10*std::log10(e/48000),-4.87,0.3)
+          &&peak<=0.991,"White yeu cau 0 crest 4.77 RMS -4.87 callback khop nhan");
+      Generator w;w.type=5;w.levelDb=-0.1;w.on=true;
+      w.setWavData(std::vector<float>(4800,0.25f),sr);
+      e=0;peak=0;for(int i=0;i<48000;++i){float v=w.next(sr);
+        if(i>=24000){e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}}
+      chk(w.crestForType(5)<0.01&&near(10*std::log10(e/24000),-0.1,0.2)
+          &&peak<=0.991,"WAV crest 0 RMS callback -0.1 khop nhan, khong -12.1"); }
     // SPL: A/C/Z, Fast/Slow, Leq/percentile, Cal Offset cong that
     { SplMeter m; m.weight=1; m.fast=true; m.calOffset=94.0;
       std::vector<double> band{-20}, hz{1000};
@@ -114,9 +204,9 @@ bool stage5SelfTest(juce::String& log){
     // o callback; NaN/inf khong lam gain/pha hong vinh vien.
     { const double nan=std::numeric_limits<double>::quiet_NaN();
       const double inf=std::numeric_limits<double>::infinity();
-      chk(clampGenLevelDb(100)==-6&&clampGenLevelDb(-100)==-60
+      chk(clampGenLevelDb(100)==0&&clampGenLevelDb(0)==0&&clampGenLevelDb(-100)==-60
           &&clampGenLevelDb(nan)==-48&&clampGenLevelDb(inf)==-48,
-          "Kep muc Generator -60..-6, NaN ve -48");
+          "Kep muc yeu cau -60..0, NaN ve mac dinh -48");
       chk(clampGenFreqHz(0)==10&&clampGenFreqHz(1e9)==20000
           &&clampGenFreqHz(nan)==1000&&clampGenFreqHz(-inf)==1000,
           "Kep tan so Generator 10..20000, NaN ve 1000");
@@ -131,7 +221,7 @@ bool stage5SelfTest(juce::String& log){
           return std::pair<double,bool>{10*std::log10(e/n),fin};};
       {Generator g;g.type=2;g.freq=1000;g.levelDb=100;g.on=true;
        auto r=rmsOf(g,48000);
-       chk(r.second&&near(r.first,-6,1.0),"Muc +100 bi kep RMS -6, khong vo loa");}
+       chk(r.second&&near(r.first,-3.11,1.0),"Muc +100 kep yeu cau 0, Sine RMS -3.11");}
       {Generator g;g.type=2;g.freq=nan;g.levelDb=nan;g.on=true;
        auto r=rmsOf(g,48000);
        chk(r.second&&near(r.first,-48,1.5),"Freq/level NaN ve 1000Hz/-48, van phat dung");}
@@ -162,6 +252,17 @@ bool stage5SelfTest(juce::String& log){
       e=0; for(int i=0;i<24000;++i){float v=g.next(sr);fin=fin&&std::isfinite(v);e+=(double)v*v;}
       chk(fin&&near(10*std::log10(e/24000),-20,1.5),
           "Doi WAV giua luc phat nhan snapshot moi dung muc");
+      {Generator wg;wg.type=5;wg.levelDb=0;wg.on=true;
+       std::vector<float> imp(4800,0.0f);imp[0]=1.0f;wg.setWavData(imp,sr);
+       auto snap=wg.wavSnapshot();
+       chk(snap&&snap->crestDb>20&&clampGenLevelDbForCrest(0,snap->crestDb)<-20,
+           "WAV crest do tu file, yeu cau 0 RMS that theo crest WAV");}
+      {Generator wg;wg.type=5;wg.on=true;
+       std::vector<float> imp(1000000,0.0f);imp[0]=1.0f;wg.setWavData(imp,sr);
+       auto snap=wg.wavSnapshot(); double rms=clampGenLevelDbForCrest(0,snap?snap->crestDb:0);
+       wg.levelDb=rms; double pk=0; for(int i=0;i<4800;++i)pk=juce::jmax(pk,(double)std::abs(wg.next(sr)));
+       chk(snap&&snap->crestDb>59&&rms<-59&&std::abs(rms+snap->crestDb+0.1)<0.01&&pk<=0.99,
+           "WAV crest >24 that (60dB): RMS/nhan theo crest, peak khong xen");}
       g.setWavData({},sr); float last=1;
       for(int i=0;i<4800;++i)last=g.next(sr);
       chk(std::isfinite(last),"WAV rong khong crash/NaN"); }

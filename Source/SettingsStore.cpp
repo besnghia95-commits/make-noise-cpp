@@ -215,6 +215,11 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // mac dinh 3 = ca hai kenh. 0 van chap nhan de settings cu/nap
     // lai khong bi khoa cung (Main nap gm roi ghi lai nguyen gia tri).
     if (!intIn(root, "genOutputMask", 0, 3, error)) return false;
+    // Generator settings: mac dinh -48, muc yeu cau toi 0 (RMS that
+    // sau crest tinh o engine); nap settings luon ep tat phat.
+    if (!intIn(root, "genType", 0, 7, error)) return false;
+    if (!doubleIn(root, "genFreq", 10.0, 20000.0, error)) return false;
+    if (!doubleIn(root, "genLevelDb", -60.0, 0.0, error)) return false;
     if (!intIn(root, "specEngines", 0, 4, error)) return false;
     if (!intIn(root, "tfEngines", 0, 4, error)) return false;
     if (!stringIn(root, "friendlyIn", 256, true, error)) return false;
@@ -316,7 +321,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
     // + 9 trường/trace lịch sử.
-    int expected = 286 + 137 + dataFolderCount + 9 * hist;
+    int expected = 286 + 140 + dataFolderCount + 9 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -345,6 +350,9 @@ static juce::var defaultSettings() {
     // cu ghi de khi settings cu chua co hai truong nay).
     obj->setProperty("suiteSpectrumV2", false);
     obj->setProperty("genOutputMask", 3);
+    obj->setProperty("genType", 0);
+    obj->setProperty("genFreq", 1000.0);
+    obj->setProperty("genLevelDb", -48.0);
     obj->setProperty("specEngines", 1);
     obj->setProperty("tfEngines", 1);
     obj->setProperty("friendlyIn", "");
@@ -763,6 +771,9 @@ static juce::var makeGoodSettings(int engines) {
     // gan cho 2 trace lich su o duoi (traceFolder0=1, traceFolder1=0).
     obj->setProperty("suiteSpectrumV2", true);
     obj->setProperty("genOutputMask", 1);
+    obj->setProperty("genType", 2);
+    obj->setProperty("genFreq", 1000.0);
+    obj->setProperty("genLevelDb", 0.0);
     obj->setProperty("specEngines", 2);
     obj->setProperty("tfEngines", 1);
     obj->setProperty("friendlyIn", juce::String::fromUTF8("Mic đo"));
