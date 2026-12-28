@@ -205,7 +205,7 @@ jobs:
           if (-not $exe) { throw "Khong co exe de chup tung man" }
           Add-Type -AssemblyName System.Drawing
           Add-Type -AssemblyName System.Windows.Forms
-          $views = "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-smartsum","feedback","ir"
+          $views = "spectrum","tf","tf-log","tf-etc","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-smartsum","feedback","ir"
           foreach ($view in $views) {
             foreach ($dpi in 100,125,150) {
               foreach ($skin in "dark","light") {
@@ -250,7 +250,7 @@ jobs:
         shell: pwsh
         run: |
           # run156: 8 mode dialog/menu that x DPI150 mo phong x dark/light = 16 anh.
-          # Tong anh CI: stage1 + light1 + DPI6 + tung man66 (gom 6 giaothoa-smartsum Smart Sum) + dialog/menu16 = 90 anh. Thieu anh la DO.
+          # Tong anh CI: stage1 + light1 + DPI6 + tung man78 (gom 6 giaothoa-smartsum + 12 tf-log/tf-etc) + dialog/menu16 = 102 anh. Thieu anh la DO.
           $exe = Get-ChildItem -Path build -Recurse -Filter *.exe -ErrorAction SilentlyContinue |
                  Where-Object { $_.FullName -match 'Release' } | Select-Object -First 1
           if (-not $exe) { throw "Khong co exe de chup dialog/menu" }
@@ -295,23 +295,23 @@ jobs:
             }
           }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
-          "Tong anh screenshot CI: $pngCount (ky vong 90 = stage1 + light1 + DPI6 + tung man66 gom 6 giaothoa-smartsum + dialog/menu16)" |
+          "Tong anh screenshot CI: $pngCount (ky vong 102 = stage1 + light1 + DPI6 + tung man78 gom 6 giaothoa-smartsum + 12 tf-log/tf-etc + dialog/menu16)" |
             Out-File artifact/screenshot-count.txt -Encoding utf8
           Get-Content artifact/screenshot-count.txt
 
-      - name: Kiem du 90 anh (thieu la do, gom 6 giaothoa-smartsum + 6 feedback + 6 ir Live IR)
+      - name: Kiem du 102 anh (thieu la do, gom 6 giaothoa-smartsum + 6 feedback + 6 ir + 12 tf-log/tf-etc)
         shell: pwsh
         run: |
           $expected = @("screenshot-stage.png","screenshot-light.png")
           foreach ($dpi in 100,125,150) { foreach ($skin in "dark","light") {
             $expected += "screenshot-dpi$dpi-$skin.png" } }
-          foreach ($view in "spectrum","tf","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-smartsum","feedback","ir") {
+          foreach ($view in "spectrum","tf","tf-log","tf-etc","scope","impulse","spl","autopeq","submap","giaothoa","giaothoa-smartsum","feedback","ir") {
             foreach ($dpi in 100,125,150) { foreach ($skin in "dark","light") {
               $expected += "screenshot-$view-dpi$dpi-$skin.png" } } }
           foreach ($view in "ioinput","iooutput","newspectrum","newtf","menuconfig","datamenu","tracemenu","graphsettings") {
             foreach ($skin in "dark","light") {
               $expected += "screenshot-$view-dpi150-$skin.png" } }
-          if ($expected.Count -ne 90) { throw "Danh sach ky vong sai: $($expected.Count) != 90" }
+          if ($expected.Count -ne 102) { throw "Danh sach ky vong sai: $($expected.Count) != 102" }
           $missing = @()
           foreach ($name in $expected) {
             $f = Join-Path "artifact" $name
@@ -319,9 +319,9 @@ jobs:
             if ((Get-Item $f).Length -le 10240) { $missing += "$name (<=10KB)" }
           }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
-          "Tong anh screenshot CI: $pngCount/90" | Out-File artifact/screenshot-count.txt -Encoding utf8
+          "Tong anh screenshot CI: $pngCount/102" | Out-File artifact/screenshot-count.txt -Encoding utf8
           if ($missing.Count -gt 0) { throw ("Thieu/hong anh: " + ($missing -join ", ")) }
-          if ($pngCount -ne 90) { throw "Tong anh $pngCount != 90" }
+          if ($pngCount -ne 102) { throw "Tong anh $pngCount != 102" }
           # CI200: anh Smart Sum tung trung hop Giao Thoa trong va anh
           # IR trung Impulse trong ma van xanh vi chi dem anh. Hash
           # trung nhau = seed/alias hong, do ngay.
@@ -329,11 +329,15 @@ jobs:
             $empty = (Get-FileHash "artifact/screenshot-giaothoa-dpi$dpi-$skin.png").Hash
             $seeded = (Get-FileHash "artifact/screenshot-giaothoa-smartsum-dpi$dpi-$skin.png").Hash
             if ($empty -eq $seeded) { throw "Anh Smart Sum trung hop trong dpi$dpi $skin: seed demo chua chay" }
+            $tfLin = (Get-FileHash "artifact/screenshot-tf-dpi$dpi-$skin.png").Hash
+            $tfLog = (Get-FileHash "artifact/screenshot-tf-log-dpi$dpi-$skin.png").Hash
+            $tfEtc = (Get-FileHash "artifact/screenshot-tf-etc-dpi$dpi-$skin.png").Hash
+            if ($tfLin -eq $tfLog -or $tfLin -eq $tfEtc -or $tfLog -eq $tfEtc) { throw "Anh TF Lin/Log/ETC trung nhau dpi$dpi $skin: seed khung tren chua chay" }
             $imp = (Get-FileHash "artifact/screenshot-impulse-dpi$dpi-$skin.png").Hash
             $ir = (Get-FileHash "artifact/screenshot-ir-dpi$dpi-$skin.png").Hash
             if ($imp -eq $ir) { throw "Anh Live IR trung Impulse trong dpi$dpi $skin: seed IR chua chay" }
           } }
-          Write-Host "Du 90 anh, gom 6 giaothoa-smartsum + 6 ir DPI100/125/150 sang/toi, seed khac anh trong"
+          Write-Host "Du 102 anh, gom 6 giaothoa-smartsum + 6 ir + 12 tf-log/tf-etc DPI100/125/150 sang/toi, seed khac anh trong"
 
       - name: Collect .exe + logs
         if: always()
