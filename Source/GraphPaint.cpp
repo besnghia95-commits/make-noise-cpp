@@ -305,12 +305,14 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      int ly=juce::jlimit(plot.getY()+2,juce::jmax(plot.getY()+2,plot.getBottom()-h-2),y);
      // Lech xuong tung nac h+3 toi khi het chong o da dat; het
      // cho duoi thi lech len tren o chong dau tien.
-     for(int guard=0;guard<8;++guard){
-      juce::Rectangle<int> cand(lx,ly,w,h);bool hit=false;
-      for(auto&pr:placed)if(cand.expanded(2).intersects(pr)){hit=true;break;}
-      if(!hit)break;
-      if(ly+h+3<=plot.getBottom()-2)ly+=h+3;
-      else{ly=juce::jmax(plot.getY()+2,placed.empty()?ly:placed.front().getY()-h-3);break;}}
+     {int bx=lx,by=ly;bool found=false;
+      for(int dy=0;dy<plot.getHeight()&&!found;dy+=h+3)
+       for(int sx:{0,-w/2,w/2,-w,w})for(int sy:{dy,-dy}){
+        int cx=juce::jlimit(plot.getX()+2,juce::jmax(plot.getX()+2,plot.getRight()-w-2),bx+sx);
+        int cy=juce::jlimit(plot.getY()+2,juce::jmax(plot.getY()+2,plot.getBottom()-h-2),by+sy);
+        juce::Rectangle<int> cand(cx,cy,w,h);bool hit=false;
+        for(auto&pr:placed)if(cand.expanded(2).intersects(pr)){hit=true;break;}
+        if(!hit){lx=cx;ly=cy;found=true;break;}}}
      placed.push_back({lx,ly,w,h});
      g.setColour(juce::Colours::black.withAlpha(0.82f*alpha));
      g.fillRoundedRectangle((float)lx,(float)ly,(float)w,(float)h,3.0f);
