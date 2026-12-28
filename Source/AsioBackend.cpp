@@ -10,6 +10,8 @@
 #include <cstring>
 #include <iterator>
 #include <mutex>
+#include <string>
+#include <vector>
 
 // ASIO native port of PowerShell v0630 SzAsio behavior.
 //
@@ -90,8 +92,33 @@ struct RegistryDriver {
 };
 
 juce::String juceStringFromWide(const wchar_t* text) {
-    return juce::String::fromUTF16(
-        reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(text));
+    if (text == nullptr)
+        return {};
+    std::string utf8;
+    for (const wchar_t* p = text; *p != L'\0'; ++p) {
+        uint32_t cp = static_cast<uint32_t>(*p);
+        if (cp >= 0xD800 && cp <= 0xDBFF && p[1] >= 0xDC00 && p[1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10)
+               + (static_cast<uint32_t>(p[1]) - 0xDC00);
+            ++p;
+        }
+        if (cp < 0x80) {
+            utf8.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            utf8.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            utf8.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            utf8.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            utf8.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            utf8.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            utf8.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return juce::String::fromUTF8(utf8.data(), static_cast<int>(utf8.size()));
 }
 
 juce::String readRegistryStringValue(HKEY key, const wchar_t* valueName) {
