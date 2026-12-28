@@ -2017,7 +2017,6 @@ std::vector<double> xoverCoeffs(int code,int& order,int& family){
  if(order==3) return {1.0,1.75566916,1.23294968,0.36077529};
  return {1.0,2.11390484,1.91511157,0.89963636,0.19017457};
 }
-double wrapDeg(double d){ while(d>180.0)d-=360.0; while(d<=-180.0)d+=360.0; return d; }
 struct CandRow{ double f,a1,a2,dphase,w; };
 bool evalCand(const std::vector<std::vector<XoverSimRow>>& data,
  double fcT,double fcS,int codeT,int codeS,
@@ -2041,9 +2040,10 @@ bool evalCand(const std::vector<std::vector<XoverSimRow>>& data,
    double coh=std::min(r.topCoh,r.subCoh);
    double a1=std::pow(10.0,(r.topMag-ch.first+hf.first)/20.0);
    double a2=std::pow(10.0,(r.subMag-cl.first+lf.first)/20.0);
-   sets[si].push_back({r.f,a1,a2,
-    wrapDeg((r.topPhase-ch.second+hf.second)-(r.subPhase-cl.second+lf.second)),
-    std::max(coh,1.0)/100.0});
+   CandRow cr; cr.f=r.f; cr.a1=a1; cr.a2=a2;
+   cr.dphase=wrapDeg((r.topPhase-ch.second+hf.second)-(r.subPhase-cl.second+lf.second));
+   cr.w=std::max(coh,1.0)/100.0;
+   sets[si].push_back(cr);
    cohSum+=coh; cohCnt++;
   }
   if(nAt>0&&topHiW>0){ double rel=tAt/nAt-10.0*std::log10(topHi/topHiW);
