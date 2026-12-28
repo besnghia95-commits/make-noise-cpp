@@ -32,6 +32,14 @@ public:
     static juce::String slotName(const juce::var& root, int slot);
     // Luu snapshot vao slot, giu 8 slot con lai. File cu hong thi sao luu
     // thanh configs.corrupt.json truoc khi ghi ban moi.
+    // Nap cau hinh I-O txt v0630 (NghiaRTA-cfg-*.txt) de len snapshot
+    // nen Main dang co: chi doi nhom device (id/friendly/ASIO/Driver/
+    // Cal), truong thieu/sai bo qua, khong tu Run/phat. Snapshot nen
+    // phai hop le; ket qua validate lai truoc khi tra.
+    static bool importLegacyCfgV0630(const juce::var& baseSnapshot,
+                                     const juce::String& cfgText,
+                                     juce::var& outSnapshot,
+                                     juce::String* error = nullptr);
     bool saveSlot(int slot, const juce::String& name,
                   const juce::var& snapshot, juce::String* error = nullptr) const;
 

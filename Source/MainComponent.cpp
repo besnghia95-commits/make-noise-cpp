@@ -543,10 +543,10 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   wallTgl.setToggleState(cfg.wallOn,juce::dontSendNotification);
   wallDistEd.setText(juce::String(cfg.wallDist,2),juce::dontSendNotification);
   wallDistEd.setEnabled(cfg.wallOn);
-  totalLab.setText(U("Tổng ")+juce::String(countBox.getSelectedId()*(lrTgl.getToggleState()?2:1))+" sub",juce::dontSendNotification);
+  totalLab.setText(juce::String::fromUTF8("Tổng ")+juce::String(countBox.getSelectedId()*(lrTgl.getToggleState()?2:1))+" sub",juce::dontSendNotification);
   for(int i=0;i<16;++i){
    bool has=i<(int)cfg.subs.size();
-   for(auto*e:{&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]})e->setEnabled(has);
+   juce::TextEditor* eds[5]={&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]};for(auto*e:eds)e->setEnabled(has);
    polTgl[i].setEnabled(has);stackTgl[i].setEnabled(has);
    if(has){auto&s=cfg.subs[(size_t)i];
     xEd[i].setText(juce::String(s.x,2),juce::dontSendNotification);

@@ -3,7 +3,7 @@
 #include <vector>
 // Giai doan 7: SubMap 2D/3D. MO HINH DIEM NGUON (point source) don gian:
 // moi sub la nguon diem dang huong, ap suat p = sum pol*10^(gain/20)
-// * exp(-j*k*r - j*2*pi*f*delay)/r, k=2*pi*f/c, c=331.3+0.606*T.
+// * exp(-j*k*r - j*2*pi*f*delay)/r, k=2*pi*f/c, c=331.3*sqrt(1+T/273.15) (chuan SubMap v0630).
 // Khong mo phong thung loa/huong tinh that/phong/phan xa/mat dat/gio.
 // Ket qua chi DE XUAT nhap tay DSP, bat buoc kiem chung lai bang TF
 // (Find Delay/Phase/Coherence) tren he sub that sau khi nhap.
@@ -20,7 +20,7 @@ struct StackCtl {
     int polarity = 1;
 };
 struct SubMapConfig {
-    std::vector<SubUnit> subs;         // 2..8 moi so luong
+    std::vector<SubUnit> subs;         // 2..8/chong, LR toi da 16 tong
     StackCtl stack[2];                 // dieu khien rieng stack L / R
     int layout = 2;
     double spacing = 1.0;              // met
@@ -28,6 +28,13 @@ struct SubMapConfig {
     double tempC = 25.0;               // do C -> van toc am
     double audWidth = 20.0, audDepth = 15.0, audDist = 8.0; // vung khang gia
     double earZ = 1.6;
+    // Truong preset v0630 giu nguyen so: mic ngang, animation, tan so
+    // cat Fc, tuong sau guong 0.7 cach sub cuoi wallDist met.
+    double micX = 0.0;
+    bool anim = true;
+    double fc = 100.0;
+    bool wallOn = false;
+    double wallDist = 3.0;
 };
 struct SubMapMetrics {
     double pctWithin3 = 0;   // % diem khang gia trong +-3 dB quanh trung vi

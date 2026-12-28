@@ -1,3 +1,4 @@
+#include <map>
 #include "SettingsStore.h"
 #include "CaptureStore.h"
 #include "SpectrumEngine.h"
@@ -122,14 +123,19 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!stringIn(root, "outputDeviceId", 512, true, error)) return false;
     if (!boolIn(root, "ioInTicked", error)) return false;
     if (!boolIn(root, "ioOutTicked", error)) return false;
+    // ASIO/Driver v0630 giu nguyen so, khong bia backend/device id.
+    if (!stringIn(root, "asioDriver", 512, true, error)) return false;
+    if (!stringIn(root, "asioClsid", 512, true, error)) return false;
+    if (!intOneOf(root, "asioPair", {0, 2, 4, 6}, error)) return false;
+    if (!stringIn(root, "legacyDriver", 64, true, error)) return false;
 
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
         auto delay = root.getProperty("tfDelay" + s, juce::var());
         if ((!delay.isDouble() && !delay.isInt()) || !std::isfinite((double)delay)
-            || (double)delay < -5.0 || (double)delay > 15.0)
-            return fail(juce::String::fromUTF8("Trường tfDelay") + s + juce::String::fromUTF8(" phải là số -5..15 ms"));
-        if (!intIn(root, "tfAvg" + s, 1, 64, error)) return false;
+            || (double)delay < -100.0 || (double)delay > 100.0)
+            return fail(juce::String::fromUTF8("Trường tfDelay") + s + juce::String::fromUTF8(" phải là số -100..100 ms"));
+        if (!intOneOf(root, "tfAvg" + s, {0, 1, 2, 4, 6, 8, 16, 32, 64}, error)) return false; // TF avg v0630/Main, 0=theo chung
         if (!intOneOf(root, "tfOct" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!intOneOf(root, "tfPhaseOct" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!intIn(root, "tfTopMode" + s, 0, 2, error)) return false;
@@ -139,9 +145,9 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "tfRefCh" + s, 0, 7, error)) return false;
         if (!intOneOf(root, "specBands" + s, {3, 6, 12, 24, 48}, error)) return false;
         if (!stringIn(root, "tfDeviceId" + s, 512, true, error)) return false;
-        if (!intIn(root, "specWeight" + s, 0, 2, error)) return false;
-        if (!intIn(root, "specChan" + s, 0, 1, error)) return false;
-        if (!intOneOf(root, "specAvg" + s, {1, 4, 16, 64}, error)) return false;
+        if (!intIn(root, "specWeight" + s, 0, 4, error)) return false; // Z/A/C/InvA/InvC v0630
+        if (!intIn(root, "specChan" + s, 0, 7, error)) return false; // In1..In8 v0630
+        if (!intOneOf(root, "specAvg" + s, {-1, 1, 2, 4, 8, 16, 32, 64}, error)) return false;
         if (!intOneOf(root, "specFft" + s, {4096, 8192, 16384, 32768}, error)) return false;
         if (!stringIn(root, "captureMeta" + s, 1024, true, error)) return false;
         if (!stringIn(root, "tfName" + s, 64, false, error)) return false;
@@ -208,7 +214,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
     // Truong MainComponent::saveSettings ghi them ngoai schema cu
-    // (+140 co dinh + dataFolderN): thieu khoi nay settings Main ghi
+    // +144 co dinh + dataFolderN): thieu khoi nay settings Main ghi
     // bi validate tu choi vi thua truong, khong luu duoc.
     if (!boolIn(root, "suiteSpectrumV2", error)) return false;
     // Mask Generator: AudioEngine giu m&3 (0..3); UI chi dat 1/2/3,
@@ -314,15 +320,57 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return fail(juce::String::fromUTF8("Lịch sử Capture ") + s + ": " + capError);
     }
 
+
+    // Truong UiSettings/engine v0630 giu nguyen so, khong mat am tham.
+    for (auto* key : {"uiGrid", "uiPeakHold", "uiShowAll", "uiMtw",
+                      "uiPhaseUnwrap", "uiPhaseGd", "splMode"})
+        if (!boolIn(root, key, error)) return false;
+    if (!intIn(root, "uiTarget", 0, 2, error)) return false;
+    if (!doubleIn(root, "uiCohBlank", 0.0, 100.0, error)) return false;
+    if (!intIn(root, "uiTfFreqMode", 0, 3, error)) return false;
+    if (!intIn(root, "splCombo", 0, 16, error)) return false;
+    if (!intIn(root, "legacyGenOut", 0, 16, error)) return false;
+    if (!intIn(root, "uiLinMode", 0, 16, error)) return false;
+    if (!intIn(root, "uiPhaseFrame", 0, 16, error)) return false;
+    if (!intIn(root, "uiMagFrame", 0, 16, error)) return false;
+    if (!intIn(root, "uiLeftCh", 0, 7, error)) return false;
+    for (int i = 0; i < 4; ++i) {
+        juce::String s(i);
+        for (auto* key : {"tfInvert", "tfFollow", "specShow", "specFollow",
+                          "specFftGlobal", "specAvgGlobal"})
+            if (!boolIn(root, juce::String(key) + s, error)) return false;
+        if (!intIn(root, "specSlot" + s, 0, 7, error)) return false;
+    }
+
+    if (!intIn(root, "uiSpecType", 0, 16, error)) return false;
+    if (!doubleIn(root, "uiUnwrapCenter", 0.0, 24000.0, error)) return false;
+    if (!doubleIn(root, "uiGdRange", 0.0, 1000.0, error)) return false;
+    if (!intIn(root, "uiRtaColor", 0, 16, error)) return false;
+    if (!doubleIn(root, "uiLineWidth", 0.0, 20.0, error)) return false;
+    if (!boolIn(root, "uiLiveAvg", error)) return false;
+    if (!boolIn(root, "uiWeakMode", error)) return false;
+    if (!stringIn(root, "legacySubMap", 16384, true, error)) return false;
+    for (int i = 0; i < 4; ++i) {
+        juce::String s(i);
+        if (!intIn(root, "tfFft" + s, 0, 65536, error)) return false;
+        if (!stringIn(root, "tfAvgType" + s, 64, true, error)) return false;
+        if (!stringIn(root, "tfPlot" + s, 64, true, error)) return false;
+        if (!intIn(root, "tfPhaseSmooth" + s, 0, 64, error)) return false;
+        if (!intIn(root, "tfMagSmooth" + s, 0, 64, error)) return false;
+        if (!stringIn(root, "tfWeighting" + s, 64, true, error)) return false;
+        if (!stringIn(root, "tfRefDeviceId" + s, 512, true, error)) return false;
+        if (!stringIn(root, "specDeviceName" + s, 512, true, error)) return false;
+    }
+
     // Không thừa trường lạ: 286 schema cũ (13 gốc + 19 UI + 9 tab x5
-    // + 9 preset x13 + 23 trường/engine x4) + 140 trường cố định Main
+    // + 9 preset x13 + 23 trường/engine x4) + 226 trường cố định Main
     // ghi thêm (suite/genMask/genType/genFreq/genLevelDb/spec-tfEngines/
     // friendly/loopback/preset
     // ra + 6 trường kênh x2 + 5 trường outputPreset/config x9 +
     // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
     // + 9 trường/trace lịch sử.
-    int expected = 286 + 140 + dataFolderCount + 9 * hist;
+    int expected = 286 + 226 + dataFolderCount + 9 * hist; // +4 ASIO/Driver +82 Ui/engine v0630
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -344,7 +392,11 @@ static juce::var defaultSettings() {
     obj->setProperty("outputDeviceId", "");
     obj->setProperty("ioInTicked", false);
     obj->setProperty("ioOutTicked", false);
-    // Mac dinh 140 truong Main ghi them: suiteSpectrumV2=false de
+    obj->setProperty("asioDriver", "");
+    obj->setProperty("asioClsid", "");
+    obj->setProperty("asioPair", 0);
+    obj->setProperty("legacyDriver", "");
+    // Mac dinh 226 truong Main ghi them: suiteSpectrumV2=false de
     // settings cu chuyen doi van qua nhanh chuan hoa Spectrum cua
     // Main (specBands=48/oct=1) lan nap dau; Main ghi true khi luu.
     // spec/tfEngines=1 khop engines mac dinh 1 (migrate tu engines
@@ -448,9 +500,327 @@ static juce::var defaultSettings() {
         obj->setProperty("specName" + s, "TF" + juce::String(i + 1) + " Spectrum");
         obj->setProperty("specColor" + s, i);
     }
+    for (auto* key : {"uiGrid", "uiPeakHold", "uiShowAll", "uiMtw",
+                      "uiPhaseUnwrap", "uiPhaseGd", "splMode"})
+        obj->setProperty(key, false);
+    obj->setProperty("uiTarget", 0);
+    obj->setProperty("uiCohBlank", 0.0);
+    obj->setProperty("uiTfFreqMode", 0);
+    obj->setProperty("splCombo", 0);
+    obj->setProperty("legacyGenOut", 0);
+    obj->setProperty("uiLinMode", 0);
+    obj->setProperty("uiPhaseFrame", 0);
+    obj->setProperty("uiMagFrame", 0);
+    obj->setProperty("uiLeftCh", 0);
+    for (int i = 0; i < 4; ++i) {
+        juce::String s(i);
+        for (auto* key : {"tfInvert", "tfFollow", "specShow", "specFollow",
+                          "specFftGlobal", "specAvgGlobal"})
+            obj->setProperty(juce::String(key) + s,
+                             juce::String(key).startsWith("spec"));
+        obj->setProperty("specSlot" + s, i);
+    }
+    obj->setProperty("uiSpecType", 0);
+    obj->setProperty("uiUnwrapCenter", 0.0);
+    obj->setProperty("uiGdRange", 0.0);
+    obj->setProperty("uiRtaColor", 0);
+    obj->setProperty("uiLineWidth", 0.0);
+    obj->setProperty("uiLiveAvg", false);
+    obj->setProperty("uiWeakMode", false);
+    obj->setProperty("legacySubMap", "");
+    for (int i = 0; i < 4; ++i) {
+        juce::String s(i);
+        obj->setProperty("tfFft" + s, 0);
+        obj->setProperty("tfAvgType" + s, "");
+        obj->setProperty("tfPlot" + s, "");
+        obj->setProperty("tfPhaseSmooth" + s, 0);
+        obj->setProperty("tfMagSmooth" + s, 0);
+        obj->setProperty("tfWeighting" + s, "");
+        obj->setProperty("tfRefDeviceId" + s, "");
+        obj->setProperty("specDeviceName" + s, "");
+    }
     CaptureStore empty;
     empty.writeTo(*obj); // capture rỗng + sessionTraces/captureHistorySize = 0
     return juce::var(obj);
+}
+
+
+namespace {
+// Doc key=value txt v0630: dong sai/thieu dau = bi bo qua, khoa trung
+// lay gia tri sau cung nhu Load-UiSettings v0630.
+std::map<juce::String, juce::String> legacyKv(const juce::String& text) {
+    std::map<juce::String, juce::String> kv;
+    for (auto line : juce::StringArray::fromLines(text)) {
+        const int eq = line.indexOfChar('=');
+        if (eq > 0)
+            kv[line.substring(0, eq).trim()] = line.substring(eq + 1).trim();
+    }
+    return kv;
+}
+bool legacyNum(const std::map<juce::String, juce::String>& kv,
+               const char* key, double& value) {
+    auto it = kv.find(key);
+    if (it == kv.end() || it->second.isEmpty()) return false;
+    const auto s = it->second.replace(",", ".");
+    // getDoubleValue tra 0 cho chuoi khong phai so: kiem ky tu dau.
+    if (!juce::CharacterFunctions::isDigit(s[0]) && s[0] != '-'
+        && s[0] != '+' && s[0] != '.')
+        return false;
+    value = s.getDoubleValue();
+    return std::isfinite(value);
+}
+int legacyOct(const juce::String& s, int fallback) {
+    for (int v : {3, 6, 12, 24, 48})
+        if (s.contains("1/" + juce::String(v))) return v;
+    return fallback;
+}
+juce::StringArray legacySplit(const juce::String& s, char sep) {
+    juce::StringArray out;
+    int start = 0;
+    for (int i = 0; i <= s.length(); ++i)
+        if (i == s.length() || s[i] == sep) {
+            out.add(s.substring(start, i));
+            start = i + 1;
+        }
+    return out;
+}
+} // namespace
+
+bool SettingsStore::importLegacyV0630(const juce::String& uiText,
+                                      const juce::String& tfEnginesText,
+                                      const juce::String& specEnginesText,
+                                      const juce::String& ioText,
+                                      juce::var& out, juce::String* error) {
+    out = defaultSettings();
+    auto* obj = out.getDynamicObject();
+    if (obj == nullptr) return false;
+    auto set = [&](const juce::String& key, const juce::var& value) {
+        obj->setProperty(key, value);
+    };
+    // --- UiSettings (NghiaRTA-settings.txt) ---
+    const auto ui = legacyKv(uiText);
+    double v = 0;
+    if (ui.count("View")) set("uiTfView", ui.at("View") == "TF");
+    if (ui.count("Skin")) set("uiLightSkin", ui.at("Skin") == "Light");
+    if (legacyNum(ui, "GenType", v) && v >= 0 && v <= 7 && v != 4)
+        set("genType", (int)v);
+    if (legacyNum(ui, "GenLevel", v) && v >= -60 && v <= 0)
+        set("genLevelDb", v);
+    if (legacyNum(ui, "FreqMin", v) && v >= 10 && v <= 20000)
+        set("uiFMin", v);
+    if (legacyNum(ui, "FreqMax", v) && v >= 20 && v <= 40000)
+        set("uiFMax", v);
+    if (legacyNum(ui, "DbTop", v) && v >= -140 && v <= 30) set("uiDbTop", v);
+    if (legacyNum(ui, "DbBot", v) && v >= -140 && v <= 30)
+        set("uiDbBottom", v);
+    if (legacyNum(ui, "MagTop", v) && v >= -40 && v <= 40)
+        set("tfMagTop", v);
+    // Oct v0630 "1/6 Oct" -> so band/oct schema {3,6,12,24,48}.
+    if (ui.count("OctMag"))
+        for (int i = 0; i < 4; ++i)
+            set("tfOct" + juce::String(i), legacyOct(ui.at("OctMag"), 6));
+    if (ui.count("OctPhase"))
+        for (int i = 0; i < 4; ++i)
+            set("tfPhaseOct" + juce::String(i),
+                legacyOct(ui.at("OctPhase"), 12));
+    if (ui.count("OctSpec"))
+        for (int i = 0; i < 4; ++i)
+            set("specBands" + juce::String(i), legacyOct(ui.at("OctSpec"), 48));
+    if (legacyNum(ui, "TfAvg", v)
+        && (v == 2 || v == 4 || v == 6 || v == 8 || v == 16 || v == 32))
+        for (int i = 0; i < 4; ++i) set("tfAvg" + juce::String(i), (int)v);
+    auto uiInt = [&](const char* key, const char* field, int lo, int hi) {
+        double x = 0;
+        if (legacyNum(ui, key, x) && x >= lo && x <= hi && x == (int)x)
+            set(field, (int)x);
+    };
+    auto uiBool = [&](const char* key, const char* field) {
+        if (ui.count(key)) set(field, ui.at(key) == "1");
+    };
+    uiInt("LinMode", "uiLinMode", 0, 16);
+    uiInt("PhaseFrame", "uiPhaseFrame", 0, 16);
+    uiInt("MagFrame", "uiMagFrame", 0, 16);
+    if (ui.count("LeftCh"))
+        set("uiLeftCh", ui.at("LeftCh") == "Right" ? 1 : 0);
+    if (legacyNum(ui, "Fft", v) && (v == 4096 || v == 8192 || v == 16384))
+        for (int i = 0; i < 4; ++i) set("specFft" + juce::String(i), (int)v);
+    if (legacyNum(ui, "SpecAvg", v)
+        && (v == -1 || v == 1 || v == 2 || v == 4 || v == 8 || v == 16
+            || v == 32))
+        for (int i = 0; i < 4; ++i) set("specAvg" + juce::String(i), (int)v);
+    if (ui.count("Weight")) {
+        const auto w = ui.at("Weight");
+        const int wi = w == "A" ? 1 : w == "C" ? 2 : w == "InvA" ? 3
+                     : w == "InvC" ? 4 : 0;
+        for (int i = 0; i < 4; ++i) set("specWeight" + juce::String(i), wi);
+    }
+    uiInt("GenOut", "legacyGenOut", 0, 16);
+    uiBool("SplMode", "splMode");
+    uiInt("SplCombo", "splCombo", 0, 16);
+    uiBool("Grid", "uiGrid");
+    uiInt("Target", "uiTarget", 0, 2);
+    uiBool("PeakHold", "uiPeakHold");
+    uiBool("ShowAll", "uiShowAll");
+    if (legacyNum(ui, "CohBlank", v) && v >= 0 && v <= 100)
+        set("uiCohBlank", v);
+    uiBool("Mtw", "uiMtw");
+    uiInt("TfFreqMode", "uiTfFreqMode", 0, 3);
+    uiBool("PhaseUnwrap", "uiPhaseUnwrap");
+    uiBool("PhaseGd", "uiPhaseGd");
+    uiInt("SpecType", "uiSpecType", 0, 16);
+    if (legacyNum(ui, "UnwrapCenter", v) && v >= 0 && v <= 24000)
+        set("uiUnwrapCenter", v);
+    if (legacyNum(ui, "GdRange", v) && v >= 0 && v <= 1000)
+        set("uiGdRange", v);
+    uiInt("RtaColor", "uiRtaColor", 0, 16);
+    if (legacyNum(ui, "LineWidth", v) && v >= 0 && v <= 20)
+        set("uiLineWidth", v);
+    uiBool("LiveAvg", "uiLiveAvg");
+    uiBool("WeakMode", "uiWeakMode");
+    {
+        juce::String sub;
+        for (auto& entry : ui)
+            if (entry.first.startsWith("SubMap"))
+                sub += entry.first + "=" + entry.second + "\n";
+        if (sub.isNotEmpty()) set("legacySubMap", sub.substring(0, 16384));
+    }
+    // --- TF engines (NghiaRTA-tf-engines.txt) ---
+    int tfCount = 0;
+    for (auto line : juce::StringArray::fromLines(tfEnginesText)) {
+        line = line.trim();
+        if (line.isEmpty() || line.startsWith("Sel=")) continue;
+        const auto p = legacySplit(line, ';');
+        if (p.size() < 6 || tfCount >= 4) continue;
+        const auto name = p[0].trim().substring(0, 24).trim();
+        const auto mea = p[1].trim(), ref = p[2].trim();
+        if (name.isEmpty()
+            || (mea != "Left" && mea != "Right")
+            || (ref != "Left" && ref != "Right") || mea == ref)
+            continue;
+        bool dup = false;
+        for (int i = 0; i < tfCount; ++i)
+            if (out.getProperty("tfName" + juce::String(i), "")
+                    .toString().equalsIgnoreCase(name))
+                dup = true;
+        if (dup) continue;
+        const juce::String s(tfCount);
+        set("tfName" + s, name);
+        set("tfMeaCh" + s, mea == "Right" ? 1 : 0);
+        set("tfRefCh" + s, ref == "Right" ? 1 : 0);
+        const int col = p[3].trim().getIntValue();
+        set("tfColor" + s, col >= 0 && col <= 3 ? col : tfCount % 4);
+        // Delay v0630 -100..100, schema C++ -5..15: kep, ghi ro gioi han.
+        set("tfDelay" + s,
+            juce::jlimit(-100.0, 100.0,
+                         p[4].trim().replace(",", ".").getDoubleValue()));
+        set("tfOn" + s, false); // nap lai khong tu Run nhu v0630 Use=false
+        if (p.size() >= 7) set("tfDeviceId" + s, p[6].trim());
+        if (p.size() >= 8) set("tfRefDeviceId" + s, p[7].trim().substring(0, 512));
+        if (p.size() >= 17) {
+            const int fft = p[9].trim().getIntValue();
+            if (fft >= 0 && fft <= 65536) set("tfFft" + s, fft);
+            set("tfAvgType" + s, p[10].trim().substring(0, 64));
+            set("tfPlot" + s, p[11].trim().substring(0, 64));
+            set("tfInvert" + s, p[12].trim() == "1");
+            const int ps = p[13].trim().getIntValue();
+            if (ps >= 0 && ps <= 64) set("tfPhaseSmooth" + s, ps);
+            const int ms = p[14].trim().getIntValue();
+            if (ms >= 0 && ms <= 64) set("tfMagSmooth" + s, ms);
+            set("tfWeighting" + s, p[15].trim().substring(0, 64));
+            set("tfFollow" + s, p[16].trim() == "1");
+        }
+        if (p.size() >= 9) {
+            const int av = p[8].trim().getIntValue();
+            if (av == 2 || av == 4 || av == 6 || av == 8 || av == 16
+                || av == 32)
+                set("tfAvg" + s, av);
+        }
+        ++tfCount;
+    }
+    if (tfCount > 0) set("tfEngines", tfCount);
+    // --- Spectrum engines (NghiaRTA-spectrum-engines.txt) ---
+    const auto specKv = legacyKv(specEnginesText);
+    int specCount = 0;
+    for (auto line : juce::StringArray::fromLines(specEnginesText)) {
+        line = line.trim();
+        if (line.isEmpty() || line.containsChar('=')) continue;
+        const auto p = legacySplit(line, ';');
+        if (p.size() < 4 || specCount >= 4) continue;
+        const auto name = p[0].trim().substring(0, 24).trim();
+        const auto ch = p[2].trim();
+        int chan = -1;
+        if (ch == "Left") chan = 0;
+        else if (ch == "Right") chan = 1;
+        else if (ch.startsWith("In "))
+            chan = ch.substring(3).trim().getIntValue() - 1;
+        if (name.isEmpty() || chan < 0 || chan > 7) continue;
+        bool dup = false;
+        for (int i = 0; i < specCount; ++i)
+            if (out.getProperty("specName" + juce::String(i), "")
+                    .toString().equalsIgnoreCase(name))
+                dup = true;
+        if (dup) continue;
+        const juce::String s(specCount);
+        set("specName" + s, name);
+        set("specChan" + s, chan);
+        const int col = p[3].trim().getIntValue();
+        set("specColor" + s, col >= 0 && col <= 3 ? col : specCount % 4);
+        set("specDeviceName" + s, p[1].trim().substring(0, 512));
+        if (p.size() >= 6) set("specShow" + s, p[5].trim() != "0");
+        if (p.size() >= 7) {
+            const int slot = p[6].trim().getIntValue();
+            if (slot >= 0 && slot <= 7) set("specSlot" + s, slot);
+        }
+        if (p.size() >= 13) {
+            const int fft = p[7].trim().getIntValue();
+            if (fft == 4096 || fft == 8192 || fft == 16384)
+                set("specFft" + s, fft);
+            const int av = p[9].trim().getIntValue();
+            if (av == -1 || av == 1 || av == 2 || av == 4 || av == 8
+                || av == 16 || av == 32)
+                set("specAvg" + s, av); // giu dung so v0630, khong lam tron
+            const auto w = p[11].trim();
+            set("specWeight" + s, w == "A" ? 1 : w == "C" ? 2
+                                  : w == "InvA" ? 3 : w == "InvC" ? 4 : 0);
+            set("specFftGlobal" + s, p[8].trim() != "0");
+            set("specAvgGlobal" + s, p[10].trim() != "0");
+            set("specFollow" + s, p[12].trim() != "0");
+        }
+        ++specCount;
+    }
+    if (specCount > 0) set("specEngines", specCount);
+    if (legacyNum(specKv, "GlobalFft", v)
+        && (v == 4096 || v == 8192 || v == 16384))
+        for (int i = 0; i < 4; ++i) set("specFft" + juce::String(i), (int)v);
+    set("engines", juce::jmax(1, juce::jmax(tfCount, specCount)));
+    // --- I-O (NghiaRTA-io.txt + NghiaRTA-config.txt) ---
+    const auto io = legacyKv(ioText);
+    if (io.count("Friendly") && io.at("Friendly").isNotEmpty())
+        set("friendlyIn", io.at("Friendly").substring(0, 256));
+    if (io.count("In") && io.at("In").isNotEmpty())
+        set("friendlyIn", io.at("In").substring(0, 256));
+    if (io.count("Out") && io.at("Out").isNotEmpty())
+        set("friendlyOut", io.at("Out").substring(0, 256));
+    if (io.count("InWasapiId"))
+        set("inputDeviceId", io.at("InWasapiId").substring(0, 512));
+    if (io.count("OutWasapiId"))
+        set("outputDeviceId", io.at("OutWasapiId").substring(0, 512));
+    if (io.count("Use")) set("ioInTicked", io.at("Use") == "1");
+    if (legacyNum(io, "Cal", v) && v >= -50 && v <= 150) {
+        set("calOffsetCh0", v);
+        set("calOffsetCh1", v);
+    }
+    if (io.count("AsioDriver"))
+        set("asioDriver", io.at("AsioDriver").substring(0, 512));
+    if (io.count("AsioClsid"))
+        set("asioClsid", io.at("AsioClsid").substring(0, 512));
+    if (legacyNum(io, "AsioPair", v)
+        && (v == 0 || v == 2 || v == 4 || v == 6))
+        set("asioPair", (int)v);
+    if (io.count("Driver"))
+        set("legacyDriver", io.at("Driver").substring(0, 64));
+    // Khong tu Run/phat o day; Main doc asio*/legacyDriver khi khai I-O.
+    return validate(out, error);
 }
 
 bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::String* error) {
@@ -498,7 +868,7 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
             ++folders;
         obj->setProperty("dataFolderCount", folders);
     }
-    // Con lai cua 140 truong Main (suite=false, genMask=3, friendly
+    // Con lai cua 226 truong Main (suite=false, genMask=3, friendly
     // rong, kenh Left/Right + cal/trim 0 + use, preset/config rong,
     // tfMag 18/-18, tfSlotVisible, traceFolder=-1/traceArchived=false)
     // da duoc vong dien mac dinh o tren xu ly.
@@ -649,9 +1019,16 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
         return false;
     };
     juce::String validateError;
-    if (!validate(root, &validateError)) // root sai schema: không đụng file nào
-        return fail(juce::String::fromUTF8("Cài đặt không hợp lệ, không lưu: ")
-                    + validateError);
+    juce::var rootToSave = root;
+    if (!validate(rootToSave, &validateError)) {
+        // Root Main cu thieu truong moi (ASIO/Driver): migrate dien mac
+        // dinh de khong gay luu; truong sai that van bi tu choi.
+        juce::var migrated;
+        if (!migrateLegacy(root, migrated, &validateError))
+            return fail(juce::String::fromUTF8("Cài đặt không hợp lệ, không lưu: ")
+                        + validateError);
+        rootToSave = migrated;
+    }
 
     auto parent = file_.getParentDirectory();
     if (parent.exists() && !parent.isDirectory())
@@ -692,7 +1069,7 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
     }
 
     // Ghi nội dung mới vào file tạm duy nhất + verify trước khi thay chính.
-    const juce::String newText = juce::JSON::toString(root);
+    const juce::String newText = juce::JSON::toString(rootToSave);
     auto tmp = uniqueTmpSibling(file_, "save");
     if (tmp == juce::File())
         return fail(juce::String::fromUTF8("Không tạo được tên file tạm duy nhất để lưu settings"));
@@ -841,6 +1218,60 @@ bool settingsSelfTest(juce::String& log) {
     auto good = makeGoodSettings(2);
     juce::String error;
     check(juce::String::fromUTF8("schema tốt được chấp nhận"), SettingsStore::validate(good, &error));
+    {
+        juce::var legacy; juce::String legacyErr;
+        const bool legacyOk = SettingsStore::importLegacyV0630(
+            "View=TF\nSkin=Light\nGenLevel=-36\nOctMag=1/12 Oct\n"
+            "FreqMin=20\nFreqMax=20000\nDbTop=-6\nDbBot=-90\nKhoaLa=xyz\n"
+            "LinMode=1\nPhaseFrame=2\nMagFrame=1\nLeftCh=Right\nFft=4096\n"
+            "SpecAvg=2\nWeight=InvC\nGenOut=1\nSplMode=1\nSplCombo=2\n"
+            "Grid=1\nTarget=2\nPeakHold=1\nShowAll=1\nCohBlank=35\nMtw=1\n"
+            "TfFreqMode=2\nPhaseUnwrap=1\nPhaseGd=1\nSpecType=1\nUnwrapCenter=1000\n"
+            "GdRange=10\nRtaColor=2\nLineWidth=2.5\nLiveAvg=1\nWeakMode=1\n"
+            "SubMapMode=1\nSubMapN=4\n"
+            "GenType=hong\n",
+            "Sel=0\nMain TF;Left;Right;2;-50.50;1;UMC202HD;UMC202HD;16;8192;MTW;Polar;1;12;6;None;1\n"
+            "Sai;Left;Left;0;0;1\n",
+            "GlobalFft=16384\nSel=0\nRTA Main;UMC202HD;In 8;1;1;1;0;8192;1;8;1;InvC;1\n",
+            "Friendly=UMC202HD\nUse=1\nChannel=Left\nCal=94.5\n"
+            "AsioDriver=UMC ASIO\nAsioClsid={clsid}\nAsioPair=4\nDriver=ASIO\nInWasapiId={in-id}\nOutWasapiId={out-id}\n",
+            legacy, &legacyErr);
+        check(juce::String::fromUTF8("nap txt v0630 Ui/TF/Spec/I-O, truong sai bo qua, engine tat"),
+              legacyOk
+                  && (bool)legacy.getProperty("uiTfView", false)
+                  && (bool)legacy.getProperty("uiLightSkin", false)
+                  && (double)legacy.getProperty("genLevelDb", 0) == -36.0
+                  && (int)legacy.getProperty("tfEngines", 0) == 1
+                  && !(bool)legacy.getProperty("tfOn0", true)
+                  && (double)legacy.getProperty("tfDelay0", 0) == -50.5
+                  && (int)legacy.getProperty("specEngines", 0) == 1
+                  && (int)legacy.getProperty("specFft0", 0) == 16384
+                  && (int)legacy.getProperty("specAvg0", 0) == 8
+                  && (int)legacy.getProperty("specChan0", -1) == 7
+                  && legacy.getProperty("inputDeviceId", "").toString() == "{in-id}"
+                  && (double)legacy.getProperty("calOffsetCh0", 0) == 94.5
+                  && legacy.getProperty("asioDriver", "").toString() == "UMC ASIO"
+                  && legacy.getProperty("asioClsid", "").toString() == "{clsid}"
+                  && (int)legacy.getProperty("asioPair", -1) == 4
+                  && legacy.getProperty("legacyDriver", "").toString() == "ASIO"
+                  && (int)legacy.getProperty("uiLinMode", -1) == 1
+                  && (int)legacy.getProperty("uiLeftCh", -1) == 1
+                  && (int)legacy.getProperty("specWeight0", -1) == 4
+                  && (bool)legacy.getProperty("uiGrid", false)
+                  && (bool)legacy.getProperty("uiPhaseUnwrap", false)
+                  && (bool)legacy.getProperty("tfInvert0", false)
+                  && (bool)legacy.getProperty("tfFollow0", false)
+                  && (bool)legacy.getProperty("specShow0", false)
+                  && (bool)legacy.getProperty("specFollow0", false)
+                  && (int)legacy.getProperty("tfFft0", 0) == 8192
+                  && legacy.getProperty("tfAvgType0", "").toString() == "MTW"
+                  && legacy.getProperty("tfRefDeviceId0", "").toString() == "UMC202HD"
+                  && legacy.getProperty("specDeviceName0", "").toString() == "UMC202HD"
+                  && legacy.getProperty("legacySubMap", "").toString().contains("SubMapMode=1"));
+        juce::var legacyEmpty;
+        check(juce::String::fromUTF8("nap txt v0630 rong lay mac dinh hop le"),
+              SettingsStore::importLegacyV0630("", "", "", "", legacyEmpty));
+    }
     check(juce::String::fromUTF8("thiếu trường bị từ chối"),
           !SettingsStore::validate(juce::JSON::parse("{\"engines\":2}")));
     check(juce::String::fromUTF8("JSON hỏng bị từ chối"), !SettingsStore::validate(juce::JSON::parse("hong")));

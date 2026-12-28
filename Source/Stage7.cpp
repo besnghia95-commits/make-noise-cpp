@@ -2,9 +2,12 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <map>
+#include <utility>
 namespace mn {
 static double clampd(double v,double lo,double hi){return std::max(lo,std::min(hi,v));}
-double speedOfSound(double tempC){return 331.3+0.606*tempC;}
+// Chuan SubMap v0630 (Noise chot): c=331.3*sqrt(1+T/273.15), 25C~346.13 m/s.
+double speedOfSound(double tempC){return 331.3*std::sqrt(1.0+tempC/273.15);}
 static double effDelay(const SubMapConfig& c,const SubUnit& s){
     return s.delayMs+c.stack[s.stack==1?1:0].delayMs;}
 static double effGain(const SubMapConfig& c,const SubUnit& s){
@@ -30,7 +33,7 @@ void applySubLayout(SubMapConfig& cfg,int layout,int count,double spacing){
                 s.x=(j-(rear-1)/2.0)*spacing;s.y=-spacing;
                 s.polarity=-1;s.delayMs=spacing/c*1000.0;}
         }else if(layout==3){ // Chong: chong doc theo z
-            s.x=0;s.y=0;s.z=0.5+i*spacing;
+            s.x=0;s.y=0;s.z=0.5+i*0.6; // v0630: chong tang cach 0.6m tren cao sub
         }else{ // Ngang (2) va mac dinh
             s.x=(i-(count-1)/2.0)*spacing;s.y=0;
         }
@@ -39,7 +42,7 @@ void applySubLayout(SubMapConfig& cfg,int layout,int count,double spacing){
 }
 void applyArcDelay(SubMapConfig& cfg){
     double c=speedOfSound(cfg.tempC);
-    double tx=0,ty=cfg.audDist+cfg.audDepth/2.0,tz=cfg.earZ,dmax=0;
+    double tx=cfg.micX,ty=cfg.audDist+cfg.audDepth/2.0,tz=cfg.earZ,dmax=0;
     std::vector<double> d;
     for(auto&s:cfg.subs){
         double r=std::sqrt((s.x-tx)*(s.x-tx)+(s.y-ty)*(s.y-ty)+(s.z-tz)*(s.z-tz));
@@ -58,7 +61,20 @@ static std::complex<double> pressure(const SubMapConfig& cfg,double x,double y,d
         double amp=std::pow(10.0,effGain(cfg,s)/20.0)/r;
         double ph=-k*r-w*effDelay(cfg,s)/1000.0;
         p+=effPol(cfg,s)*amp*std::complex<double>(std::cos(ph),std::sin(ph));
-        as+=amp;}
+        as+=amp;
+        if(cfg.wallOn){
+            // Guong tuong sau v0630: he so 0.7, tuong cach sub sau
+            // nhat wallDist; anh guong qua mat phang tuong.
+            double minY=0;for(auto&q:cfg.subs)minY=std::min(minY,q.y);
+            const double wallY=minY-cfg.wallDist;
+            const double my=2.0*wallY-s.y;
+            const double mr=std::max(0.3,std::sqrt((x-s.x)*(x-s.x)
+                +(y-my)*(y-my)+(z-s.z)*(z-s.z)));
+            const double mamp=0.7*std::pow(10.0,effGain(cfg,s)/20.0)/mr;
+            const double mph=-k*mr-w*effDelay(cfg,s)/1000.0;
+            p+=effPol(cfg,s)*mamp
+                *std::complex<double>(std::cos(mph),std::sin(mph));
+            as+=mamp;}}
     if(ampSum)*ampSum=as;
     return p;
 }
@@ -80,7 +96,7 @@ SubMapMetrics subAudienceMetrics(const SubMapConfig& cfg,int nx,int ny){
     double rear=0; int rn=0;
     for(double x=-5;x<=5.01;x+=2.5){rear+=subPressureDb(cfg,x,-10,cfg.earZ);++rn;}
     m.rearDb=rear/std::max(1,rn)-m.medianDb;
-    double as=0; auto p=pressure(cfg,0,cfg.audDist+cfg.audDepth/2,cfg.earZ,&as);
+    double as=0; auto p=pressure(cfg,cfg.micX,cfg.audDist+cfg.audDepth/2,cfg.earZ,&as);
     m.coherenceCenter=as>0?std::abs(p)/as:0;
     return m;
 }
@@ -129,12 +145,149 @@ SubMapMetrics optimizeSubMap(SubMapConfig& cfg,int objective){
     }
     return subAudienceMetrics(cfg);
 }
+
+// Nap preset SubMap v0630 (NghiaRTA-submap-presets.txt): moi dong
+// ten|Mode|N|D|F|Anim|MicX|MicFront|Temp|Steer|AudW|AudL|Fc|WallOn|
+// WallDist|LROn|LRDist|SubH|MicH|DelayL|GainL|DelayR|GainR|ArcR|
+// Layout|FreePos|Edits. Preset cu toi thieu 8 truong, truong thieu lay
+// mac dinh nhu Read-SubMapPresets v0630. Anh xa Mode/Layout:
+//   Mode 0 End-Fired / 1 Cardioid giu delay+cuc tung sub explicit;
+//   Layout 0 Doc -> layout C++ 0 (Mode0) hoac 1 (Mode1),
+//   Layout 1 Ngang -> 2, Layout 2 Chong -> 3, Layout 3 Tu do -> 4.
+// Toa do v0630: X ngang, Z sau (xa khan gia), H cao -> C++ x=X, y=-Z, z=H.
+// Anim/Fc/Wall/MicX giu trong SubMapConfig va serialize lai day du.
+
+static juce::StringArray splitKeepEmpty(const juce::String& s,char sep){
+    juce::StringArray out;int start=0;
+    for(int i=0;i<=s.length();++i)
+        if(i==s.length()||s[i]==sep){out.add(s.substring(start,i));start=i+1;}
+    return out;
+}
+static bool parseSubMapV0630(const juce::String& text,SubMapConfig& cfg){
+    for(auto rawLine:juce::StringArray::fromLines(text)){
+        auto line=rawLine.trim();
+        if(line.isEmpty())continue;
+        auto p=splitKeepEmpty(line,'|');
+        if(p.size()<8||p[0].trim().isEmpty())return false;
+        auto num=[&](int i,double def){
+            if(i>=p.size()||p[i].trim().isEmpty())return def;
+            return p[i].trim().replace(",",".").getDoubleValue();};
+        const int mode=(int)clampd(num(1,0),0,1);
+        const int n=(int)clampd(num(2,4),2,8);
+        const double d=clampd(num(3,1.0),0.2,5.0);
+        SubMapConfig c;
+        c.spacing=d;
+        c.freq=clampd(num(4,63.0),20,200);
+        c.anim=num(5,1)!=0;
+        c.micX=clampd(num(6,0.0),-15,15);
+        c.audDist=clampd(num(7,10.0),1,60);          // MicFront
+        c.tempC=clampd(num(8,20.0),-10,50);
+        const double steerDeg=num(9,0.0);
+        c.audWidth=clampd(num(10,20.0),2,80);
+        c.audDepth=clampd(num(11,15.0),2,80);
+        c.fc=clampd(num(12,100.0),20,300);
+        c.wallOn=num(13,0)!=0;
+        c.wallDist=clampd(num(14,3.0),0.5,10);
+        const bool lrOn=num(15,0)!=0;
+        const double lrDist=num(16,8.0);
+        const double subH=num(17,0.5);
+        c.earZ=clampd(num(18,1.6),0.5,3);
+        const double arcR=num(23,0.0);
+        const int layout=(int)clampd(num(24,0),0,3);
+        c.layout=layout==1?2:layout==2?3:layout==3?4:(mode==1?1:0);
+        if(lrOn){
+            c.stack[0].delayMs=clampd(num(19,0),-20,40);
+            c.stack[0].gainDb=clampd(num(20,0),-12,12);
+            c.stack[1].delayMs=clampd(num(21,0),-20,40);
+            c.stack[1].gainDb=clampd(num(22,0),-12,12);
+        }
+        const double snd=speedOfSound(c.tempC);
+        const double steerRad=steerDeg*juce::MathConstants<double>::pi/180.0;
+        struct Row{double x=0,depth=0,h=0.5,delay=0;int pol=1;};
+        std::vector<Row> rows;
+        if(mode==0){
+            for(int i=0;i<n;++i){
+                Row r;r.depth=i*d;r.h=subH;
+                r.delay=(n-1-i)*d*std::cos(steerRad)/snd*1000.0;
+                rows.push_back(r);}
+        }else{
+            const int pairs=n/2,cols=pairs+(n%2);
+            for(int pair=0;pair<pairs;++pair){
+                const double x=(pair-(cols-1)/2.0)*d;
+                Row front;front.x=x;front.h=subH;rows.push_back(front);
+                Row rear;rear.x=x;rear.depth=d;rear.h=subH;
+                rear.delay=d/snd*1000.0;rear.pol=-1;rows.push_back(rear);}
+            if(n%2==1){
+                Row r;r.x=(pairs-(cols-1)/2.0)*d;r.h=subH;rows.push_back(r);}
+            if(steerDeg!=0){
+                double minD=1e18;
+                for(auto&r:rows){r.delay+=r.x*std::sin(steerRad)/snd*1000.0;
+                    minD=std::min(minD,r.delay);}
+                for(auto&r:rows)r.delay-=minD;}
+        }
+        // Layout v0630 chi doi vi tri, giu delay/cuc theo Mode.
+        std::vector<std::pair<double,double>> freePos;
+        if(p.size()>=26)
+            for(auto seg:splitKeepEmpty(p[25],';')){
+                auto xz=splitKeepEmpty(seg,':');
+                if(xz.size()>=2)freePos.push_back(
+                    {clampd(xz[0].replace(",",".").getDoubleValue(),-8,8),
+                     clampd(xz[1].replace(",",".").getDoubleValue(),-3,12)});}
+        for(int i=0;i<(int)rows.size();++i){
+            auto&r=rows[(size_t)i];r.h=subH;
+            if(layout==1){r.x=(i-(n-1)/2.0)*d;r.depth=0;}
+            else if(layout==2){r.x=0;r.depth=0;r.h=subH+i*0.6;}
+            else if(layout==3&&i<(int)freePos.size()){
+                r.x=freePos[(size_t)i].first;r.depth=freePos[(size_t)i].second;}
+        }
+        // Edits: khoa L1/R1/-1 : delay cong -20..20 : gain -12..12 : lat cuc.
+        struct Edit{double delay=0,gain=0;bool flip=false;};
+        std::map<juce::String,Edit> edits;
+        if(p.size()>=27)
+            for(auto seg:splitKeepEmpty(p[26],';')){
+                auto e=splitKeepEmpty(seg,':');
+                if(e.size()>=4&&e[0].length()==2){
+                    Edit ed;
+                    ed.delay=clampd(e[1].replace(",",".").getDoubleValue(),-20,20);
+                    ed.gain=clampd(e[2].replace(",",".").getDoubleValue(),-12,12);
+                    ed.flip=e[3].trim()=="1";
+                    edits[e[0]]=ed;}}
+        const int sides=lrOn?2:1;
+        if(n*sides>16)return false; // LR 2 chong x toi da 8 = 16 sub tong
+        for(int side=0;side<sides;++side)
+            for(int i=0;i<n;++i){
+                const auto&r=rows[(size_t)i];
+                SubUnit s;
+                s.x=r.x+(lrOn?(side==0?-lrDist/2.0:lrDist/2.0):0.0);
+                s.y=-r.depth;s.z=r.h;s.delayMs=r.delay;s.polarity=r.pol;
+                s.stack=lrOn?side:(s.x<0?0:1);
+                const juce::String key=(lrOn?(side==0?"L":"R"):"-")
+                    +juce::String(i+1);
+                auto it=edits.find(key);
+                if(it!=edits.end()){
+                    s.delayMs+=it->second.delay;
+                    s.gainDb+=it->second.gain;
+                    if(it->second.flip)s.polarity=-s.polarity;}
+                if(arcR>0){
+                    const double rr=std::max(2.0,arcR);
+                    s.delayMs+=(std::sqrt(rr*rr+s.x*s.x)-rr)/snd*1000.0;}
+                c.subs.push_back(s);}
+        // Trim delay hieu dung am nhu Apply-SubMapArc v0630: dich len min=0.
+        double minEff=1e18;
+        for(auto&s:c.subs)minEff=std::min(minEff,effDelay(c,s));
+        if(minEff<0)for(auto&s:c.subs)s.delayMs-=minEff;
+        cfg=c;return true;
+    }
+    return false;
+}
 juce::String subMapSerialize(const SubMapConfig& cfg){
     juce::String t="MAKE-NOISE-SUBMAP 1\n";
     auto kv=[&](const char*k,double v){t+=juce::String(k)+"="+juce::String(v,4)+"\n";};
     kv("layout",cfg.layout);kv("spacing",cfg.spacing);kv("freq",cfg.freq);
     kv("tempC",cfg.tempC);kv("audWidth",cfg.audWidth);kv("audDepth",cfg.audDepth);
     kv("audDist",cfg.audDist);kv("earZ",cfg.earZ);
+    kv("micX",cfg.micX);kv("anim",cfg.anim?1:0);kv("fc",cfg.fc);
+    kv("wallOn",cfg.wallOn?1:0);kv("wallDist",cfg.wallDist);
     for(int i=0;i<2;++i)
         t+="stack"+juce::String(i)+"="+juce::String(cfg.stack[i].delayMs,4)+","
           +juce::String(cfg.stack[i].gainDb,4)+","+juce::String(cfg.stack[i].polarity)+"\n";
@@ -145,7 +298,7 @@ juce::String subMapSerialize(const SubMapConfig& cfg){
     return t;
 }
 bool subMapParse(const juce::String& text,SubMapConfig& cfg){
-    if(!text.startsWith("MAKE-NOISE-SUBMAP"))return false;
+    if(!text.startsWith("MAKE-NOISE-SUBMAP"))return parseSubMapV0630(text,cfg);
     SubMapConfig c; bool anySub=false;
     for(auto line:juce::StringArray::fromLines(text)){
         line=line.trim(); if(line.isEmpty()||line.startsWith("MAKE"))continue;
@@ -160,22 +313,27 @@ bool subMapParse(const juce::String& text,SubMapConfig& cfg){
         else if(key=="audDepth")c.audDepth=clampd(val.getDoubleValue(),2,80);
         else if(key=="audDist")c.audDist=clampd(val.getDoubleValue(),1,60);
         else if(key=="earZ")c.earZ=clampd(val.getDoubleValue(),0.5,3);
+        else if(key=="micX")c.micX=clampd(val.getDoubleValue(),-15,15);
+        else if(key=="anim")c.anim=val.getDoubleValue()!=0;
+        else if(key=="fc")c.fc=clampd(val.getDoubleValue(),20,300);
+        else if(key=="wallOn")c.wallOn=val.getDoubleValue()!=0;
+        else if(key=="wallDist")c.wallDist=clampd(val.getDoubleValue(),0.5,10);
         else if((key=="stack0"||key=="stack1")&&parts.size()>=3){
             int i=key=="stack1"?1:0;
-            c.stack[i].delayMs=clampd(parts[0].getDoubleValue(),0,40);
-            c.stack[i].gainDb=clampd(parts[1].getDoubleValue(),-12,6);
+            c.stack[i].delayMs=clampd(parts[0].getDoubleValue(),-20,40);
+            c.stack[i].gainDb=clampd(parts[1].getDoubleValue(),-12,12);
             c.stack[i].polarity=parts[2].getIntValue()<0?-1:1;}
         else if(key=="sub"&&parts.size()>=7){
             SubUnit s;s.x=clampd(parts[0].getDoubleValue(),-30,30);
             s.y=clampd(parts[1].getDoubleValue(),-30,30);
             s.z=clampd(parts[2].getDoubleValue(),0,12);
-            s.delayMs=clampd(parts[3].getDoubleValue(),0,40);
-            s.gainDb=clampd(parts[4].getDoubleValue(),-12,6);
+            s.delayMs=clampd(parts[3].getDoubleValue(),-20,40);
+            s.gainDb=clampd(parts[4].getDoubleValue(),-12,12);
             s.polarity=parts[5].getIntValue()<0?-1:1;
             s.stack=parts[6].getIntValue()==1?1:0;
             c.subs.push_back(s);anySub=true;}
     }
-    if(!anySub||c.subs.size()<2||c.subs.size()>8)return false;
+    if(!anySub||c.subs.size()<2||c.subs.size()>16)return false;
     cfg=c; return true;
 }
 juce::String subMapExportCsv(const SubMapConfig& cfg){
@@ -213,7 +371,7 @@ juce::String subMapReport(const SubMapConfig& cfg,const SubMapMetrics& m){
 bool stage7SelfTest(juce::String& log){
     bool ok=true;auto chk=[&](bool c,const char*name){
         log+=juce::String(c?"PASS stage7 ":"FAIL stage7 ")+name+"\n";ok=ok&&c;};
-    chk(std::abs(speedOfSound(25)-346.45)<0.01,"c=331.3+0.606T, 25C=346.45m/s");
+    chk(std::abs(speedOfSound(25)-346.13)<0.01,"c=331.3*sqrt(1+T/273.15), 25C~346.13m/s");
     // Moi so luong 2..8, moi bo cuc.
     bool counts=true;
     for(int n=2;n<=8;++n)for(int lay=0;lay<4;++lay){
@@ -222,7 +380,7 @@ bool stage7SelfTest(juce::String& log){
         for(auto&s:c.subs)if(!std::isfinite(s.x+s.y+s.z+s.delayMs))counts=false;}
     chk(counts,"2-8 sub moi so luong x End-Fired/Cardioid/Ngang/Chong");
     SubMapConfig chong;applySubLayout(chong,3,4,0.7);
-    chk(chong.subs[3].z>chong.subs[0].z+2.0,"chong doc z tang dan");
+    chk(std::abs(chong.subs[3].z-(0.5+3*0.6))<1e-9,"chong tang cach 0.6m v0630");
     // Arc delay dung dau: sub giua gan dich hon -> delay lon hon sub bien.
     SubMapConfig arc;arc.freq=63;applySubLayout(arc,2,6,1.2);
     double cohBefore=subAudienceMetrics(arc).coherenceCenter;
@@ -262,12 +420,35 @@ bool stage7SelfTest(juce::String& log){
     chk(csv.contains("eff_delay_ms")&&csv.contains("3.000,-2.00,-1"),
         "stack L delay/gain/polarity hieu dung trong CSV");
     // Preset luu/nap vong tron + tu choi file sai.
-    arc.stack[1].delayMs=1.5;arc.subs[0].x=-3.25;
+    arc.stack[1].delayMs=1.5;arc.subs[0].x=-3.25;arc.micX=1.5;arc.anim=false;arc.fc=90;arc.wallOn=true;arc.wallDist=2.5;
     SubMapConfig back;
     chk(subMapParse(subMapSerialize(arc),back)&&back.subs.size()==6
         &&std::abs(back.subs[0].x+3.25)<1e-6
-        &&std::abs(back.stack[1].delayMs-1.5)<1e-6,"preset luu/nap vong tron");
+        &&std::abs(back.stack[1].delayMs-1.5)<1e-6
+        &&std::abs(back.micX-1.5)<1e-6&&!back.anim
+        &&std::abs(back.fc-90)<1e-6&&back.wallOn
+        &&std::abs(back.wallDist-2.5)<1e-6,"preset luu/nap vong tron MicX/Anim/Fc/Wall");
     chk(!subMapParse("khong phai preset",back),"preset sai bi tu choi");
+    // Preset v0630 cu 8 truong + du 27 truong (LR/FreePos/Edits am).
+    SubMapConfig vOld;
+    chk(subMapParse("Cu|0|4|1|63|1|0|10",vOld)&&vOld.subs.size()==4
+        &&vOld.layout==0&&vOld.subs[0].delayMs>vOld.subs[3].delayMs,
+        "preset v0630 cu 8 truong End-Fired");
+    SubMapConfig vFull;
+    chk(subMapParse("Day|1|4|1.2|63|0|2.5|12|25|0|20|15|80|1|4|1|8|0.5|1.6"
+        "|-2|-3|1.5|2|0|3|-3:0;-1:1.2;1:1.2;3:0|L1:-5:-4:1;R2:3:2:0",vFull)
+        &&vFull.subs.size()==8&&vFull.layout==4
+        &&std::abs(vFull.stack[0].delayMs+2)<1e-9
+        &&vFull.subs[0].polarity==-1 // edit L1 lat cuc sub truoc Cardioid
+        &&std::abs(vFull.subs[0].gainDb+4)<1e-9
+        &&std::abs((vFull.subs[0].delayMs+vFull.stack[0].delayMs))<1e-9 // trim min eff=0
+        &&!vFull.anim&&std::abs(vFull.micX-2.5)<1e-9
+        &&std::abs(vFull.fc-80)<1e-9&&vFull.wallOn
+        &&std::abs(vFull.wallDist-4)<1e-9
+        ,"preset v0630 du truong LR/FreePos/Edits am");
+    SubMapConfig vLR16;
+    chk(subMapParse("LR16|0|8|1|63|1|0|10|20|0|20|15|100|0|3|1|8|0.5|1.6",vLR16)
+        &&vLR16.subs.size()==16,"preset v0630 LR N=8 tong 16 sub");
     // Auto-optimization khong lam xau, cai thien cau hinh lech delay.
     SubMapConfig bad;bad.freq=63;applySubLayout(bad,2,4,1.2);
     bad.subs[1].delayMs=6;bad.subs[2].gainDb=-8;

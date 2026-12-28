@@ -40,6 +40,18 @@ public:
     // hoặc giá trị sai khoảng vẫn bị từ chối. Trả false nếu không chuyển được.
     static bool migrateLegacy(const juce::var& root, juce::var& out, juce::String* error = nullptr);
     SettingsDocument load() const;
+    // Nap cau hinh txt v0630 (NghiaRTA-settings.txt UiSettings,
+    // NghiaRTA-tf-engines.txt, NghiaRTA-spectrum-engines.txt,
+    // NghiaRTA-io.txt + NghiaRTA-config.txt gop chung ioText) thanh
+    // settings JSON hop le: truong thieu/sai bi bo qua lay mac dinh,
+    // engine nap vao deu tat (tfOn=false, khong tu Run/phat).
+    // Chuoi rong = khong co file do. Tra false neu ket qua khong validate.
+    static bool importLegacyV0630(const juce::String& uiText,
+                                  const juce::String& tfEnginesText,
+                                  const juce::String& specEnginesText,
+                                  const juce::String& ioText,
+                                  juce::var& out,
+                                  juce::String* error = nullptr);
     // preserveCorrupt: sao lưu file hỏng thành .corrupt.json trước khi ghi.
     // error (nếu truyền): lý do tiếng Việt khi trả false.
     bool save(const juce::var& root, bool preserveCorrupt,
