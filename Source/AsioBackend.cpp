@@ -89,12 +89,12 @@ struct RegistryDriver {
     juce::String clsid;
 };
 
-juce::String wideToJuce(const wchar_t* text) {
+juce::String juceStringFromWide(const wchar_t* text) {
     return juce::String::fromUTF16(
         reinterpret_cast<const juce::CharPointer_UTF16::CharType*>(text));
 }
 
-juce::String registryString(HKEY key, const wchar_t* valueName) {
+juce::String readRegistryStringValue(HKEY key, const wchar_t* valueName) {
     DWORD type = 0;
     DWORD bytes = 0;
     if (RegQueryValueExW(key, valueName, nullptr, &type, nullptr, &bytes)
@@ -109,7 +109,7 @@ juce::String registryString(HKEY key, const wchar_t* valueName) {
             != ERROR_SUCCESS)
         return {};
     buffer.back() = L'\0';
-    return wideToJuce(buffer.data()).trim();
+    return juceStringFromWide(buffer.data()).trim();
 }
 
 std::vector<RegistryDriver> listRegistryDrivers() {
@@ -135,10 +135,12 @@ std::vector<RegistryDriver> listRegistryDrivers() {
             continue;
 
         RegistryDriver driver;
-        driver.clsid = registryString(driverKey, L"CLSID");
-        driver.name = registryString(driverKey, L"Description");
+        const wchar_t* clsidValueName = L"CLSID";
+        driver.clsid = readRegistryStringValue(driverKey, clsidValueName);
+        const wchar_t* descriptionValueName = L"Description";
+        driver.name = readRegistryStringValue(driverKey, descriptionValueName);
         if (driver.name.isEmpty())
-            driver.name = wideToJuce(subKeyName);
+            driver.name = juceStringFromWide(subKeyName);
         RegCloseKey(driverKey);
 
         if (driver.clsid.isNotEmpty() && driver.name.isNotEmpty())

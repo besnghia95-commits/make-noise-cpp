@@ -3,6 +3,7 @@
 #include <complex>
 #include <algorithm>
 #include <limits>
+#include <chrono>
 namespace mn {
 // prepare phai xoa sach ring/peak: doi thiet bi/rate khong duoc con
 // mau cu (frame "valid" gia tu du lieu cua thiet bi truoc).
@@ -18,7 +19,7 @@ void SpectrumEngine::push(const float* mono,int frames){
  for(int i=0;i<frames;++i) ring[(w+(uint64_t)i)&(ringSize-1)]=mono[i];
  writePos.store(w+(uint64_t)frames,std::memory_order_release);
 }
-void SpectrumEngine::resetPeak(){peakHold.clear();peakBands=0;}
+void SpectrumEngine::resetPeak(){peakHold.clear();peakHoldUntilSec.clear();peakBands=0;lastPeakUpdateSec=-1;}
 double SpectrumEngine::aWeightDb(double f){
  if(!std::isfinite(f)||f<=0) return -120;
  double f2=f*f;
@@ -106,7 +107,7 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq,bool updateP
  }
  fr.splDbRelative=pA>0?std::max(-120.0,10*std::log10(pA)):-120;
  if(!std::isfinite(fr.splDbRelative)) fr.splDbRelative=-120;
- // Peak hold, decay cham 0.2dB/frame (~4dB/s o 20Hz). Frame loi
+ // Peak hold v0631: thanh vang dinh giu 0.5s roi roi 12dB/s. Frame loi
  // (NaN/Inf/chua du mau) khong cap nhat peak-hold. Khung phu chong hu
  // (updatePeakHold=false, Oct co dinh khac hien thi) khong cham vao
  // peakHold/peakBands, peakDb cua no chi la bandDb hien tai.
@@ -114,13 +115,28 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq,bool updateP
   fr.peakDb=fr.bandDb;
  }else{
   if(peakBands!=bandsPerOctave||peakHold.size()!=fr.bandDb.size()){
-   peakHold.assign(fr.bandDb.size(),-120.0); peakBands=bandsPerOctave;
+   peakHold.assign(fr.bandDb.size(),-120.0);
+   peakHoldUntilSec.assign(fr.bandDb.size(),-1.0);
+   peakBands=bandsPerOctave; lastPeakUpdateSec=-1;
   }
-  if(finite&&w>=(uint64_t)fftSize)
+  if(finite&&w>=(uint64_t)fftSize){
+   const double nowSec=std::chrono::duration<double>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+   const double dt=(lastPeakUpdateSec>=0&&nowSec>lastPeakUpdateSec)
+    ?std::min(nowSec-lastPeakUpdateSec,1.0):0.0;
+   lastPeakUpdateSec=nowSec;
    for(size_t i=0;i<fr.bandDb.size();++i){
-    double held=std::isfinite(peakHold[i])?peakHold[i]-0.2:-120.0;
-    peakHold[i]=std::max(fr.bandDb[i],held);
+    if(fr.bandDb[i]>=peakHold[i]){
+     peakHold[i]=fr.bandDb[i];
+     peakHoldUntilSec[i]=nowSec+0.5;
+    }else if(nowSec>peakHoldUntilSec[i]){
+     const double fallStart=std::max(peakHoldUntilSec[i],nowSec-dt);
+     const double held=peakHold[i]-12.0*(nowSec-fallStart);
+     peakHold[i]=std::max(fr.bandDb[i],held);
+     if(peakHold[i]==fr.bandDb[i]) peakHoldUntilSec[i]=nowSec+0.5;
+    }
    }
+  }
   fr.peakDb=peakHold;
  }
  fr.valid=finite&&w>=(uint64_t)fftSize;

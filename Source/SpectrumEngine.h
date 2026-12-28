@@ -33,5 +33,6 @@ private:
  std::vector<float> ring{std::vector<float>(ringSize,0.0f)};
  std::atomic<uint64_t> writePos{0};
  std::vector<double> peakHold; int peakBands=0;
+ std::vector<double> peakHoldUntilSec; double lastPeakUpdateSec=-1;
 };
 }
