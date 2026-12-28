@@ -157,7 +157,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
        g.fillRect(x,dbToY(fr.peakDb[i],plot),juce::jmax(1,subW-1),3);}}}} // v0631 thanh vang 3px dinh RTA
    // Capture Spectrum dong bang (Nguyen 2026-12-28): duong vien mau rieng
    // tren cot live xanh, chi capture loai Spectrum, khong doi theo live.
-   if(s.capture&&!s.tfView){
+   if(s.capture&&true){
     int legendRow=0;
     for(size_t h=0;h<s.capture->history.size();++h){
      if(!s.capture->shownInView((int)h,false))continue;
@@ -843,7 +843,9 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
   };
   for(int i=0;i<3;++i){ if(!s.tfSlotVisible[i]||slots[i].isEmpty())continue;
    if(i==0)drawTop(slots[i]);
-   else if(i==1)drawPhaseFrame(slots[i]);
+   else if(s.tfFrameType[i]==1)drawPhaseFrame(slots[i]);
+   else if(s.tfFrameType[i]==5)drawRta(slots[i]);
+   else if(s.tfFrameType[i]==6)drawSpectro(slots[i]);
    else drawMagFrame(slots[i]);}
  }
  // Logo MAKE NOISE V song bien ve vector goc phai thanh tab (Giai doan 9).
@@ -1237,7 +1239,7 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         st.lastTF = &tf; st.engineRunning = true;
         for (int m = 0; m < 3; ++m) {
             st.tfTopMode = m; st.tfFrameType[0] = m == 0 ? 0 : (m == 1 ? 3 : 4);
-            st.tfFrameType[1] = 1; st.tfFrameType[2] = 2;
+            
             juce::Graphics g(img3); paintGraphs(g, st);
             st.lightSkin = !st.lightSkin;
             juce::Graphics g2(img3); paintGraphs(g2, st);

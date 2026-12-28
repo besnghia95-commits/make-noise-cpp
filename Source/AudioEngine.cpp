@@ -153,6 +153,7 @@ void AudioEngine::tfPair(int idx,TFFrame& mag,TFFrame& phase){
  tfEngines[idx&3].computePair(st.bandsPerOctave,st.phaseBandsPerOctave,
                               st.delayMs,st.avgDepth,mag,phase);}
 LoopbackResult AudioEngine::analyzeLoopback(){
+ if(pairMissing()){LoopbackResult r; r.summary=juce::String::fromUTF8("Thiếu cặp Mea/Ref (pairStart vượt số kênh vào thật): không phân tích loopback/TF"); return r;}
  if(inputIsMono()){LoopbackResult r;
   r.summary=juce::String::fromUTF8("Thiết bị thu mono (1 kênh): không có Ref riêng nên không phân tích loopback/TF — chọn soundcard 2 kênh vào, Mea và Ref khác kênh");
   return r;}
@@ -173,19 +174,19 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
   const float* l=pairOk?ins[ps]+off:silence;
   const float* r=pairOk?ins[ps+1]+off:silence;
   multiDownstream=true;
-  process(l,r,outL+off,outR+off,n,timestampSec+(double)off/sr,pairOk?2:0,discontinuity);
+  process(l,r,outL+off,outR+off,n,timestampSec+(double)off/sr,pairOk?2:0,off==0&&discontinuity);
   multiDownstream=false;
   actualInputChannels=inCount;
   int ns=specActive.load(),nt=tfActive.load();
   for(int i=0;i<ns;++i){
    int ch=tfSettings[i].specChan;
-   if(ch>=0&&ch<inCount&&ins[ch]) spectrumEngines[i].push(ins[ch]+off,n);
+   if(ch>=0&&ch<inCount&&ins[ch]&&(inUseMask.load()>>ch&1)) spectrumEngines[i].push(ins[ch]+off,n);
   }
   for(int i=0;i<nt;++i){
    int mea=ps+(tfSettings[i].meaCh?1:0);
    int ref=ps+(tfSettings[i].refCh?1:0);
    if(mea==ref||mea<0||ref<0||mea>=inCount||ref>=inCount) continue;
-   if(ins[mea]&&ins[ref]) tfEngines[i].push(ins[mea]+off,ins[ref]+off,n);
+   if(ins[mea]&&ins[ref]&&(inUseMask.load()>>mea&1)&&(inUseMask.load()>>ref&1)) tfEngines[i].push(ins[mea]+off,ins[ref]+off,n);
   }
  }
 }
@@ -197,7 +198,11 @@ juce::String AudioEngine::status() const{
  if(tsXruns.load()>0)
   s+=juce::String::fromUTF8(" | timestamp xrun=")
     +juce::String((juce::int64)tsXruns.load());
- if(inputIsMono())
+ if(pairMissing())
+  s+=juce::String::fromUTF8(" | thiếu cặp Mea/Ref: pairStart=")+juce::String(config.pairStart)
+    +juce::String::fromUTF8(" nhưng chỉ có ")+juce::String(actualInputChannels.load())
+    +juce::String::fromUTF8(" kênh vào thật — không đo TF");
+ else if(inputIsMono())
   s+=juce::String::fromUTF8(" | thu mono 1 kênh (TF cần Mea+Ref 2 kênh)");
  return s;}
 void AudioEngine::process(const float* inL,const float* inR,float* outL,float* outR,
@@ -214,7 +219,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  // Khai mono ma callback bao stereo (nhan doi) -> mono, R=0.
  bool stereo=config.input.inputChannels>=2&&inputChannels>=2
              &&inR!=nullptr&&inR!=inL;
- actualInputChannels=stereo?2:((inputChannels>=1
+ if(!multiDownstream.load()) actualInputChannels=stereo?2:((inputChannels>=1
              ||config.input.inputChannels>=1)?1:0);
  seenCallback=true;
  {uint64_t g=tfGeneration.load(std::memory_order_acquire);
@@ -265,9 +270,11 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  double aMask=1.0-std::exp(-1.0/(sr*0.005));
  int outUse=outUseMask.load();
  double targetL=((om&1)&&(outUse&1))?1.0:0.0, targetR=((loop||(om&2))&&(outUse&2))?1.0:0.0;
- bool inputBad=(inUseMask.load()!=3); // Use bo tick: day ban gated
+ int pairBit=multiDownstream.load()?juce::jlimit(0,6,config.pairStart):0;
+ auto pairUse=[&]{int m=inUseMask.load();return ((m>>pairBit&1)?1:0)|((m>>(pairBit+1)&1)?2:0);};
+ bool inputBad=(pairUse()!=3);
  for(int i=0;i<frames;++i){
-  int inUse=inUseMask.load();
+  int inUse=pairUse();
   float rawL=(inUse&1)?inL[i]:0.0f,rawR=(stereo&&(inUse&2))?inR[i]:0.0f; // bo tick Use = im lang
   if(!std::isfinite(rawL)||!std::isfinite(rawR)) inputBad=true;
   float l=sanitizeSample(rawL),r=sanitizeSample(rawR);
@@ -319,7 +326,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
   // de mau hong vao ring/FFT/TF lam hong vinh vien.
   for(int off=0;off<frames;off+=8192){
    int n=juce::jmin(8192,frames-off);
-   int inUse=inUseMask.load();
+   int inUse=pairUse();
    for(int i=0;i<n;++i){cleanL[(size_t)i]=(inUse&1)?sanitizeSample(inL[off+i]):0.0f;
     cleanR[(size_t)i]=(stereo&&(inUse&2))?sanitizeSample(inR[off+i]):0.0f;}
    pushDownstream(cleanL.data(),cleanR.data(),n);

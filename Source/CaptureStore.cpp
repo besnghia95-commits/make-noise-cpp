@@ -200,7 +200,7 @@ static bool parseStrict(const juce::String& text, std::vector<double>& out) {
     auto tokens = juce::StringArray::fromTokens(text, ",", "");
     // Chuỗi kết thúc bằng dấu phẩy cho token rỗng cuối; bỏ token đó.
     if (!tokens.isEmpty() && tokens[tokens.size() - 1].isEmpty()) tokens.remove(tokens.size() - 1);
-    if (tokens.isEmpty() || tokens.size() > 512) return false;
+    if (tokens.isEmpty() || tokens.size() > 8192) return false;
     for (auto& t : tokens) {
         auto s = t.trim();
         // Legacy settings: nan/inf/1e999 -> khoang trong NaN khi
