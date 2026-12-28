@@ -4821,7 +4821,7 @@ void MainComponent::showCommandBarConfig(){
 int MainComponent::splChannel() const{
  int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
  if(engine.inputIsMono())return 0; // mono chi co kenh trai that
- return juce::jlimit(0,7,engine.tfSettings[i].specChan);
+ return juce::jlimit(0,7,engine.tfSettings[i].specChan);}
 juce::String MainComponent::splDeviceKey(int ch) const{
  // Khoa thiet bi dang mo that: backend|inputId|rate|kenh.
  if(!engine.isOpen())return {};
