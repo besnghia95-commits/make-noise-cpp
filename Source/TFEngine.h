@@ -15,6 +15,7 @@ struct TFRegionStats{
  double phaseAvgDeg=0,phaseDevDeg=0,phaseRmsDeg=0;
  int coh80=0,coh50=0; double magAvgCoh50Db=0; int coh50Points=0;
  double resonanceHz=0,resonanceDb=0,resonanceQ=0;
+ double flatRmsDb=0,pctWithin3Db=0,slopeDbPerOct=0,groupDelayMs=0;
 };
 class TFEngine{
 public:

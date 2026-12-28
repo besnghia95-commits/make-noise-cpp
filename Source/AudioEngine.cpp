@@ -169,12 +169,14 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
  bool pairOk=(ps>=0&&ps+1<inCount&&ins[ps]&&ins[ps+1]);
  static const float silence[8192]={0};
  double sr=config.sampleRate>0?config.sampleRate:48000;
+ bool tsInvalid=!std::isfinite(timestampSec)||timestampSec<0;
+ double tsBase=tsInvalid?(lastTimestamp.load()>=0?lastTimestamp.load()+(double)lastBlockFrames.load()/sr:0.0):timestampSec;
  for(int off=0;off<frames;off+=8192){
   int n=juce::jmin(8192,frames-off);
   const float* l=pairOk?ins[ps]+off:silence;
   const float* r=pairOk?ins[ps+1]+off:silence;
   multiDownstream=true;
-  process(l,r,outL+off,outR+off,n,timestampSec+(double)off/sr,pairOk?2:0,off==0&&discontinuity);
+  process(l,r,outL+off,outR+off,n,tsBase+(double)off/sr,pairOk?2:0,off==0&&(discontinuity||tsInvalid));
   multiDownstream=false;
   actualInputChannels=inCount;
   int ns=specActive.load(),nt=tfActive.load();

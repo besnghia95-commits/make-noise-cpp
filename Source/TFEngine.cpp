@@ -199,6 +199,27 @@ TFRegionStats TFEngine::regionStats(const TFFrame& fr,double loHz,double hiHz){
  for(size_t i=bestIx+1;i<fr.centerHz.size()&&i<fr.magDb.size();++i){
   if(fr.magDb[i]>=bestDb-3.0) hiF=fr.centerHz[i]; else break; }
  if(hiF>loF) st.resonanceQ=st.resonanceHz/(hiF-loF);
+ // v0635: Flat RMS, % trong +-3dB, do doc, group delay tuong duong.
+ st.flatRmsDb=st.magDevDb;
+ int within=0; double sx=0,sy=0,sxx=0,sxy=0; int nn=0;
+ double firstPh=0,lastPh=0,firstF=0,lastF=0; bool havePh=false;
+ for(size_t i=0;i<fr.centerHz.size()&&i<fr.magDb.size();++i){
+  double f=fr.centerHz[i],m=fr.magDb[i];
+  if(!std::isfinite(f)||!std::isfinite(m)||f<loHz||f>hiHz||f<=0) continue;
+  if(std::abs(m-st.magAvgDb)<=3.0) ++within;
+  double x=std::log2(f); sx+=x; sy+=m; sxx+=x*x; sxy+=x*m; ++nn;
+  if(i<fr.phaseDeg.size()&&std::isfinite(fr.phaseDeg[i])){
+   if(!havePh){firstPh=fr.phaseDeg[i];firstF=f;havePh=true;}
+   lastPh=fr.phaseDeg[i]; lastF=f;
+  }
+ }
+ if(st.points>0) st.pctWithin3Db=100.0*within/st.points;
+ if(nn>1){ double den=nn*sxx-sx*sx; if(den>0) st.slopeDbPerOct=(nn*sxy-sx*sy)/den; }
+ if(havePh&&lastF>firstF){
+  double dph=lastPh-firstPh;
+  while(dph>180.0)dph-=360.0; while(dph<-180.0)dph+=360.0;
+  st.groupDelayMs=-dph/(360.0*(lastF-firstF))*1000.0;
+ }
  return st;
 }
 std::string TFEngine::goldenSelfTest(){

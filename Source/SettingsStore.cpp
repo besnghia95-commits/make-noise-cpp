@@ -155,7 +155,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!stringIn(root, "specName" + s, 64, true, error)) return false;
         if (!intIn(root, "specColor" + s, 0, 3, error)) return false;
         for (auto* key : {"captureMag", "captureHz", "capturePhase", "captureCoh"})
-            if (!stringIn(root, juce::String(key) + s, 16384, true, error)) return false;
+            if (!stringIn(root, juce::String(key) + s, 262144, true, error)) return false; // sweep full dai 8192 diem
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
                 root.getProperty("captureMag" + s, "").toString(),
@@ -183,8 +183,11 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // Khung tren TF: 0 Lin, 3 Log, 4 ETC; settings cu doi cho khung
     // 0..2 van nap duoc roi MainComponent chuan hoa Phase/Magnitude.
     if (!intIn(root, "tfFrameType0", 0, 4, error)) return false;
+    // Dropdown khung Phase/Magnitude theo Main: 1 Phase, 2 Magnitude,
+    // 5 RTA, 6 Spectrograph; giu 0/3 cu de settings cu van nap duoc.
     for (int i = 1; i < 3; ++i)
-        if (!intIn(root, "tfFrameType" + juce::String(i), 0, 2, error)) return false;
+        if (!intOneOf(root, "tfFrameType" + juce::String(i),
+                      {0, 1, 2, 3, 5, 6}, error)) return false;
     if (!intIn(root, "uiTabCount", 1, 9, error)) return false;
     if (!intIn(root, "uiActiveTab", 0, 8, error)) return false;
     if ((int)root.getProperty("uiActiveTab", 0) >= (int)root.getProperty("uiTabCount", 1))
@@ -297,13 +300,13 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         juce::String s(h);
         if (h >= hist) {
             for (auto* key : {"histMag", "histHz", "histPhase", "histCoh", "histMeta", "histVisible",
-                              "histKind", "histColour", "histOffset"})
+                              "histKind", "histColour", "histOffset", "histDelayMs"})
                 if (obj->hasProperty(juce::String(key) + s))
                     return fail(juce::String::fromUTF8("Trường lịch sử thừa ") + juce::String(key) + s);
             continue;
         }
         for (auto* key : {"histMag", "histHz", "histPhase", "histCoh"})
-            if (!stringIn(root, juce::String(key) + s, 16384, false, error)) return false;
+            if (!stringIn(root, juce::String(key) + s, 262144, false, error)) return false; // sweep full dai 8192 diem
         if (!stringIn(root, "histMeta" + s, 1024, true, error)) return false;
         if (!root.getProperty("histVisible" + s, juce::var()).isBool())
             return fail(juce::String::fromUTF8("Trường histVisible") + s + juce::String::fromUTF8(" phải là true/false"));
@@ -311,6 +314,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "histKind" + s, 0, 1, error)) return false;
         if (!intIn(root, "histColour" + s, 0, CaptureStore::numColours - 1, error)) return false;
         if (!doubleIn(root, "histOffset" + s, -60.0, 60.0, error)) return false;
+        if (!doubleIn(root, "histDelayMs" + s, -100.0, 100.0, error)) return false; // CaptureStore bfd0201b
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
                 root.getProperty("histMag" + s, "").toString(),
@@ -370,7 +374,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
     // + 9 trường/trace lịch sử.
-    int expected = 286 + 226 + dataFolderCount + 9 * hist; // +4 ASIO/Driver +82 Ui/engine v0630
+    int expected = 286 + 226 + dataFolderCount + 10 * hist; // +histDelayMs/trace // +4 ASIO/Driver +82 Ui/engine v0630
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -884,6 +888,8 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
             obj->setProperty("histColour" + hs, h % CaptureStore::numColours);
         if (!obj->hasProperty("histOffset" + hs))
             obj->setProperty("histOffset" + hs, 0.0);
+        if (!obj->hasProperty("histDelayMs" + hs))
+            obj->setProperty("histDelayMs" + hs, 0.0);
     }
     out = juce::var(obj);
     return validate(out, error);
@@ -1478,6 +1484,24 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("nạp session Capture 2 trace, 1 ẩn"),
               (int)r.getProperty("sessionTraces", 0) == 2
                   && !(bool)r.getProperty("histVisible1", true));
+        {
+            // Sweep full dai >512 diem (chot 8192): chuoi capture dai
+            // phai qua validate Settings, khong bi cat o 16384 ky tu.
+            auto sweep = makeGoodSettings(2);
+            juce::String mag, hz, phase, coh;
+            for (int i = 0; i < 1024; ++i) {
+                const double f = 20.0 * std::pow(1000.0, i / 1023.0);
+                mag += "-3.00,"; hz += juce::String(f, 1) + ",";
+                phase += "0.0,"; coh += "0.990,";
+            }
+            auto* so = sweep.getDynamicObject();
+            so->setProperty("histMag0", mag);
+            so->setProperty("histHz0", hz);
+            so->setProperty("histPhase0", phase);
+            so->setProperty("histCoh0", coh);
+            check(juce::String::fromUTF8("capture sweep 1024 điểm full dải qua validate"),
+                  mag.length() > 512 && SettingsStore::validate(sweep));
+        }
         auto badUi = makeGoodSettings(2);
         badUi.getDynamicObject()->setProperty("uiMode", 9);
         check(juce::String::fromUTF8("UI mode ngoài khoảng bị từ chối"),
@@ -1496,7 +1520,7 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("doc dạng Main ghi qua validate (426+2 thư mục+18 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)
                   && mainShaped.getDynamicObject()->getProperties().size()
-                         == 286 + 140 + 2 + 9 * 2);
+                         == 286 + 140 + 2 + 10 * 2);
         check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
         auto mainLoaded = store.load();
         auto& mr = mainLoaded.root;

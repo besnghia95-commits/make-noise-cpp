@@ -10,6 +10,8 @@
 #include <functional>
 #include <memory>
 #include <limits>
+#include <cstring>
+#include <cstdint>
 
 // --- Hop Auto PEQ Giai doan 6: chon 1-8 trace Capture, target Flat/House,
 // before/after du doan, sua/bat-tat tung diem, xuat text/CSV. Chi de xuat
@@ -866,7 +868,7 @@ struct GiaoThoaDialog final:juce::Component{
  mn::XoverResult xover; bool hasXover=false;
  mn::SmartSumResult smart; bool hasSmart=false;
  int smartApplied=0; // 0 chua, 1=A giu cuc, 2=B dao cuc
- juce::ComboBox posBox,fullBox,subBox,totalBox,slopeBox,modeBox,sub3Box,mid3Box,top3Box;
+ juce::ComboBox posBox,fullBox,subBox,totalBox,slopeBox,modeBox,sub3Box,mid3Box,top3Box; std::uint64_t selectedTraceIds[3]{0,0,0}; int selectedTraceOrdinals[3]{-1,-1,-1};
  juce::TextButton xover3Btn,copy3Btn; juce::String last3Text;
  juce::TextButton holdFullBtn,holdSubBtn,holdTotalBtn,analyzeBtn,xoverBtn,
    applyOptBtn,saveBtn,loadBtn,reportBtn,notchBtn,closeBtn,
@@ -908,6 +910,25 @@ struct GiaoThoaDialog final:juce::Component{
  bool hasCommitted=false;
  std::vector<int> avgSelected; // chi so trace da tick cho AVG
  AlignGraph graph;
+ static std::uint64_t traceIdentity(const mn::AlignTrace&tr){
+  std::uint64_t h=14695981039346656037ull;auto mix=[&](std::uint64_t v){h^=v;h*=1099511628211ull;};
+  for(const char* s=tr.name.toRawUTF8();*s;++s)mix((std::uint8_t)*s);
+  auto mixVec=[&](const std::vector<double>&v){mix(v.size());for(double d:v){std::uint64_t u;std::memcpy(&u,&d,8);mix(u);}};
+  mixVec(tr.frame.centerHz);mixVec(tr.frame.magDb);mixVec(tr.frame.phaseDeg);mixVec(tr.frame.coherence);return h?h:1;}
+ void reloadTraceSelectors(){
+  juce::ComboBox* boxes[3]={&sub3Box,&mid3Box,&top3Box};
+  for(int k=0;k<3;++k){auto*b=boxes[k];b->clear(juce::dontSendNotification);
+   b->addItem(juce::String::fromUTF8("(chọn trace)"),1);int selId=1;
+   std::vector<std::pair<std::uint64_t,int>> seen;int lastSameHashId=1;
+   for(size_t i=0;i<traces.size();++i){b->addItem(traces[i].name+" #"+juce::String((int)i+1),(int)i+2);
+    std::uint64_t id=traceIdentity(traces[i]);int ord=0;bool found=false;
+    for(auto&pr:seen)if(pr.first==id){ord=pr.second++;found=true;break;}
+    if(!found)seen.push_back({id,1});
+    if(selectedTraceIds[k]!=0&&id==selectedTraceIds[k]){lastSameHashId=(int)i+2;
+     if(ord==selectedTraceOrdinals[k]&&selId==1)selId=(int)i+2;}}
+   if(selId==1&&lastSameHashId>1)selId=lastSameHashId; // ban trung truoc bi xoa: chon ban cung hash cuoi
+   b->setSelectedId(selId,juce::dontSendNotification);
+   b->onChange=[this,k,b]{int sel=b->getSelectedId();if(sel>=2&&sel-2<(int)traces.size()){selectedTraceIds[k]=traceIdentity(traces[(size_t)sel-2]);int ord=0;for(int i=0;i<sel-2;++i)if(traceIdentity(traces[(size_t)i])==selectedTraceIds[k])++ord;selectedTraceOrdinals[k]=ord;}else{selectedTraceIds[k]=0;selectedTraceOrdinals[k]=-1;}};}}
  GiaoThoaDialog(std::vector<mn::AlignTrace> t,
                 std::function<mn::TFFrame()> live,
                 std::function<std::vector<mn::FeedbackMark>()> marks)
@@ -966,10 +987,8 @@ struct GiaoThoaDialog final:juce::Component{
   xoverBtn.setButtonText(U("Auto X-over"));
   xover3Btn.setButtonText(U("Tính X-over 3-way"));
   copy3Btn.setButtonText(U("Copy 3-way"));
-  for(auto*b:{&sub3Box,&mid3Box,&top3Box}){
-   b->addItem(juce::String::fromUTF8("(chọn trace)"),1);
-   for(size_t i=0;i<traces.size();++i)b->addItem(traces[i].name,(int)i+2);
-   b->setSelectedId(1,juce::dontSendNotification);addAndMakeVisible(*b);}
+  for(auto*b:{&sub3Box,&mid3Box,&top3Box})addAndMakeVisible(*b);
+  reloadTraceSelectors(); // mo dialog: nap selector theo identity da chon
   addAndMakeVisible(xover3Btn);addAndMakeVisible(copy3Btn);
   xover3Btn.onClick=[this]{info.setText(runXover3(),juce::dontSendNotification);};
   copy3Btn.onClick=[this]{if(last3Text.isNotEmpty())juce::SystemClipboard::copyTextToClipboard(last3Text);};
@@ -1243,6 +1262,7 @@ struct GiaoThoaDialog final:juce::Component{
    auto label=b->getItemText(0);b->clear(juce::dontSendNotification);
    b->addItem(label,1);
    for(size_t i=0;i<traces.size();++i)b->addItem(traces[i].name,(int)i+2);}
+  reloadTraceSelectors(); // danh sach trace doi sau Undo/preset
   posBox.setSelectedId(st.posId,juce::dontSendNotification);
   modeBox.setSelectedId(st.modeId,juce::dontSendNotification);
   fullBox.setSelectedId(st.fullId,juce::dontSendNotification);
@@ -1479,6 +1499,7 @@ struct GiaoThoaDialog final:juce::Component{
   traces.push_back(avg);
   for(auto* b:{&fullBox,&subBox,&totalBox})
    b->addItem(avg.name,(int)traces.size()+1);
+  reloadTraceSelectors(); // danh sach trace doi khi them AVG
   info.setText(U("Đã tạo đường ")+avg.name
    +U(" từ vết đã tick: ")+names.joinIntoString(", ")
    +U(". Chọn nó ở ô Vết 1/Vết 2/Tổng để căn hoặc kiểm chứng."),
@@ -1568,20 +1589,7 @@ struct GiaoThoaDialog final:juce::Component{
   graph.bandHi=cfg.customBand?cfg.bandHighHz:0;
   graph.repaint();updateCard();}
  juce::String runXover3(){
-    auto traceKey=[](const mn::AlignTrace&tr){
-     double m=tr.frame.magDb.empty()?0:tr.frame.magDb[0];
-     return tr.name+"|"+juce::String((int)tr.frame.magDb.size())+"|"+juce::String(m,4);};
-    for(auto*b:{&sub3Box,&mid3Box,&top3Box}){
-     int curId=b->getSelectedId();
-     juce::String curKey=(curId>=2&&curId-2<(int)traces.size())?traceKey(traces[(size_t)curId-2]):juce::String();
-     // item text hien thi kem chi so de phan biet trung ten
-     b->clear(juce::dontSendNotification);
-     b->addItem(juce::String::fromUTF8("(chọn trace)"),1);
-     int selId=1;
-     for(size_t i=0;i<traces.size();++i){
-      b->addItem(traces[i].name+" #"+juce::String((int)i+1),(int)i+2);
-      if(curKey.isNotEmpty()&&traceKey(traces[i])==curKey&&selId==1)selId=(int)i+2;}
-     b->setSelectedId(selId,juce::dontSendNotification);}
+    reloadTraceSelectors();
     const mn::AlignTrace *tSub=nullptr,*tMid=nullptr,*tTop=nullptr;
     auto pick=[this](juce::ComboBox&b)->const mn::AlignTrace*{
      int id=b.getSelectedId();return id>=2&&id-2<(int)traces.size()?&traces[(size_t)id-2]:nullptr;};
@@ -3482,10 +3490,27 @@ void MainComponent::computeRegionStats(){
    juce::dontSendNotification);
   repaint();
 }
+void MainComponent::computeSpectrumRegionStats(){
+ if(selHzHi<=selHzLo*1.01){selHzLo=selHzHi=0;repaint();return;}
+ int sel=captureIdxBox.getSelectedId()-1;std::vector<double> hzList,mags;juce::String src;
+ if(sel>=0&&sel<(int)capture.history.size()&&capture.kindAt(sel)==mn::CaptureStore::kindSpectrum){
+  auto&fr=capture.history[(size_t)sel];src=sel<(int)capture.histMeta.size()?capture.histMeta[(size_t)sel]:juce::String("Capture Spectrum");
+  for(size_t k=0;k<fr.centerHz.size()&&k<fr.magDb.size();++k)if(fr.centerHz[k]>=selHzLo&&fr.centerHz[k]<=selHzHi&&std::isfinite(fr.magDb[k])){hzList.push_back(fr.centerHz[k]);mags.push_back(fr.magDb[k]);}}
+ else{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);auto&fr=specFrames[i];src="Live Spectrum "+tfNames[i];
+  for(size_t k=0;k<fr.centerHz.size()&&k<fr.bandDb.size();++k)if(fr.centerHz[k]>=selHzLo&&fr.centerHz[k]<=selHzHi&&std::isfinite(fr.bandDb[k])){hzList.push_back(fr.centerHz[k]);mags.push_back(fr.bandDb[k]);}}
+ if(mags.empty()){cursorLabel.setText(juce::String::fromUTF8("Vùng Spectrum: chưa có điểm hợp lệ"),juce::dontSendNotification);repaint();return;}
+ double powSum=0,peakDb=-1e9,peakHz=0;for(size_t i=0;i<mags.size();++i){powSum+=std::pow(10.0,mags[i]/10.0);if(mags[i]>peakDb){peakDb=mags[i];peakHz=hzList[i];}}
+ double avg=10*std::log10(powSum/mags.size());double var=0;int in3=0;for(double v:mags){var+=(v-avg)*(v-avg);if(std::abs(v-avg)<=3)++in3;}
+ double dev=std::sqrt(var/mags.size());double slope=0;
+ if(mags.size()>=2){double mx=0,my=0;for(size_t i=0;i<mags.size();++i){mx+=std::log2(hzList[i]);my+=mags[i];}mx/=mags.size();my/=mags.size();double num=0,den=0;for(size_t i=0;i<mags.size();++i){double dx=std::log2(hzList[i])-mx;num+=dx*(mags[i]-my);den+=dx*dx;}slope=den>0?num/den:0;}
+ std::vector<double> tgts;double tgtMean=0;for(double hz:hzList){double tg=std::min(6.0,6.0*std::max(0.0,std::log2(200.0/hz))/3.0);tgts.push_back(tg);tgtMean+=tg;}if(!tgts.empty())tgtMean/=tgts.size();
+ double houseRms=0;int houseIn3=0;double tgtShift=avg-tgtMean;for(size_t i=0;i<mags.size();++i){double d=mags[i]-(tgts[i]+tgtShift);houseRms+=d*d;if(std::abs(d)<=3)++houseIn3;}houseRms=std::sqrt(houseRms/mags.size());
+ int pkIx=0;for(int i=0;i<(int)mags.size();++i)if(mags[(size_t)i]>=peakDb)pkIx=i;int loIx=pkIx,hiIx=pkIx;while(loIx>0&&mags[(size_t)loIx-1]>=peakDb-3)--loIx;while(hiIx+1<(int)mags.size()&&mags[(size_t)hiIx+1]>=peakDb-3)++hiIx;double bwHz=hiIx>loIx?hzList[(size_t)hiIx]-hzList[(size_t)loIx]:0;double qVal=bwHz>0?peakHz/bwHz:0;
+ cursorLabel.setText(src+" | "+juce::String(selHzLo,0)+"-"+juce::String(selHzHi,0)+" Hz, "+juce::String((int)mags.size())+juce::String::fromUTF8(" điểm, Mag TB ")+juce::String(avg,2)+juce::String::fromUTF8("±")+juce::String(dev,2)+juce::String::fromUTF8(" dB, đỉnh ")+juce::String(peakHz,0)+"Hz "+juce::String(peakDb,1)+juce::String::fromUTF8("dB nhô ")+juce::String(peakDb-avg,1)+juce::String::fromUTF8("dB, dốc ")+juce::String(slope,1)+juce::String::fromUTF8("dB/oct, RMS lệch Flat ")+juce::String(dev,2)+juce::String::fromUTF8("dB, trong ±3dB ")+juce::String((int)std::round(100.0*in3/mags.size()))+juce::String::fromUTF8("%, RMS lệch House ")+juce::String(houseRms,2)+juce::String::fromUTF8("dB trong ±3dB ")+juce::String((int)std::round(100.0*houseIn3/mags.size()))+"%"+(bwHz>0?juce::String::fromUTF8(", cộng hưởng rộng -3dB ")+juce::String(bwHz,0)+"Hz Q "+juce::String(qVal,1):juce::String()),juce::dontSendNotification);repaint();}
 void MainComponent::mouseUp(const juce::MouseEvent&){
  if(draggingDbScale||draggingTfMag)saveSettings();
  draggingDbScale=false;draggingTfMag=false;
- if(draggingSel){draggingSel=false;computeRegionStats();}}
+ if(draggingSel){draggingSel=false;if(tfView)computeRegionStats();else computeSpectrumRegionStats();}}
 void MainComponent::mouseDown(const juce::MouseEvent&e){
  draggingDbScale=false;draggingTfMag=false;
  if(e.mods.isRightButtonDown()
@@ -3721,6 +3746,25 @@ bool MainComponent::captureTfEngine(int i,juce::String&msg,const juce::String&na
    +mn::CaptureStore::captureColourName(capture.colourAt(idx))
    +juce::String::fromUTF8(", đường đóng băng hiện ở Magnitude + Phase");
  return true;}
+void MainComponent::captureSweepTf(int lockedEngine){
+ frozenSpec.assign(specFrames,specFrames+4);frozenTf.assign(lastTFs,lastTFs+4);useFrozen=true;
+ juce::String defName="Sweep TF "+juce::Time::getCurrentTime().formatted("%H:%M:%S");
+ auto aw=std::make_shared<juce::AlertWindow>(juce::String::fromUTF8("Đặt tên Capture"),
+  juce::String::fromUTF8("Tên trace Sweep TF (Enter/Lưu mới lưu, Esc/Hủy không lưu):"),juce::AlertWindow::NoIcon);
+ aw->addTextEditor("capName",defName);
+ aw->addButton(juce::String::fromUTF8("Lưu"),1,juce::KeyPress(juce::KeyPress::returnKey));
+ aw->addButton(juce::String::fromUTF8("Hủy"),0,juce::KeyPress(juce::KeyPress::escapeKey));
+ if(auto*ed=aw->getTextEditor("capName"))ed->selectAll();
+ aw->enterModalState(true,juce::ModalCallbackFunction::create([this,lockedEngine,aw](int r){
+  if(r!=1){useFrozen=false;sweepCaptureFresh=false;
+   result.setText(juce::String::fromUTF8("Đã hủy Capture Sweep TF — không lưu trace nào"),juce::dontSendNotification);return;}
+  juce::String msg;bool ok=captureTfEngine(lockedEngine,msg,aw->getTextEditorContents("capName").trim());
+  if(!ok)sweepCaptureFresh=false;
+  useFrozen=false;result.setText(msg,juce::dontSendNotification);
+  if(ok){syncTraceMeta();rebuildTraceList();
+   if(!capture.history.empty())captureIdxBox.setSelectedId((int)capture.history.size(),juce::dontSendNotification);
+   saveSettings();repaint();}
+ }),false);}
 void MainComponent::captureCurrentView(bool all){
  // v0631 Capture dat ten: dong bang du lieu luc bam, hoi ten truoc khi luu;
  // Esc/Huy khong luu, khong tang dem. Chup tat ca hoi ten chung 1 lan.
@@ -5281,8 +5325,29 @@ void MainComponent::timerCallback(){
     double have=sw==1?mn::SpectrumEngine::aWeightDb(f):(sw==2?mn::SpectrumEngine::cWeightDb(f):0.0);
     return want-have;});}
  splLabel.setText(splMeter.summary()+splCalLabel(),juce::dontSendNotification);
- if(engine.sweepFinished()){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());sweepAccum=mn::TFFrame{};sweepCaptureFresh=true;captureTFButton.triggerClick();
-  result.setText(juce::String::fromUTF8("Sweep one-shot xong: đã giữ Magnitude và tự Capture TF"),juce::dontSendNotification);
+ bool sweepDone=engine.sweepFinished();
+ {int gt=engine.generatorType();bool sweeping=engine.pinkEnabled()&&(gt==4||gt==6);
+  if(sweeping&&!sweepAccumActive){sweepAccum=mn::TFFrame{};sweepAccumActive=true;
+   sweepEngine=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);}
+  if(sweeping&&sweepEngine>=0&&lastTFs[sweepEngine].valid)
+   sweepAccum=mn::mergeSweepCapture(sweepAccum,lastTFs[sweepEngine]);
+  if(!sweeping&&!sweepDone){sweepAccumActive=false;sweepEngine=-1;}}
+ if(sweepDone){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());
+  int sweepSel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
+  (void)sweepSel; sweepAccumActive=false; // dung accum cong don tung tick, khong gan lai frame cuoi
+  sweepCaptureFresh=true;captureSweepTf(sweepEngine);sweepEngine=-1;
+  int finiteMag[3]={0,0,0},finitePhase[3]={0,0,0},finiteCoh[3]={0,0,0};
+  for(size_t k=0;k<sweepAccum.centerHz.size();++k){int band=sweepAccum.centerHz[k]<200?0:(sweepAccum.centerHz[k]<2000?1:2);
+   if(k<sweepAccum.magDb.size()&&std::isfinite(sweepAccum.magDb[k]))++finiteMag[band];
+   if(k<sweepAccum.phaseDeg.size()&&std::isfinite(sweepAccum.phaseDeg[k]))++finitePhase[band];
+   if(k<sweepAccum.coherence.size()&&std::isfinite(sweepAccum.coherence[k]))++finiteCoh[band];}
+  result.setText(juce::String::fromUTF8("Sweep one-shot xong: đã giữ Magnitude và tự Capture TF, ")
+   +juce::String((int)sweepAccum.centerHz.size())+juce::String::fromUTF8(" điểm, ")
+   +(sweepAccum.centerHz.empty()?juce::String():juce::String(sweepAccum.centerHz.front(),0)+"-"+juce::String(sweepAccum.centerHz.back(),0)+" Hz")
+   +juce::String::fromUTF8(", Mag/Phase/Coh hữu hạn thấp/trung/cao ")
+   +juce::String(finiteMag[0])+"/"+juce::String(finitePhase[0])+"/"+juce::String(finiteCoh[0])+" | "
+   +juce::String(finiteMag[1])+"/"+juce::String(finitePhase[1])+"/"+juce::String(finiteCoh[1])+" | "
+   +juce::String(finiteMag[2])+"/"+juce::String(finitePhase[2])+"/"+juce::String(finiteCoh[2]),juce::dontSendNotification);
   updateButtons();}
  if(lastFrame.valid)readoutPeakMax=juce::jmax(readoutPeakMax,lastFrame.peakDbfs);
  if(!tfView&&mode==0){
@@ -5697,6 +5762,12 @@ void MainComponent::paint(juce::Graphics& g){
    auto xOf=[&](double hz){double f=std::log(hz/fMin)/std::log(fMax/fMin);
     return plot.getX()+(int)std::lround(juce::jlimit(0.0,1.0,f)*plot.getWidth());};
    g.drawRect(xOf(selHzLo),plot.getY(),juce::jmax(1,xOf(selHzHi)-xOf(selHzLo)),plot.getHeight(),2);}}
+ if(!tfView&&selHzHi>selHzLo&&selHzLo>0&&!rtaArea.isEmpty()){
+  auto plot=rtaArea.withTrimmedLeft(54).withTrimmedBottom(34);
+  auto xOf=[&](double hz){double f=std::log(hz/fMin)/std::log(fMax/fMin);
+   return plot.getX()+(int)std::lround(juce::jlimit(0.0,1.0,f)*plot.getWidth());};
+  g.setColour(juce::Colours::cyan.withAlpha(0.85f));
+  g.drawRect(xOf(selHzLo),plot.getY(),juce::jmax(1,xOf(selHzHi)-xOf(selHzLo)),plot.getHeight(),2);}
 }
 
 bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty())return false; // --view demo khong ghi settings that

@@ -144,7 +144,7 @@ public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
  void paint(juce::Graphics&) override; void paintOverChildren(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
- void computeRegionStats(); void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
+ void computeRegionStats(); void computeSpectrumRegionStats(); void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
@@ -220,8 +220,8 @@ private:
  bool captureSpectrumEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  bool captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  // v0631: dong bang du lieu luc bam Chup, hoi ten, Huy khong luu
- std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; mn::TFFrame sweepAccum;
- void captureCurrentView(bool all);
+ std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; bool sweepAccumActive=false; int sweepEngine=-1; mn::TFFrame sweepAccum;
+ void captureCurrentView(bool all); void captureSweepTf(int lockedEngine);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
  juce::TextButton gdButton,unwrapButton,delayTrackButton,mtwButton;
