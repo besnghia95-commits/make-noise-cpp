@@ -815,7 +815,7 @@ struct AlignGraph final:juce::Component{
    g.drawText(juce::String(deg,0)+juce::String::fromUTF8("°"),
      juce::Rectangle<int>(2,(int)YP(deg)-8,34,16),
      juce::Justification::centredRight);
-  for(double hz:{20.0,50.0,100.0,200.0,500.0,1000.0,2000.0,5000.0,10000.0,20000.0}){
+  if(getHeight()>=88)for(double hz:{20.0,50.0,100.0,200.0,500.0,1000.0,2000.0,5000.0,10000.0,20000.0}){
    juce::String lab=hz>=1000?juce::String(hz/1000.0,0)+"k":juce::String(hz,0);
    if(hz==20000)lab="20k";
    g.drawText(lab,juce::Rectangle<int>((int)X(hz)-24,
@@ -1559,7 +1559,7 @@ struct GiaoThoaDialog final:juce::Component{
   int cardH=narrow?44:36;
   int smartH=narrow?84:72;
   int infoH=44;
-  int graphMinH=84;
+  int graphMinH=120;
   int rh=juce::jlimit(16,30,
    (a.getHeight()-cardH-smartH-infoH-graphMinH)/controlRows);
   int restH=a.getHeight()-rh*controlRows;
