@@ -154,7 +154,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
       if(s.peakHoldOn&&i<(int)fr.peakDb.size()&&std::isfinite(fr.peakDb[i])
          &&fr.peakDb[i]>s.dbBottom+0.01){
        g.setColour(juce::Colours::yellow);
-       g.fillRect(x,dbToY(fr.peakDb[i],plot),juce::jmax(1,subW-1),3); // v0631 thanh vang 3px dinh RTA}}}}
+       g.fillRect(x,dbToY(fr.peakDb[i],plot),juce::jmax(1,subW-1),3);}}}} // v0631 thanh vang 3px dinh RTA
    // Capture Spectrum dong bang (Nguyen 2026-12-28): duong vien mau rieng
    // tren cot live xanh, chi capture loai Spectrum, khong doi theo live.
    if(s.capture&&!s.tfView){
