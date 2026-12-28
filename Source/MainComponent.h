@@ -142,7 +142,7 @@ bool ioTickChannelSelfTest(juce::String& log);
 class MainComponent final:public juce::Component,private juce::Timer,private juce::KeyListener{
 public:
  explicit MainComponent(int forcedSkinOverride=-1,juce::String initialView={}); ~MainComponent() override;
- void paint(juce::Graphics&) override; void resized() override;
+ void paint(juce::Graphics&) override; void paintOverChildren(juce::Graphics&) override; void resized() override;
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
  void computeRegionStats(); void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
@@ -220,7 +220,7 @@ private:
  bool captureSpectrumEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  bool captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  // v0631: dong bang du lieu luc bam Chup, hoi ten, Huy khong luu
- std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false;
+ std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; mn::TFFrame sweepAccum;
  void captureCurrentView(bool all);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
@@ -253,8 +253,8 @@ private:
  int tfDelayStatus[4]{0,0,0,0}; // 0 chua khoa 1 da khoa 2 coh yeu 3 chua chay 4 mau CI
  void invalidateTfDelayLocks(int status=3);
  juce::TextButton trackButton{"Track"};
- juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
- double calOffsetCh[2]{0,0}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[2]{true,true},outChanUse[2]{true,true}; uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
+ juce::String friendlyInName,friendlyOutName,inChanName[8]{"Left","Right","Ch 3","Ch 4","Ch 5","Ch 6","Ch 7","Ch 8"},outChanName[2]{"Left","Right"};
+ double calOffsetCh[8]{}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[8]{true,true,true,true,true,true,true,true},outChanUse[2]{true,true}; uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
  bool genWarnPending=false,genTrimWarnPending=false; double genPendingLevel=-48,genPendingFreq=1000; int genPendingType=-1; uint64_t genTrimSeq=0;
  double genConfirmedOutDb=-1e9,genConfirmedSquareOutDb=-1e9; // tran dau ra da xac nhan + tran Vuong rieng theo muc, khong mo cheo Trim/muc/Pink
  double genPendingTrim[2]{0,0}; // Trim cho xac nhan: cap nhat gia tri moi nhat, callback khong ap gia tri cu
