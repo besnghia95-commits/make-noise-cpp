@@ -12,6 +12,7 @@ struct SpectrumFrame{
  std::vector<double> centerHz;
  double splDbRelative=-120;       // SPL tuong doi (chua calibrator, Cal Offset 0)
  double rmsDbfs=-120, peakDbfs=-120;
+ double band1kDb=-120, dominantHz=0; // tho, truoc weighting/mic-corr/smoothing: cong 1kHz calibrator
  bool valid=false;
 };
 class SpectrumEngine{

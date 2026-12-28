@@ -3,6 +3,8 @@
 #include "AudioEngine.h"
 #include "CaptureStore.h"
 #include "SettingsStore.h"
+#include "ConfigSnapshot.h"
+#include "SplCalibrator.h"
 #include "UiTheme.h"
 #include "CommandBar.h"
 #include "Stage8.h"
@@ -119,6 +121,7 @@ private:
  mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0; bool feedbackDemo=false;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::unique_ptr<juce::FileChooser> wavChooser;
+ juce::String genWavPath; // duong dan WAV Generator de snapshot khoi phuc
  // Giai doan 9 controls/state
  juce::TextButton micCorrButton,micCorrClearButton,importCsvButton;
  juce::TextButton scopeButton; bool showScope=false; juce::String initialView;
@@ -155,13 +158,15 @@ private:
  void createTfEngine(const juce::String& name,int deviceIdx,int mea,int ref,bool avg);
  void refreshEngineCards(); void syncEngineCount();
  void showManageConfigurations(); void showMeasurementConfig();
+ juce::var captureConfigSnapshot(); bool applyConfigSnapshot(const juce::var& snap,juce::String& note);
  void showSplConfig(); void showCommandBarConfig(); void showAmplitudeCalibration();
  EngineCard specCards[4],tfCards[4];
  int specEngineCount=1,tfEngineCount=1;
+ bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
- double calOffsetCh[2]{0,0}; bool inChanUse[2]{true,true},outChanUse[2]{true,true};
+ double calOffsetCh[2]{0,0}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[2]{true,true},outChanUse[2]{true,true};
  juce::String outputPresetNames[9]; int activeOutputPreset=0;
  juce::String configNames[9]; bool configValid[9]{}; int configMode[9]{}; bool configTf[9]{};
  juce::String tfCursorText(double hz);

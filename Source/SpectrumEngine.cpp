@@ -59,6 +59,11 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSiz
   fr.centerHz.push_back(fc);
   fr.bandDb.push_back(p>0?10*std::log10(p):-120);
  }
+ {int best=-1; for(size_t i=0;i<fr.bandDb.size();++i){
+   if(best<0||fr.bandDb[i]>fr.bandDb[(size_t)best])best=(int)i;
+   if(std::abs(std::log2(fr.centerHz[i]/1000.0))<0.5)
+     fr.band1kDb=std::max(fr.band1kDb,fr.bandDb[i]);}
+  if(best>=0)fr.dominantHz=fr.centerHz[(size_t)best];}
  // SPL tuong doi A-weighted tu dai 1/12 tuong duong: dung dai hien tai + A weight
  double pA=0;
  for(size_t i=0;i<fr.bandDb.size();++i)
