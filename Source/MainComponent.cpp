@@ -783,7 +783,7 @@ struct AlignGraph final:juce::Component{
     items.push_back({U("ΔPhase hiện tại"),juce::Colours::orange,false});
    }
    items.push_back({U("Kéo chọn dải"),juce::Colours::yellow,false});
-   juce::Font legendFont(juce::FontOptions("Segoe UI",10.5f,juce::Font::bold));
+   juce::Font legendFont(juce::FontOptions("Segoe UI",9.5f,juce::Font::bold));
    g.setFont(legendFont);
    float lx=a.getX()+4.0f,ly=a.getY()+2.0f;
    const float rowH=17.0f;
@@ -817,7 +817,7 @@ struct AlignGraph final:juce::Component{
      juce::Justification::centredRight);
   for(double hz:{20.0,50.0,100.0,200.0,500.0,1000.0,2000.0,5000.0,10000.0,20000.0}){
    juce::String lab=hz>=1000?juce::String(hz/1000.0,0)+"k":juce::String(hz,0);
-   if(hz==20000)lab="20k Hz";
+   if(hz==20000)lab="20k";
    g.drawText(lab,juce::Rectangle<int>((int)X(hz)-24,
      getHeight()-19,48,16),juce::Justification::centred);}
  }
@@ -2441,6 +2441,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    [this]{return lastTF;},
    [this]{return feedbackDetector.marks();});
   if(demo)dialog->seedDemoForScreenshot();
+  mn::ui::applySkinToTree(*dialog,lightSkin,nullptr);
   opts.content.setOwned(dialog);
   opts.dialogTitle=juce::String::fromUTF8(demo?"[DỮ LIỆU MẪU] Giao Thoa Smart Sum — ảnh kiểm tra, không phải đo thật":"Giao Thoa Sub–Full / Auto Phase / Auto X-over / Chống hú — chỉ nhập tay DSP");
   opts.dialogBackgroundColour=lightSkin?juce::Colour(0xffe8eaec):juce::Colour(0xff202326);
@@ -5126,26 +5127,26 @@ void MainComponent::resized(){
   genTitle.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
   genTitle.setMinimumHorizontalScale(0.75f);
   genTitle.setBounds(6,nextRow(compactCtrl?18:22),w,compactCtrl?18:22);
-  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+  {int genRowH=compactCtrl?23:rowH;int y=nextRow(genRowH);
    // run163: tach Generator thanh 3 hang de khong o nao bi "..." o
    // DPI100/125/150. Hang 1: loai tin hieu tron chieu rong Ctrl
    // (150px DPI150, 170px DPI100) hien ro Noise/Pink Sweep.
    genBox.setBounds(6,y,w-2,genRowH);}
-  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+  {int genRowH=compactCtrl?23:rowH;int y=nextRow(genRowH);
    // Hang 2: nut - 20% (30px DPI150) + o muc sua duoc 58% (87px
    // DPI150, 98px DPI100) + nut + 20%; truoc day o muc chi 39px va
    // nut + chi 13px nen "-48 dB"/"+" bi cat thanh "...".
    genMinusButton.setBounds(6,y,w*20/100,genRowH);
    genLevelEditor.setBounds(6+w*21/100,y,w*58/100,genRowH);
    genPlusButton.setBounds(6+w*80/100,y,w*20/100-2,genRowH);}
-  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+  {int genRowH=compactCtrl?23:rowH;int y=nextRow(genRowH);
    // Hang 3: Output 52% + Bat/Tat Pink 46% (67px DPI150) cao 27.
    genOutputBox.setBounds(6,y,w*52/100,genRowH);
    pinkButton.setBounds(6+w*54/100,y,w*46/100-2,genRowH);}
-  {int genRowH=compactCtrl?27:rowH;int y=nextRow(genRowH);
+  {int genRowH=compactCtrl?23:rowH;int y=nextRow(genRowH);
    genFreqEditor.setBounds(6,y,w*48/100,genRowH);
    genWavButton.setBounds(6+w*50/100,y,w*50/100-2,genRowH);}
-  {int y=nextRow(compactCtrl?30:38);genLabel.setBounds(6,y,w-2,compactCtrl?30:38);}
+  {int y=nextRow(compactCtrl?22:38);genLabel.setBounds(6,y,w-2,compactCtrl?22:38);}
   ctrlContent.setSize(cw,juce::jmax(ch,cy+4));
   ctrlViewport.setScrollBarsShown(cy+4>ch,false);
  }else{

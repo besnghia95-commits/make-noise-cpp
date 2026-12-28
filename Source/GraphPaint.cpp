@@ -343,7 +343,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
       int x=hzX(mk.hz,splot);
       g.setColour(juce::Colours::red.withAlpha(alpha));
       g.fillRect(x-3,splot.getY(),7,splot.getHeight());
-      drawLabel(splot,x,splot.getY()+22+(markIdx%3)*34,placedLabels[slot][1]);}}
+      drawLabel(splot,x,splot.getY()+8+(markIdx%3)*38,placedLabels[slot][1]);}}
     ++markIdx;}}
   // Crosshair con tro nhu Suite: doc + ngang xam sang, readout cam
   // (cursorLabel) hien Hz/dB/Peak cung luc.
