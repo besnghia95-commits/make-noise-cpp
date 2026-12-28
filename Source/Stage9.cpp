@@ -141,9 +141,19 @@ std::vector<double> unwrapPhaseDeg(const TFFrame& frame) {
         if (!havePrev) {
             out[i] = raw;
         } else {
-            double d = std::fmod(raw - prevRaw + 180.0, 360.0);
-            if (d <= 0) d += 360.0;
-            d -= 180.0; // delta trong (-180,180], khong -180
+            // Delta giu nguyen dau o bien +-180: buoc dung -180 do
+            // (chuoi dang giam 1e12 -> -170 -> -180 -> -180) khong
+            // duoc modulo thanh +180 lam dao chieu unwrap/group
+            // delay. fmod(diff,360) roi chi keo ve khi vuot +-180
+            // giu ca -180 lan +180, diff=+-540 cung ve dung dau.
+            // diff tran Inf (hai pha cuc doi dau ~1e308) thi rut gon
+            // tung pha truoc, khong de fmod(Inf)=NaN nuot diem sach.
+            double diff = raw - prevRaw;
+            if (!std::isfinite(diff))
+                diff = std::fmod(raw, 360.0) - std::fmod(prevRaw, 360.0);
+            double d = std::fmod(diff, 360.0);
+            if (d > 180.0) d -= 360.0;
+            else if (d < -180.0) d += 360.0;
             out[i] = prevOut + d;
         }
         if (!std::isfinite(out[i])) { out[i] = std::numeric_limits<double>::quiet_NaN(); continue; }

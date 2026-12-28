@@ -150,26 +150,29 @@ inline bool preferredPairedInBackend(const std::vector<DeviceInfo>& devs,
 // Cap thu/phat mac dinh: cap du TF 2/2 o backend thap hon thang cap 1/1
 // o backend cao hon (TF can Mea+Ref); trong cung muc kenh thi ASIO ->
 // WASAPI Exclusive -> WASAPI Shared -> Wave/WinMM. Khong ghep cheo backend.
-inline bool preferredPairedDevice(const std::vector<DeviceInfo>& devs,int& inIdx,int& outIdx){
+inline bool preferredPairedDevice(const std::vector<DeviceInfo>& devs,int& inIdx,int& outIdx,
+                                  int firstPriority=0){
  inIdx=-1;outIdx=-1;
  for(int pass=0;pass<3;++pass)
-  for(int pri=0;pri<=3;++pri)
+  for(int k=0;k<=3;++k){int pri=(firstPriority+k)&3;
    for(size_t i=0;i<devs.size();++i){auto& d=devs[i];
     if(backendPriority(d.backend)!=pri||d.inputChannels<=0)continue;
     int pr=findPairedDevice(devs,(int)i,false); if(pr<0)continue;
     int inCh=d.inputChannels,outCh=devs[(size_t)pr].outputChannels;
     bool ok=pass==0?(inCh>=2&&outCh>=2)
            :pass==1?(inCh>=2||outCh>=2):true;
-    if(ok){inIdx=(int)i;outIdx=pr;return true;}}
+    if(ok){inIdx=(int)i;outIdx=pr;return true;}}}
  return false;}
 // Khong co cap hoan chinh nao: backend mac dinh khong duoc trong khi con
 // thiet bi o backend thap hon. Uu tien backend co ca thu+phat (du chua
 // ghep duoc cung clock), roi backend co bat ky thiet bi nao, theo thu tu
 // ASIO -> WASAPI Exclusive -> WASAPI Shared -> Wave/WinMM.
 inline bool preferredBackendFallback(const std::vector<DeviceInfo>& devs,
-                                     BackendKind& backend){
+                                     BackendKind& backend,
+                                     int firstPriority=0){
  for(int pass=0;pass<2;++pass)
-  for(int pri=0;pri<=3;++pri){bool hasIn=false,hasOut=false;
+  for(int k=0;k<=3;++k){int pri=(firstPriority+k)&3;
+   bool hasIn=false,hasOut=false;
    for(auto& d:devs)if(backendPriority(d.backend)==pri){
     hasIn=hasIn||d.inputChannels>0;hasOut=hasOut||d.outputChannels>0;}
    if(pass==0?(hasIn&&hasOut):(hasIn||hasOut)){
@@ -177,9 +180,12 @@ inline bool preferredBackendFallback(const std::vector<DeviceInfo>& devs,
      backend=d.backend;return true;}}}
  return false;}
 // Khoa chon tay chi co hieu luc khi cap da khoa VAN ghep duoc cung
-// soundcard/clock trong danh sach that. ASIO mat/rut USB thi khong giu
-// khoa cung: fallback cap uu tien ASIO->Exclusive->Shared->Wave, bao ro
-// o UI, KHONG tu mo/phat (Refresh chi doi lua chon).
+// soundcard/clock trong danh sach that. Cap khoa mat/rut USB thi
+// fallback theo uu tien NGAY SAU backend da mat (ASIO mat ->
+// Exclusive->Shared->Wave; backend da mat chi xet cuoi cung khi
+// khong con cap nao khac, khong nhay sang driver ASIO khac trong
+// khi con cap WASAPI/Wave), bao fellBack o UI, KHONG tu mo/phat
+// (Refresh chi doi lua chon).
 inline bool lockedPairStillPairable(const std::vector<DeviceInfo>& devs,
                                     BackendKind backend,
                                     const juce::String& inId,
@@ -199,11 +205,16 @@ inline bool resolveIoDefaultBackend(const std::vector<DeviceInfo>& devs,
  wanted=current;inIdx=-1;outIdx=-1;fellBack=false;
  if(choiceLocked&&lockedPairStillPairable(devs,current,lockedInId,lockedOutId))
   return false; // cap khoa con ghep duoc: giu nguyen lua chon tay
- if(preferredPairedDevice(devs,inIdx,outIdx)){
+ // Chi xoay uu tien khi co cap khoa cu the da mat; chua khai id
+ // (settings cu/tick backend) thi uu tien chuan ASIO truoc.
+ bool lockedLost=choiceLocked
+  &&(lockedInId.isNotEmpty()||lockedOutId.isNotEmpty());
+ int firstPri=lockedLost?backendPriority(current)+1:0;
+ if(preferredPairedDevice(devs,inIdx,outIdx,firstPri)){
   wanted=devs[(size_t)inIdx].backend;
   fellBack=choiceLocked;return true;}
  fellBack=choiceLocked;
- return preferredBackendFallback(devs,wanted);}
+ return preferredBackendFallback(devs,wanted,firstPri);}
 // Settings cu: truong backend luon co (mac dinh/migrate dien 4) nen
 // khong chung minh chon tay. Chi khoa khi co id thiet bi da khai hoac
 // tick I-O (chon tay backend/thiet bi ghi tick); settings cu thieu ca

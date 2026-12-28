@@ -13,10 +13,17 @@ static bool finiteTrace(const TFFrame& f){
     if(!f.valid||n<4||f.magDb.size()!=n||f.coherence.size()!=n) return false;
     if(!f.phaseDeg.empty()&&f.phaseDeg.size()!=n) return false;
     for(size_t i=0;i<n;++i){
-        // Chi Hz bat buoc huu han/tang: mag/coherence NaN la khoang
-        // trong capture that, band do invalid trong interpTrace,
-        // khong tu choi ca trace. Phase PEQ khong dung.
-        if(!std::isfinite(f.centerHz[i])||f.centerHz[i]<=0)
+        // Moi diem dung de tinh PEQ phai huu han + trong dai vat ly
+        // (khop traceUsable Stage8): mot diem mag/coherence NaN/Inf
+        // hay coherence ngoai 0..1 lam hong ca trace, khong noi suy
+        // qua diem hong roi bao valid nhu trace sach. Phase PEQ
+        // khong dung (trace import thieu cot Phase co phase=NaN van
+        // chay Auto PEQ magnitude duoc) nen khong xet phase o day.
+        if(!std::isfinite(f.centerHz[i])||f.centerHz[i]<=0
+           ||!std::isfinite(f.magDb[i])
+           ||f.magDb[i]<-240.0||f.magDb[i]>240.0
+           ||!std::isfinite(f.coherence[i])
+           ||f.coherence[i]<0.0||f.coherence[i]>1.0)
             return false;
         if(i>0&&f.centerHz[i]<=f.centerHz[i-1]) return false;
     }

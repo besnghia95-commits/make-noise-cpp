@@ -100,6 +100,9 @@ juce::Result AudioEngine::start(){ streamGen.fetch_add(1); if(!backend) return j
 void AudioEngine::stop(){ streamRunning=false; if(backend)backend->stop(); meter.running=false;
  genEpoch.fetch_add(1);gen.epoch=genEpoch.load();
  pinkOn=false; gen.on=false; clearGenHold();
+ // Callback da dung: khong con fade nghe duoc, audible cu treo lam
+ // crest Trim/canh bao theo ban cu (Electro v9).
+ gen.audibleAtomic.store(false,std::memory_order_release);
  gen.sweepDone=false; gen.sweepDoneEpoch=0;
  lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
 void AudioEngine::close(){ stop(); streamGen.fetch_add(1); if(backend){backend->close();backend.reset();}
@@ -124,6 +127,11 @@ void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
    gen.on=true; pinkOn=true; // gen.on truoc: pinkEnabled khong bao gia
  }else{
    gen.on=false; pinkOn=false;
+   // Callback khong chay thi khong co fade nghe duoc de cho: xoa
+   // audible treo, Play lai xet theo dich (Electro v9). Callback
+   // dang chay thi giu audible den khi fade het that o next().
+   if(!streamRunning.load()&&!meter.running.load())
+     gen.audibleAtomic.store(false,std::memory_order_release);
    gen.sweepDone=false; gen.sweepDoneEpoch=0;
  } }
 LiveIrResult AudioEngine::liveIr(int idx){
@@ -210,8 +218,17 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  // chuyen: nap WAV crest thap khi cached crest cao dang phat khong
  // lam Trim day peak cached xen; sap chuyen crest cao cung bi tran.
  double crest=generatorTrimCrestDb(); // UI dung cung cong thuc nay
- float gL=(float)std::pow(10.0,effectiveTrimDbForCrest(genLv,crest,trimDb[0].load())/20.0);
- float gR=(float)std::pow(10.0,effectiveTrimDbForCrest(genLv,crest,trimDb[1].load())/20.0);
+ // Electro v10: hold khoa dau ra RMS+Trim. Trim tho tang luc cached
+ // crest cao (hieu dung ~0) roi cached chuyen WAV crest thap thi
+ // Trim hieu dung khong duoc nhay +24 lam dau ra nhay cao khong
+ // canh bao; kep theo tran hold toi khi xac nhan/Play moi go hold.
+ double holdOut=genHoldOutputDb.load();
+ auto trimEff=[&](double raw){
+   double eff=effectiveTrimDbForCrest(genLv,crest,raw);
+   if(holdOut<1e8)eff=juce::jmin(eff,holdOut-genLv);
+   return eff;};
+ float gL=(float)std::pow(10.0,trimEff(trimDb[0].load())/20.0);
+ float gR=(float)std::pow(10.0,trimEff(trimDb[1].load())/20.0);
  double aMask=1.0-std::exp(-1.0/(sr*0.005));
  int outUse=outUseMask.load();
  double targetL=((om&1)&&(outUse&1))?1.0:0.0, targetR=((loop||(om&2))&&(outUse&2))?1.0:0.0;
@@ -489,8 +506,19 @@ bool audioBackendSelfTest(juce::String& log){
   e.push(mea.data(),ref.data(),8192);
   auto f1=e.compute(6,0,16);uint64_t u1=e.averageUpdateCount();
   auto f2=e.compute(6,0,16);
+  // 1 update depth16 chua du trung binh hieu dung: coherence NaN
+  // (khong bia 100%), va NaN!=NaN nen so sanh phai NaN-aware.
+  auto sameCoh=[](const std::vector<double>& a,
+                  const std::vector<double>& b){
+   if(a.size()!=b.size())return false;
+   for(size_t i=0;i<a.size();++i)
+    if(a[i]!=b[i]&&!(std::isnan(a[i])&&std::isnan(b[i])))return false;
+   return true;};
+  bool cohNan=true;
+  for(double c:f1.coherence)if(std::isfinite(c))cohNan=false;
   check(U("TF compute không mẫu mới giữ nguyên mag/coh"),
-        f1.valid&&f2.magDb==f1.magDb&&f2.coherence==f1.coherence
+        f1.valid&&cohNan&&f2.magDb==f1.magDb
+        &&sameCoh(f2.coherence,f1.coherence)
         &&e.averageUpdateCount()==u1);
   e.push(mea.data(),ref.data(),1024);
   auto f3=e.compute(6,0,16);
@@ -580,7 +608,11 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("WAV đổi giữa lúc phát qua process hữu hạn"),fin);
   // Sweep da tu tat: process khong duoc bat lai
   g.setGenerator(4,1000,-20);g.setPinkEnabled(true,-20);
-  g.gen.on=false;g.gen.sweepDone=true; // mo phong sweep vua xong
+  // Mo phong dung Generator::next khi sweep xong: tat + done +
+  // epoch cua luot phat hien tai (thieu epoch thi timer cu/moi
+  // khong phan biet duoc, sweepFinished phai tu choi).
+  g.gen.on=false;g.gen.sweepDoneEpoch=g.gen.epoch.load();
+  g.gen.sweepDone=true;
   for(int b=0;b<10;++b)
    g.process(in.data(),in.data(),oL.data(),oR.data(),512,1.0+b*512/48000.0,1);
   check(U("Sweep đã tắt không bị process bật lại"),
@@ -652,7 +684,47 @@ bool audioBackendSelfTest(juce::String& log){
      if(b>=50)for(int i=0;i<512;++i){e+=(double)zoL[(size_t)i]*zoL[(size_t)i];++cnt;}}
    check(U("WAV crest 0 qua process RMS -0.1 khop nhan"),
          std::abs(h.generatorLevelDb()+0.1)<0.01
-         &&std::abs(10*std::log10(e/juce::jmax(1L,cnt))+0.1)<0.5);}
+         &&std::abs(10*std::log10(e/juce::jmax(1L,cnt))+0.1)<0.5);
+   // Electro v9: phat WAV crest cao, tat (fade chua chay callback
+   // tiep = callback dung/audible treo), nap WAV crest thap yeu cau
+   // 0: crest canh bao phai la dich thap de Play canh bao lai, ke
+   // ca crest Trim con max cached cao.
+   { std::vector<float> imp(4800,0.01f);imp[0]=1.0f;
+     h.setPinkEnabled(false,0);h.setWav(imp,48000);
+     h.setGenerator(5,1000,-20);h.setPinkEnabled(true,-20);
+     for(int b=0;b<20;++b)h.process(zi.data(),zi.data(),zoL.data(),zoR.data(),
+       512,b*512/48000.0,2);
+     double cachedHi=h.generatorActiveCrestDb();
+     h.setPinkEnabled(false,-20); // tat, khong process fade tiep
+     h.setWav(std::vector<float>(4800,0.25f),48000);
+     h.setGenerator(5,1000,0);
+     h.gen.audibleAtomic.store(true); // mo phong con fade ban cu
+     check(U("Play lai fade/callback dung canh bao crest dich thap, khong an cached cao"),
+           cachedHi>30&&h.generatorTrimCrestDbForType(5)>30
+           &&h.generatorWarningCrestDbForType(5)<0.01
+           &&genNeedsWarningCrest(0,5,h.generatorWarningCrestDbForType(5),0)
+           &&!genConfirmedAllows(0,5,h.generatorWarningCrestDbForType(5),0,-12.1,-1e9)); }
+   // Electro v10 qua process that: phat WAV crest cao yeu cau 0
+   // (RMS ~-35), tang Trim tho +24 (hieu dung ~0), nap WAV crest
+   // thap: dau ra RMS process phai giu ~-35, khong nhay -11.
+   { std::vector<float> imp(4800,0.01f);imp[0]=1.0f;
+     h.setPinkEnabled(false,0);h.setWav(imp,48000);
+     h.setGenerator(5,1000,0);h.setPinkEnabled(true,0);
+     h.setOutputTrimDb(0,24);h.setOutputTrimDb(1,24);
+     for(int b=0;b<20;++b)h.process(zi.data(),zi.data(),zoL.data(),zoR.data(),
+       512,b*512/48000.0,2);
+     double rmsHi=h.generatorLevelDb();
+     h.setWav(std::vector<float>(4800,0.25f),48000);
+     h.setGenerator(5,1000,0,true); // cho canh bao: giu phien cu
+     e=0;cnt=0;
+     for(int b=0;b<100;++b){h.process(zi.data(),zi.data(),zoL.data(),zoR.data(),
+       512,b*512/48000.0,2);
+       if(b>=50)for(int i=0;i<512;++i){e+=(double)zoL[(size_t)i]*zoL[(size_t)i];++cnt;}}
+     double outRms=10*std::log10(e/juce::jmax(1L,cnt));
+     check(U("Trim +24 crest cao chuyen WAV crest thap dau ra giu hold, khong nhay"),
+           rmsHi<-30&&h.generatorHoldOutputDb()<1e8
+           &&outRms<rmsHi+1.0&&outRms>-60);
+     h.setOutputTrimDb(0,0);h.setOutputTrimDb(1,0);} }
   g.stop();
   check(U("Stop ep tat Generator, giu muc yeu cau"),
         !g.pinkEnabled()&&!g.gen.on.load()&&g.generatorRequestedLevelDb()==0);}
@@ -668,10 +740,14 @@ bool audioBackendSelfTest(juce::String& log){
    double rmsOn=rmsBlocks(50);
    check(U("Generator -3 qua process dung RMS -3"),std::abs(rmsOn+3)<1.0);
    g.setPinkEnabled(false,-48); // duong tat cu truyen -48
+   // Muc YEU CAU giu -3; RMS that Sine bi tran crest -3,11
+   // (peak -0,1 dBFS, nhu Sine yeu cau 0 o tren), khong ve -48.
    check(U("Tat Generator khong ghi de muc -3 thanh -48"),
-         !g.pinkEnabled()&&g.pinkLevelDbfs()==-3&&g.generatorLevelDb()==-3);
+         !g.pinkEnabled()&&g.generatorRequestedLevelDb()==-3
+         &&std::abs(g.pinkLevelDbfs()+3.11)<0.01
+         &&std::abs(g.generatorLevelDb()+3.11)<0.01);
    rmsBlocks(20); // fade tat
-   g.setPinkEnabled(true,g.pinkLevelDbfs()); // bat lai muc da giu
+   g.setPinkEnabled(true,g.generatorRequestedLevelDb()); // bat lai muc da giu
    rmsBlocks(10);
    double rmsBack=rmsBlocks(50);
    check(U("Bat lai Generator -3 dung RMS, khong nho nhu -48"),

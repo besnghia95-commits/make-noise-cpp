@@ -28,17 +28,27 @@ public:
    // keepHold=true: duong cho canh bao xac nhan, RMS dang phat giu
    // nguyen tran hold cu, khong tu nang len truoc khi anh xac nhan.
    double req=clampGenLevelDb(levelDbfs);
-   noteExplicitGenLevel(req,clampGenType(type),keepHold);
+   if(keepHold)captureGenHoldOutput();
+   // Chi chinh muc tay CUNG loai (o muc/applyGen) moi duoc keo tran
+   // hold theo; doi loai kem muc yeu cau khac (nap WAV crest thap
+   // yeu cau 0 khi dang phat Pink -30) khong phai xac nhan tang
+   // tieng: hold giu tran phien cu toi Play/xac nhan/chinh tay.
+   bool manualStep=clampGenType(type)==gen.type.load();
+   bool manualChanged=manualStep&&genHoldRmsDb.load()<1e8
+    &&std::abs(req-genHoldRequestedDb.load())>0.01;
+   noteExplicitGenLevel(req,clampGenType(type),keepHold,manualStep);
    gen.type=clampGenType(type);gen.freq=clampGenFreqHz(freqHz);
    genRequestedLevelDb=req;
-   applyGenLevel();} // yeu cau toi 0, pinkDb=RMS that sau crest/hold WAV
+   applyGenLevel();
+   if(!keepHold&&manualChanged)refreshGenHoldOutput(clampGenType(type));}
  // API doi muc rieng: +/-/sua o khi dang phat chi fade gain, khong
  // reset, khong epoch moi, va sau sweep xong KHONG tu phat lai.
  double setGeneratorLevel(double levelDbfs){
    double req=clampGenLevelDb(levelDbfs);
-   noteExplicitGenLevel(req,gen.type.load(),false);
+   noteExplicitGenLevel(req,gen.type.load(),false,true);
    genRequestedLevelDb=req;
-   applyGenLevel(); return genRequestedLevelDb.load();}
+   applyGenLevel(); refreshGenHoldOutput(gen.type.load());
+   return genRequestedLevelDb.load();}
  // Nap WAV crest thap hon khi dang phat: giu tran RMS cua phien phat,
  // khong tu tang tieng. Anh chinh muc tay tung buoc thi tran hold di
  // theo muc tay do (khong ket o muc cu roi nhay khi xac nhan); Play
@@ -50,8 +60,13 @@ public:
    gen.type=clampGenType(type);gen.freq=clampGenFreqHz(freqHz);
    genRequestedLevelDb=clampGenLevelDb(levelDbfs);
    clearGenHold();applyGenLevel();}
- bool generatorHoldActive() const {return genHoldRmsDb.load()<1e8;}
+ bool generatorHoldActive() const {return genHoldRmsDb.load()<1e8
+   ||genHoldOutputDb.load()<1e8;}
  double generatorHoldDb() const {return genHoldRmsDb.load();}
+ double generatorHoldOutputDb() const {return genHoldOutputDb.load();}
+ double generatorEffectiveTrimDb(double trimDb) const {
+   return effectiveTrimDbForActualRmsCapped(gen.levelDb.load(),
+     generatorTrimCrestDb(),trimDb,genHoldOutputDb.load());}
  uint64_t wavGeneration() const {return gen.wavGen.load();}
  double crestDbForType(int t) const {return gen.crestForType(t);}
  uint64_t generatorEpoch() const {return genEpoch.load();}
@@ -71,6 +86,16 @@ public:
        crestDbForType(t),(pinkOn.load()&&gen.on.load())||gen.audible());}
  double generatorTrimCrestDb() const {
    return generatorTrimCrestDbForType(gen.type.load());}
+ // Crest canh bao Play/tran xac nhan: crest DICH that, ke ca dang
+ // fade ban cu crest cao hay callback dung (audible treo). Khong
+ // dung crest Trim max o tren cho canh bao (Electro v9).
+ double generatorWarningCrestDbForType(int t) const {
+   return genWarningCrestDb(crestDbForType(t));}
+ // Crest ban dang nghe that (cached callback) de xet dau ra hien
+ // tai/crosses; tat han thi crest loai hien tai.
+ double generatorActiveCrestDb() const {
+   return (pinkEnabled()||gen.audible())
+       ?gen.activeCachedCrestDb():crestDbForType(gen.type.load());}
  // Chi bao sweep xong cua dung epoch dang cho: Play moi/Stop sau khi
  // sweep xong tang epoch nen timer cu khong tat duoc luot phat moi.
  bool sweepFinished(){
@@ -80,6 +105,7 @@ public:
    pinkOn=false; genEpoch.fetch_add(1); return true;}
  void setWav(std::vector<float> s,double rate){
    bool wasOn=pinkOn.load()&&gen.on.load(); double oldRms=gen.levelDb.load();
+   if(wasOn)captureGenHoldOutput(); // khoa dau ra truoc khi crest doi
    gen.setWavData(std::move(s),rate);
    // Dang phat: WAV crest thap khong duoc tu nang RMS; crest cao thi
    // RMS ha ngay theo crest that. Muc yeu cau giu nguyen cho Play sau.
@@ -169,18 +195,42 @@ private:
  std::atomic<double> lastTimestamp{-1.0}; std::atomic<int> lastBlockFrames{0};
  std::atomic<uint64_t> tsXruns{0};
  std::atomic<double> pinkDb{-48.0},genRequestedLevelDb{-48.0},genHoldRmsDb{1e9};
+ std::atomic<double> genHoldOutputDb{1e9}; // tran RMS+Trim phien cu (Electro v10)
  // Muc yeu cau tai thoi diem dat hold: chinh tay doi muc khac gia tri
  // nay = anh chu dong doi muc, tran hold di theo RMS muc tay (tang
  // dan tung buoc khong ket). Doi loai/tan so ma muc giu nguyen thi
  // hold giu nguyen (nap WAV/doi loai khong tu nang tieng).
  std::atomic<double> genHoldRequestedDb{1e9};
- void clearGenHold(){genHoldRmsDb=1e9;genHoldRequestedDb=1e9;}
- void noteExplicitGenLevel(double req,int type,bool keepHold){
-  if(keepHold||!pinkOn.load()||!gen.on.load())return;
+ void clearGenHold(){genHoldRmsDb=1e9;genHoldRequestedDb=1e9;
+  genHoldOutputDb=1e9;}
+ void captureGenHoldOutput(){
+  if(!pinkOn.load()||!gen.on.load())return;
+  double out=genTrimOutputDbCapped(gen.levelDb.load(),
+    generatorTrimCrestDb(),
+    juce::jmax(trimDb[0].load(),trimDb[1].load()),
+    genHoldOutputDb.load());
+  genHoldOutputDb=juce::jmin(genHoldOutputDb.load(),out);}
+ void refreshGenHoldOutput(int type){
+  // Duong chinh tay da qua canh bao UI: tran dau ra cap nhat theo
+  // dau ra dich da xet, khong ket o tran phien cu; crest doi sau
+  // do van khong vuot tran nay.
+  if(!pinkOn.load()||!gen.on.load())return;
+  if(genHoldOutputDb.load()>=1e8&&genHoldRmsDb.load()>=1e8)return;
+  genHoldOutputDb=genTrimOutputDb(gen.levelDb.load(),
+    crestDbForType(type),
+    juce::jmax(trimDb[0].load(),trimDb[1].load()));}
+ void noteExplicitGenLevel(double req,int type,bool keepHold,
+                           bool manualStep){
+  if(keepHold||!manualStep||!pinkOn.load()||!gen.on.load())return;
   if(genHoldRmsDb.load()>=1e8)return;
   if(std::abs(req-genHoldRequestedDb.load())<=0.01)return;
   genHoldRequestedDb=req;
-  genHoldRmsDb=clampGenLevelDbForCrest(req,crestDbForType(type));}
+  genHoldRmsDb=clampGenLevelDbForCrest(req,crestDbForType(type));
+  // Chinh muc tay tung buoc: tran dau ra di theo muc tay + Trim
+  // hieu dung crest dich, khong ket o tran phien cu.
+  genHoldOutputDb=genTrimOutputDb(genHoldRmsDb.load(),
+    crestDbForType(type),
+    juce::jmax(trimDb[0].load(),trimDb[1].load()));}
  void applyGenLevel(){double rms=clampGenLevelDbForCrest(genRequestedLevelDb.load(),generatorCrestDb());
   if(pinkOn.load()&&gen.on.load())rms=juce::jmin(rms,genHoldRmsDb.load());
   gen.levelDb=rms;pinkDb=rms;} std::atomic<int> genOutMask{3};

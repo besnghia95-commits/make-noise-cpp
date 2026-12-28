@@ -256,6 +256,29 @@ bool stage5SelfTest(juce::String& log){
         off.next(sr); // im lang: dong bo cached sang ban moi
         chk(!off.audible()&&off.activeCachedCrestDb()<0.01,
             "Tat han dong bo crest cached sang WAV moi nap crest thap"); }
+      // Electro v9: Play lai TRONG fade ban cu crest cao / callback
+      // dung (audible treo): crest canh bao la crest dich thap, yeu
+      // cau 0 dau ra -0,1 phai canh bao, khong an tran cu -12,1;
+      // crest Trim van max cached de Trim khong day peak fade xen.
+      { double warnCrest=genWarningCrestDb(0.0);
+        double trimCrestFade=genTrimCrestDbForState(cachedCrest,0.0,true);
+        chk(warnCrest<0.01&&near(trimCrestFade,cachedCrest,0.01)
+            &&genNeedsWarningCrest(0,5,warnCrest,0)
+            &&!genConfirmedAllows(0,5,warnCrest,0,-12.1,-1e9)
+            &&near(genOutputDbCrest(0,warnCrest,0),-0.1,0.01)
+            &&effectiveTrimDbForActualRms(-0.1-cachedCrest,trimCrestFade,24)<=0.01,
+            "Play trong fade/callback dung canh bao theo crest dich, Trim van max cached"); }
+      { // Electro v10: Trim +24 luc cached crest cao hieu dung ~0,
+        // chuyen WAV crest thap RMS hold -35,1: khong hold dau ra thi
+        // Trim hieu dung nhay +24 dau ra -11,1; hold dau ra -35,1
+        // kep Trim hieu dung 0, dau ra giu nguyen.
+        double rmsHold=-0.1-cachedCrest;
+        chk(genTrimOutputDb(rmsHold,0.0,24)>-24.0
+            &&near(genTrimOutputDbCapped(rmsHold,0.0,24,rmsHold),rmsHold,0.01)
+            &&near(effectiveTrimDbForActualRmsCapped(rmsHold,0.0,24,rmsHold),0,0.01)
+            &&near(genTrimOutputDbCapped(rmsHold,0.0,24,1e9),
+                   genTrimOutputDb(rmsHold,0.0,24),0.01),
+            "Hold dau ra kep Trim tho khi crest cached cao chuyen WAV crest thap"); }
       chk(genFreqOnlyCancelsTrimPending(true,0,0,5,5)
           &&genFreqOnlyCancelsTrimPending(true,-48,-48,0,0)
           &&!genFreqOnlyCancelsTrimPending(false,0,0,5,5)

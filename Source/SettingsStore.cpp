@@ -208,7 +208,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
     // Truong MainComponent::saveSettings ghi them ngoai schema cu
-    // (+137 co dinh + dataFolderN): thieu khoi nay settings Main ghi
+    // (+140 co dinh + dataFolderN): thieu khoi nay settings Main ghi
     // bi validate tu choi vi thua truong, khong luu duoc.
     if (!boolIn(root, "suiteSpectrumV2", error)) return false;
     // Mask Generator: AudioEngine giu m&3 (0..3); UI chi dat 1/2/3,
@@ -315,8 +315,9 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
     // Không thừa trường lạ: 286 schema cũ (13 gốc + 19 UI + 9 tab x5
-    // + 9 preset x13 + 23 trường/engine x4) + 137 trường cố định Main
-    // ghi thêm (suite/genMask/spec-tfEngines/friendly/loopback/preset
+    // + 9 preset x13 + 23 trường/engine x4) + 140 trường cố định Main
+    // ghi thêm (suite/genMask/genType/genFreq/genLevelDb/spec-tfEngines/
+    // friendly/loopback/preset
     // ra + 6 trường kênh x2 + 5 trường outputPreset/config x9 +
     // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
@@ -343,7 +344,7 @@ static juce::var defaultSettings() {
     obj->setProperty("outputDeviceId", "");
     obj->setProperty("ioInTicked", false);
     obj->setProperty("ioOutTicked", false);
-    // Mac dinh 137 truong Main ghi them: suiteSpectrumV2=false de
+    // Mac dinh 140 truong Main ghi them: suiteSpectrumV2=false de
     // settings cu chuyen doi van qua nhanh chuan hoa Spectrum cua
     // Main (specBands=48/oct=1) lan nap dau; Main ghi true khi luu.
     // spec/tfEngines=1 khop engines mac dinh 1 (migrate tu engines
@@ -497,7 +498,7 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
             ++folders;
         obj->setProperty("dataFolderCount", folders);
     }
-    // Con lai cua 137 truong Main (suite=false, genMask=3, friendly
+    // Con lai cua 140 truong Main (suite=false, genMask=3, friendly
     // rong, kenh Left/Right + cal/trim 0 + use, preset/config rong,
     // tfMag 18/-18, tfSlotVisible, traceFolder=-1/traceArchived=false)
     // da duoc vong dien mac dinh o tren xu ly.
@@ -1056,15 +1057,15 @@ bool settingsSelfTest(juce::String& log) {
               !SettingsStore::validate(badPreset));
     }
 
-    // ---- Doc dang Main ghi (+137 + dataFolderN): validate/luu/nap,
+    // ---- Doc dang Main ghi (+140 + dataFolderN): validate/luu/nap,
     // lech thu muc/thua truong/sai khoang bi tu choi ----
     {
         auto mainShaped = makeGoodSettings(2);
         juce::String mainErr;
-        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (423+2 thư mục+18 lịch sử trường)"),
+        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (426+2 thư mục+18 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)
                   && mainShaped.getDynamicObject()->getProperties().size()
-                         == 286 + 137 + 2 + 9 * 2);
+                         == 286 + 140 + 2 + 9 * 2);
         check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
         auto mainLoaded = store.load();
         auto& mr = mainLoaded.root;

@@ -2173,7 +2173,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    double rms=engine.generatorLevelDb();
    double crest=engine.generatorTrimCrestDbForType(gt); // cached+loai hien, khop callback
    double trimRaw=juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1));
-   double trim=mn::effectiveTrimDbForActualRms(rms,crest,trimRaw);
+   double trim=mn::effectiveTrimDbForActualRmsCapped(rms,crest,trimRaw,
+     engine.generatorHoldOutputDb()); // hold khoa dau ra (Electro v10)
    genLabel.setText(juce::String::fromUTF8("Yêu cầu ")+juce::String(req,1)
      +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(rms,1)
      +juce::String::fromUTF8(" dBFS • peak ")+juce::String(rms+crest+trim,1)
@@ -2181,10 +2182,13 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
      juce::dontSendNotification);};
   // Pending canh bao ma giam muc xuong vung an toan: huy pending/seq
   // ngay, hop cu mo sau khong duoc tang lai muc da bo.
-  // Crest xet canh bao/tran Trim theo cached dang phat + loai dich,
-  // khong theo WAV moi nap crest thap rieng (lech callback).
-  double curCrest=engine.generatorTrimCrestDb();
-  double wantCrest=engine.generatorTrimCrestDbForType(wantType);
+  // Crest canh bao = crest DICH that (Electro v9): Play lai trong
+  // fade ban cu crest cao/callback dung khong duoc tinh dau ra theo
+  // crest Trim max cached+dich roi bo canh bao WAV crest thap.
+  // Crest ban dang nghe (cached) chi xet dau ra hien tai/crosses;
+  // crest Trim max van dung rieng cho tran Trim/nhan peak.
+  double curCrest=engine.generatorActiveCrestDb();
+  double wantCrest=engine.generatorWarningCrestDbForType(wantType);
   // Doi tan so/loai/muc that khi dang pending Trim: hop Trim cu khoa
   // phien cu phai huy, khong de xac nhan ap Trim len phien moi.
   if(genTrimWarnPending&&(std::abs(f-engine.generatorFreq())>0.01
@@ -2233,8 +2237,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   // Xet theo RMS THAT dang phat (+Trim), khong chi muc yeu cau: WAV
   // hold RMS -30 ma yeu cau 0, chinh sang muc nguy hiem khac van phai
   // canh bao va giu RMS cu, khong nhay truoc xac nhan.
-  double actualOut=mn::genTrimOutputDb(engine.generatorLevelDb(),
-      curCrest,trimDb); // dau ra hieu dung theo crest cached, khong Trim tho
+  double actualOut=mn::genTrimOutputDbCapped(engine.generatorLevelDb(),
+      curCrest,trimDb,engine.generatorHoldOutputDb()); // dau ra that, hold khoa
   bool wantWarn=mn::genNeedsWarningCrest(wantLv,wantType,wantCrest,trimDb);
   bool confirmed=mn::genConfirmedAllows(wantLv,wantType,wantCrest,trimDb,genConfirmedOutDb,genConfirmedSquareOutDb);
   if(engine.pinkEnabled()&&!confirmed&&wantWarn
@@ -2278,7 +2282,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
        ++genTrimSeq;genTrimWarnPending=false; // hop Trim cu khong ap sau
        double lv=mn::clampGenLevelDb(genPendingLevel);
        int pt=genPendingType>=0?genPendingType:engine.generatorType();
-       double confOut=mn::genOutputDbCrest(lv,engine.generatorTrimCrestDbForType(pt), // cached, khong mo tran xac nhan
+       double confOut=mn::genOutputDbCrest(lv,engine.generatorWarningCrestDbForType(pt), // crest dich: tran xac nhan = dau ra on dinh that
            juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1)));
        genConfirmedOutDb=juce::jmax(genConfirmedOutDb,confOut);
        if(pt==3)genConfirmedSquareOutDb=juce::jmax(genConfirmedSquareOutDb,confOut);
@@ -2331,12 +2335,12 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
       ||!engine.meters().running.load()
       ||[this,lv]{double v=-48;return !mn::parseGenLevelDb(genLevelEditor.getText(),v)||std::abs(v-lv)>0.01;}()
       ||genBox.getSelectedId()-1!=gt0)return;
-   if(mn::genNeedsWarningCrest(lv,gt0,engine.generatorTrimCrestDbForType(gt0),juce::jmax(trim0,trim1))){
-     genConfirmedOutDb=mn::genOutputDbCrest(lv,engine.generatorTrimCrestDbForType(gt0),juce::jmax(trim0,trim1));
+   if(mn::genNeedsWarningCrest(lv,gt0,engine.generatorWarningCrestDbForType(gt0),juce::jmax(trim0,trim1))){
+     genConfirmedOutDb=mn::genOutputDbCrest(lv,engine.generatorWarningCrestDbForType(gt0),juce::jmax(trim0,trim1));
      genConfirmedSquareOutDb=(gt0==3)?genConfirmedOutDb:-1e9;}
    else{genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;}
    engine.setPinkEnabled(true,lv);updateButtons();};
-  if(mn::genNeedsWarningCrest(lv,gt,engine.generatorTrimCrestDbForType(gt),juce::jmax(trim0,trim1))){auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
+  if(mn::genNeedsWarningCrest(lv,gt,engine.generatorWarningCrestDbForType(gt),juce::jmax(trim0,trim1))){auto opts=juce::MessageBoxOptions().withIconType(juce::MessageBoxIconType::WarningIcon)
     .withTitle(juce::String::fromUTF8("Cảnh báo mức nguy hiểm"))
     .withMessage(juce::String::fromUTF8("Mức phát cao/dạng vuông có thể hỏng loa và hại tai. Đã giảm gain loa chưa?"))
     .withButton(juce::MessageBoxButtonOptions(juce::String::fromUTF8("Đã giảm gain, phát"),1).withRole(juce::MessageBoxButtonRole::destroy))
@@ -4039,8 +4043,9 @@ void MainComponent::showIoConfig(int initialTab,bool demoTicked){
     // Trim day muc ra that vuot -24 chua xac nhan thi giu Trim cu.
     double actualRms=engine.generatorLevelDb();
     double trimCrest=engine.generatorTrimCrestDb(); // cached dang phat, khop callback
-    double effOldTrim=mn::effectiveTrimDbForActualRms(actualRms,trimCrest,oldTrim);
-    double effNewTrim=mn::effectiveTrimDbForActualRms(actualRms,trimCrest,newTrim);
+    double holdOut=engine.generatorHoldOutputDb();
+    double effOldTrim=mn::effectiveTrimDbForActualRmsCapped(actualRms,trimCrest,oldTrim,holdOut);
+    double effNewTrim=mn::effectiveTrimDbForActualRmsCapped(actualRms,trimCrest,newTrim,holdOut);
     // Vuong: tang Trim vuot tran Vuong rieng cung canh bao, bat ke
     // tran RMS chung (Pink) da xac nhan cao hon.
     bool crosses=engine.pinkEnabled()
@@ -4080,9 +4085,10 @@ void MainComponent::showIoConfig(int initialTab,bool demoTicked){
           ||outMask!=engine.generatorOutputMask()
           ||inUse!=engine.channelUseInMask()||outUse!=engine.channelUseOutMask())return;
        if(ch==1){++genPlaySeq;genWarnPending=false; // hop muc cu khong ap sau Trim
-        double confOut=mn::genTrimOutputDb(engine.generatorLevelDb(),
+        double confOut=mn::genTrimOutputDbCapped(engine.generatorLevelDb(),
           engine.generatorTrimCrestDb(),
-          juce::jmax(genPendingTrim[0],genPendingTrim[1])); // hieu dung, khong +Trim tho
+          juce::jmax(genPendingTrim[0],genPendingTrim[1]),
+          engine.generatorHoldOutputDb()); // hieu dung + hold, khong +Trim tho
         genConfirmedOutDb=juce::jmax(genConfirmedOutDb,confOut);
         // Xac nhan Trim khi dang Vuong la xac nhan Vuong o dau ra nay.
         if(engine.generatorType()==3)
@@ -4381,8 +4387,9 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
     wavNote=U("; đã nạp lại WAV ")+wf.getFileName();}
    else wavNote=U("; thiếu file WAV trong snapshot, nạp lại WAV trước khi phát");}
   {double rmsS=engine.generatorLevelDb(),crestS=engine.generatorTrimCrestDb();
-   double trimS=mn::effectiveTrimDbForActualRms(rmsS,crestS,
-     juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1)));
+   double trimS=mn::effectiveTrimDbForActualRmsCapped(rmsS,crestS,
+     juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1)),
+     engine.generatorHoldOutputDb());
   genLabel.setText(U("Yêu cầu ")+juce::String(gl,1)
    +U(" dB • RMS thật ")+juce::String(rmsS,1)
    +U(" dBFS • peak ")+juce::String(rmsS+crestS+trimS,1)

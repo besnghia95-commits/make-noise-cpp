@@ -91,6 +91,22 @@ inline double effectiveTrimDbForActualRms(double actualRmsDb,double crestDb,
     return juce::jlimit(-24.0,juce::jmin(24.0,room),clampTrimDb(trimDb));}
 inline double genTrimOutputDb(double actualRmsDb,double crestDb,double trimDb){
     return actualRmsDb+effectiveTrimDbForActualRms(actualRmsDb,crestDb,trimDb);}
+// Electro v10: Trim tho +24 ap luc cached crest cao (hieu dung ~0,
+// khong canh bao) roi chuyen WAV crest thap: RMS hold giu nguyen
+// nhung Trim hieu dung nhay +24, dau ra nhay cao khong canh bao.
+// Hold phai khoa DAU RA (RMS+Trim hieu dung), khong chi RMS: Trim
+// hieu dung bi kep de dau ra khong vuot tran hold phien cu cho toi
+// khi xac nhan/Play moi go hold.
+inline double effectiveTrimDbForActualRmsCapped(double actualRmsDb,
+        double crestDb,double trimDb,double holdOutputDb){
+    double eff=effectiveTrimDbForActualRms(actualRmsDb,crestDb,trimDb);
+    if(std::isfinite(holdOutputDb)&&holdOutputDb<1e8)
+        eff=juce::jmin(eff,holdOutputDb-actualRmsDb);
+    return eff;}
+inline double genTrimOutputDbCapped(double actualRmsDb,double crestDb,
+        double trimDb,double holdOutputDb){
+    return actualRmsDb+effectiveTrimDbForActualRmsCapped(
+        actualRmsDb,crestDb,trimDb,holdOutputDb);}
 // Canh bao theo RMS that sau crest + Trim ra lon nhat: tang Trim
 // khong vong qua canh bao nhu chi xet muc o UI.
 inline bool genNeedsWarningCrest(double levelDb,int type,double crestDb,
@@ -148,6 +164,16 @@ inline double genTrimCrestDbForState(double activeCachedCrestDb,
     return playingOrFading
         ?genTrimCrestDb(activeCachedCrestDb,wantCrestDb)
         :sanitizeGenCrestDb(wantCrestDb);}
+// Electro v9: crest CANH BAO/tran xac nhan cua luot Play sap toi
+// phai la crest DICH, khong phai crest Trim max cached+dich. Play
+// lai trong fade ra cua WAV crest cao (hoac callback dung, audible
+// cu con treo) ma xet canh bao theo max thi WAV crest thap yeu cau
+// 0 bi tinh dau ra -12,1/-35,1, an tran xac nhan cu va bo canh bao,
+// trong khi het fade RMS that len -0,1. Crest Trim van giu max o
+// tren de Trim khong day peak ban cu dang fade xen; hai crest nay
+// khong duoc dung chung cho nhau.
+inline double genWarningCrestDb(double wantCrestDb){
+    return sanitizeGenCrestDb(wantCrestDb);}
 // Dang pending canh bao/hold RMS ma chi doi tan so (muc yeu cau va
 // loai giu nguyen): chi doi tan so, khong tao lai pending nguy hiem
 // muc yeu cau cu (vd WAV hold yeu cau 0 RMS giu -30, doi freq khong
