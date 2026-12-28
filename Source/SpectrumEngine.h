@@ -7,10 +7,10 @@
 // Audio thread: push() chi ghi ring, khong cap phat/khoa. UI thread: compute().
 namespace mn {
 struct SpectrumFrame{
- std::vector<double> bandDb;      // dBFS theo dai Oct hien tai
+ std::vector<double> bandDb;      // dBFS dai Oct, bin chia trong so phan so tong<=1
  std::vector<double> peakDb;      // Peak hold tung dai
  std::vector<double> centerHz;
- double splDbRelative=-120;       // SPL tuong doi (chua calibrator, Cal Offset 0)
+ double splDbRelative=-120;       // SPL A tu binPow 1 lan (chua calibrator); im lang=-120
  double rmsDbfs=-120, peakDbfs=-120;
  double band1kDb=-120, dominantHz=0; // tho, truoc weighting/mic-corr/smoothing: cong 1kHz calibrator
  bool valid=false;

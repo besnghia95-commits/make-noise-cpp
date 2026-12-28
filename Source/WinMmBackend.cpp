@@ -38,7 +38,7 @@ public:
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
-  close(); config=cfg; callback=std::move(cb); lost=false; xruns_=0;
+  close(); config=cfg; callback=std::move(cb); lost=false; xruns_=0; framesDone=0;
   auto makeFmt=[&](int channels){WAVEFORMATEX f{};f.wFormatTag=WAVE_FORMAT_PCM;
    f.nChannels=(WORD)channels;f.nSamplesPerSec=(DWORD)cfg.sampleRate;
    f.wBitsPerSample=16;f.nBlockAlign=(WORD)(channels*2);
@@ -58,6 +58,18 @@ public:
   int inIdx=parseId(cfg.input.id,"winmm-in:",waveInGetNumDevs(),true);
   int outIdx=parseId(cfg.output.id,"winmm-out:",waveOutGetNumDevs(),false);
   if(inIdx<0||outIdx<0) return juce::Result::fail(juce::String::fromUTF8("Thiết bị WinMM đã rút/đổi thứ tự — bấm Làm mới thiết bị rồi chọn lại"));
+  // Listed=cfg tai caps that: kenh doi khac khai thi Lam moi chon lai,
+  // khong mo mono/stereo sai su that.
+  {WAVEINCAPSW ic{};WAVEOUTCAPSW oc{};
+   if(waveInGetDevCapsW((UINT)inIdx,&ic,sizeof(ic))!=MMSYSERR_NOERROR
+      ||(int)ic.wChannels!=cfg.input.inputChannels
+      ||waveOutGetDevCapsW((UINT)outIdx,&oc,sizeof(oc))!=MMSYSERR_NOERROR
+      ||(int)oc.wChannels!=cfg.output.outputChannels)
+    return juce::Result::fail(juce::String::fromUTF8("WinMM kênh thật khác cấu hình khai (thu ")
+     +juce::String(cfg.input.inputChannels)+"/"+juce::String((int)ic.wChannels)
+     +juce::String::fromUTF8(", phát ")+juce::String(cfg.output.outputChannels)
+     +"/"+juce::String((int)oc.wChannels)
+     +juce::String::fromUTF8(") — Làm mới thiết bị rồi chọn lại I-O"));}
   UINT inId=(UINT)inIdx, outId=(UINT)outIdx;
   inEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr); outEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);
   if(!inEvent||!outEvent){close();return juce::Result::fail(juce::String::fromUTF8("WinMM không tạo được event"));}
@@ -89,7 +101,7 @@ public:
  }
  juce::Result start() override{ if(!inHandle||!outHandle) return juce::Result::fail(juce::String::fromUTF8("WinMM chưa mở"));
   if(running.load()) return juce::Result::ok();
-  lost=false;
+  lost=false; framesDone=0;
   if(outHandle)waveOutReset(outHandle); outIndex=0;
   for(auto&h:inHdr){if(h.dwFlags&WHDR_INQUEUE)continue; // dang queue: khong xoa DONE
    h.dwFlags&=~WHDR_DONE;h.dwBytesRecorded=0;
@@ -137,21 +149,27 @@ private:
   int frames=(int)(hdr->dwBytesRecorded/(2*inChannels)); if(frames<=0) return;
   auto* src=(int16_t*)hdr->lpData;
   if(frames>framesPerBuffer){xruns_.fetch_add(1);frames=framesPerBuffer;} // kep, khong bo ca block gay dap // scratch preallocated in open(), no alloc in callback
-  for(int i=0;i<frames;++i){inL[(size_t)i]=src[i*inChannels]/32768.0f; inR[(size_t)i]=(inChannels>1?src[i*inChannels+1]:src[i*inChannels])/32768.0f;}
-  if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),frames,0);
+  for(int i=0;i<frames;++i){inL[(size_t)i]=src[i*inChannels]/32768.0f;
+   inR[(size_t)i]=inChannels>1?src[i*inChannels+1]/32768.0f:0.0f;} // mono R=0
+  if(callback){double ts=config.sampleRate>0?(double)framesDone/config.sampleRate:0;
+   callback(inL.data(),inR.data(),outL.data(),outR.data(),frames,ts,
+            (inChannels>1&&config.input.inputChannels>1)?2:1,false);} // WinMM chua timestamp phan cung moi buffer
+  framesDone+=(uint64_t)frames;
   int idx=-1; for(int k=0;k<numBuffers;++k){int c=(outIndex.load()+k)%numBuffers;
    if(!(outHdr[c].dwFlags&WHDR_INQUEUE)){idx=c;outIndex=c+1;break;}}
   if(idx<0){xruns_.fetch_add(1);return;}
   auto& dst=outData[idx];
   for(int i=0;i<framesPerBuffer;++i){ // dem im lang phan thieu, khong sua
    // dwBufferLength cua header da prepare (sua la loi WinMM).
-   float l=i<frames?outL[(size_t)i]:0.0f, r=i<frames?outR[(size_t)i]:0.0f;
+   // NaN/inf -> 0, kep +/-0.99 truoc convert int (NaN convert la UB)
+   float l=limitSample(i<frames?outL[(size_t)i]:0.0f);
+   float r=limitSample(i<frames?outR[(size_t)i]:0.0f);
    dst[(size_t)i*outChannels]=(int16_t)juce::jlimit(-32768,32767,(int)(l*32767));
    if(outChannels>1)dst[(size_t)i*outChannels+1]=(int16_t)juce::jlimit(-32768,32767,(int)(r*32767));}
   outHdr[idx].dwFlags&=~WHDR_DONE; if(waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){lost=true;xruns_.fetch_add(1);}
  }
  StreamConfig config; AudioCallback callback; HWAVEIN inHandle=nullptr; HWAVEOUT outHandle=nullptr; HANDLE inEvent=nullptr,outEvent=nullptr; std::thread thread;
- static constexpr int numBuffers=4; int framesPerBuffer=512; int inChannels=2,outChannels=2; std::atomic<bool> running{false},lost{false}; std::atomic<uint64_t> xruns_{0}; std::vector<float> inL,inR,outL,outR; std::atomic<int> outIndex{0};
+ static constexpr int numBuffers=4; int framesPerBuffer=512; int inChannels=2,outChannels=2; std::atomic<bool> running{false},lost{false}; std::atomic<uint64_t> xruns_{0}; uint64_t framesDone=0; std::vector<float> inL,inR,outL,outR; std::atomic<int> outIndex{0};
  std::vector<int16_t> inData[numBuffers],outData[numBuffers]; WAVEHDR inHdr[numBuffers]{},outHdr[numBuffers]{};
  std::recursive_mutex ioMutex;
  juce::String statusText{juce::String::fromUTF8("WinMM chưa mở")};

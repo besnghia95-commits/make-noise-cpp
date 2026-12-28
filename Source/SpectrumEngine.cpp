@@ -2,24 +2,35 @@
 #include <cmath>
 #include <complex>
 #include <algorithm>
+#include <limits>
 namespace mn {
-void SpectrumEngine::prepare(int sampleRate){sr=sampleRate>0?sampleRate:48000;resetPeak();}
+// prepare phai xoa sach ring/peak: doi thiet bi/rate khong duoc con
+// mau cu (frame "valid" gia tu du lieu cua thiet bi truoc).
+void SpectrumEngine::prepare(int sampleRate){
+ sr=(sampleRate>0&&sampleRate<=768000)?sampleRate:48000;
+ std::fill(ring.begin(),ring.end(),0.0f);
+ writePos.store(0,std::memory_order_release);
+ resetPeak();
+}
 void SpectrumEngine::push(const float* mono,int frames){
+ if(!mono||frames<=0) return;
  uint64_t w=writePos.load(std::memory_order_relaxed);
- for(int i=0;i<frames;++i) ring[(w+i)&(ringSize-1)]=mono[i];
- writePos.store(w+frames,std::memory_order_release);
+ for(int i=0;i<frames;++i) ring[(w+(uint64_t)i)&(ringSize-1)]=mono[i];
+ writePos.store(w+(uint64_t)frames,std::memory_order_release);
 }
 void SpectrumEngine::resetPeak(){peakHold.clear();peakBands=0;}
 double SpectrumEngine::aWeightDb(double f){
- if(f<=0) return -120;
+ if(!std::isfinite(f)||f<=0) return -120;
  double f2=f*f;
  double ra=(12194.0*12194.0*f2*f2)/((f2+20.6*20.6)*std::sqrt((f2+107.7*107.7)*(f2+737.9*737.9))*(f2+12194.0*12194.0));
- return 20*std::log10(ra)+2.0;
+ double db=20*std::log10(ra)+2.0;
+ return std::isfinite(db)?db:-120;
 }
 double SpectrumEngine::cWeightDb(double f){
- if(f<=0) return -120; double f2=f*f;
+ if(!std::isfinite(f)||f<=0) return -120; double f2=f*f;
  double rc=(12194.0*12194.0*f2)/((f2+20.6*20.6)*(f2+12194.0*12194.0));
- return 20*std::log10(rc)+0.06;
+ double db=20*std::log10(rc)+0.06;
+ return std::isfinite(db)?db:-120;
 }
 static void fft(std::vector<std::complex<double>>& a){
  int n=(int)a.size();
@@ -36,8 +47,12 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSiz
  std::vector<std::complex<double>> buf(fftSize);
  uint64_t w=writePos.load(std::memory_order_acquire);
  double sumSq=0,peak=0;
+ bool finite=true;
  for(int i=0;i<fftSize;++i){
-  float s=(w>=(uint64_t)fftSize)?ring[(w-fftSize+i)&(ringSize-1)]:0.0f;
+  float s=(w>=(uint64_t)fftSize)?ring[(w-(uint64_t)fftSize+(uint64_t)i)&(ringSize-1)]:0.0f;
+  // Mau NaN/Inf (driver loi/buffer rac): frame invalid, thay 0 de
+  // khong lan NaN vao band/SPL/peak-hold; khong bia so do.
+  if(!std::isfinite(s)){finite=false;s=0.0f;}
   sumSq+=(double)s*s; peak=std::max(peak,(double)std::abs(s));
   double hann=0.5-0.5*std::cos(2*3.14159265358979323846*i/(fftSize-1));
   buf[i]={s*hann,0};
@@ -45,37 +60,64 @@ SpectrumFrame SpectrumEngine::compute(int bandsPerOctave,int fftReq){ int fftSiz
  fr.rmsDbfs=sumSq>0?10*std::log10(sumSq/fftSize):-120;
  fr.peakDbfs=peak>0?20*std::log10(peak):-120;
  fft(buf);
- // Cong suat bin, chuan hoa Hann: tong cong suat = RMS^2 khi cong tat ca bin (x2 mot phia)
+ // Cong suat bin, chuan hoa Hann: tong cong suat = RMS^2 khi cong tat ca bin (x2 mot phia).
+ // Bin 0 (DC) khong nhan x2 va khong vao dai/SPL.
  int half=fftSize/2;
- std::vector<double> binPow(half);
+ std::vector<double> binPow(half,0.0);
  double norm=0; for(int i=0;i<fftSize;++i){double h=0.5-0.5*std::cos(2*3.14159265358979323846*i/(fftSize-1));norm+=h*h;}
- for(int k=0;k<half;++k) binPow[k]=2.0*std::norm(buf[k])/(fftSize*norm);
- // Dai Oct tu 20Hz den 20kHz (hoac Nyquist)
+ for(int k=1;k<half;++k){
+  double p=2.0*std::norm(buf[k])/(fftSize*norm);
+  binPow[k]=std::isfinite(p)?p:0.0;
+ }
+ // Dai Oct tu 20Hz den 20kHz (hoac Nyquist). Moi bin duoc chia cho
+ // cac dai theo phan giao cua khoang bin [(k-0.5)df,(k+0.5)df] voi
+ // [lo,hi] cua dai: tong trong so cua 1 bin tren moi dai <=1 (=1 khi
+ // bin nam tron vung dai), nen dai hep 1/48 o tan thap khong nhan
+ // tron cong suat bin lap lai va tong nang luong dai = tong bin.
  double fMax=std::min(20000.0,sr/2.0*0.95);
+ const double df=(double)sr/fftSize;
  for(double fc=20.0;fc<=fMax;fc*=std::pow(2.0,1.0/bandsPerOctave)){
   double lo=fc/std::pow(2.0,0.5/bandsPerOctave), hi=fc*std::pow(2.0,0.5/bandsPerOctave);
-  int k0=std::max(1,(int)std::floor(lo*fftSize/sr)), k1=std::min(half-1,(int)std::ceil(hi*fftSize/sr));
-  double p=0; for(int k=k0;k<=k1;++k) p+=binPow[k];
+  int k0=std::max(1,(int)std::floor(lo/df-0.5)), k1=std::min(half-1,(int)std::ceil(hi/df+0.5));
+  double p=0;
+  for(int k=k0;k<=k1;++k){
+   double binLo=(k-0.5)*df, binHi=(k+0.5)*df;
+   double overlap=std::min(hi,binHi)-std::max(lo,binLo);
+   if(overlap>0) p+=binPow[k]*(overlap/df);
+  }
   fr.centerHz.push_back(fc);
-  fr.bandDb.push_back(p>0?10*std::log10(p):-120);
+  fr.bandDb.push_back(p>0?std::max(-120.0,10*std::log10(p)):-120);
  }
  {int best=-1; for(size_t i=0;i<fr.bandDb.size();++i){
    if(best<0||fr.bandDb[i]>fr.bandDb[(size_t)best])best=(int)i;
    if(std::abs(std::log2(fr.centerHz[i]/1000.0))<0.5)
      fr.band1kDb=std::max(fr.band1kDb,fr.bandDb[i]);}
-  if(best>=0)fr.dominantHz=fr.centerHz[(size_t)best];}
- // SPL tuong doi A-weighted tu dai 1/12 tuong duong: dung dai hien tai + A weight
+  if(best>=0&&fr.bandDb[(size_t)best]>-120)fr.dominantHz=fr.centerHz[(size_t)best];}
+ // SPL tuong doi A-weighted tinh MOT lan tu binPow co trong so A
+ // theo tan so bin that. Khong cong tu bandDb: san hien thi -120
+ // cua dai trong khong phai nang luong (im lang phai ra ~-120, khong
+ // phai -120+10log10(so dai)), va bin khong bi dem trung qua dai.
  double pA=0;
- for(size_t i=0;i<fr.bandDb.size();++i)
-  pA+=std::pow(10.0,(fr.bandDb[i]+aWeightDb(fr.centerHz[i]))/10.0);
- fr.splDbRelative=pA>0?10*std::log10(pA):-120;
- // Peak hold, decay cham 0.2dB/frame (~4dB/s o 20Hz)
+ for(int k=1;k<half;++k){
+  if(binPow[k]<=0) continue;
+  double fk=k*df;
+  if(fk>fMax&&fk>20000.0) continue;
+  pA+=binPow[k]*std::pow(10.0,aWeightDb(fk)/10.0);
+ }
+ fr.splDbRelative=pA>0?std::max(-120.0,10*std::log10(pA)):-120;
+ if(!std::isfinite(fr.splDbRelative)) fr.splDbRelative=-120;
+ // Peak hold, decay cham 0.2dB/frame (~4dB/s o 20Hz). Frame loi
+ // (NaN/Inf/chua du mau) khong cap nhat peak-hold.
  if(peakBands!=bandsPerOctave||peakHold.size()!=fr.bandDb.size()){
-  peakHold=fr.bandDb; peakBands=bandsPerOctave;
- }else for(size_t i=0;i<fr.bandDb.size();++i)
-  peakHold[i]=std::max(fr.bandDb[i],peakHold[i]-0.2);
+  peakHold.assign(fr.bandDb.size(),-120.0); peakBands=bandsPerOctave;
+ }
+ if(finite&&w>=(uint64_t)fftSize)
+  for(size_t i=0;i<fr.bandDb.size();++i){
+   double held=std::isfinite(peakHold[i])?peakHold[i]-0.2:-120.0;
+   peakHold[i]=std::max(fr.bandDb[i],held);
+  }
  fr.peakDb=peakHold;
- fr.valid=w>=(uint64_t)fftSize;
+ fr.valid=finite&&w>=(uint64_t)fftSize;
  return fr;
 }
 std::string SpectrumEngine::goldenSelfTest(){
@@ -90,6 +132,53 @@ std::string SpectrumEngine::goldenSelfTest(){
  std::snprintf(out,sizeof(out),
   "Tự kiểm Spectrum: sine 1000Hz peak -20dBFS -> dai dinh %.0fHz %.1fdBFS, RMS %.1fdBFS, SPL tuong doi(A) %.1fdB",
   fr.centerHz[best],fr.bandDb[best],fr.rmsDbfs,fr.splDbRelative);
- return std::string(out);
+ std::string log(out);
+ auto chk=[&](bool c,const char* name){
+  log+=std::string(c?"\nPASS spectrum ":"\nFAIL spectrum ")+name;};
+ // SPL tu binPow: sine 1kHz RMS -23,01 dBFS, A(1k)~0 -> SPL ~-23,
+ // va khong phu thuoc so dai Oct (1/3 va 1/48 cho cung SPL).
+ auto fr3=compute(3); auto fr48=compute(48);
+ chk(fr.valid&&std::abs(fr.splDbRelative-(-23.01))<0.6,
+     "SPL A tu binPow ~ RMS sine 1kHz");
+ chk(std::abs(fr3.splDbRelative-fr48.splDbRelative)<0.3,
+     "SPL khong doi theo Oct 1/3 vs 1/48");
+ // Tong nang luong dai (bo san -120) xap xi nang luong RMS: trong
+ // so phan so tong=1, khong dem trung bin qua dai ke.
+ double bandPow=0;
+ for(double db:fr48.bandDb) if(db>-119.9) bandPow+=std::pow(10.0,db/10.0);
+ double rmsPow=std::pow(10.0,fr48.rmsDbfs/10.0);
+ chk(bandPow>rmsPow*0.7&&bandPow<rmsPow*1.15,
+     "tong nang luong dai 1/48 ~ RMS, khong dem trung bin");
+ // Im lang: SPL phai sat san -120, san dai khong thanh nang luong.
+ prepare(48000);
+ std::vector<float> silence(48000,0.0f);
+ push(silence.data(),48000);
+ auto sil=compute(48);
+ chk(sil.valid&&sil.splDbRelative<=-119.0&&sil.rmsDbfs<=-119.0,
+     "im lang SPL sat -120, khong nang luong san dai");
+ // prepare xoa ring/valid: sau tieng to, prepare roi compute ngay
+ // phai invalid + im lang, khong con mau cu.
+ push(s.data(),48000); (void)compute(6);
+ prepare(48000);
+ auto afterPrep=compute(6);
+ chk(!afterPrep.valid&&afterPrep.splDbRelative<=-119.0
+     &&afterPrep.rmsDbfs<=-119.0,
+     "prepare xoa ring/valid/peak");
+ // NaN/Inf trong cua so FFT: frame invalid, moi so ra huu han.
+ std::vector<float> bad=s;
+ bad[40000]=std::numeric_limits<float>::quiet_NaN();
+ bad[41000]=std::numeric_limits<float>::infinity();
+ push(bad.data(),48000);
+ auto badFr=compute(6);
+ bool allFinite=std::isfinite(badFr.splDbRelative)
+   &&std::isfinite(badFr.rmsDbfs)&&std::isfinite(badFr.peakDbfs);
+ for(double db:badFr.bandDb) allFinite=allFinite&&std::isfinite(db);
+ for(double db:badFr.peakDb) allFinite=allFinite&&std::isfinite(db);
+ chk(!badFr.valid&&allFinite,"mau NaN/Inf frame invalid, so ra huu han");
+ push(nullptr,100); push(s.data(),0); push(s.data(),-5); // khong crash
+ chk(!std::isfinite(aWeightDb(std::numeric_limits<double>::quiet_NaN()))
+     ||aWeightDb(std::numeric_limits<double>::quiet_NaN())<=-119.0,
+     "aWeight NaN khong lan NaN");
+ return log;
 }
 }

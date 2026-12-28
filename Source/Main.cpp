@@ -10,6 +10,9 @@
 #include "Stage9.h"
 #include "AudioEngine.h"
 #include "LiveIR.h"
+#include <chrono>
+#include <cstdlib>
+#include <thread>
 // DPI mo phong (run98): --dpi100 / --dpi125 / --dpi150 (hoac --scale125...)
 // dat Desktop global scale de font/cua so phong nhu DPI Windows tuong ung.
 // Gioi han: khong phai DPI Windows that, khong kiem chung per-monitor/DPI 150%
@@ -43,10 +46,75 @@ public:
     const juce::String getApplicationVersion() override { return "0.9.0"; }
     void initialise(const juce::String& cmd) override {
         if (cmd.contains("selftest")) {
-            juce::String log; bool ok = mn::settingsSelfTest(log); bool ok5 = mn::stage5SelfTest(log); bool ok6 = mn::stage6SelfTest(log); bool ok7 = mn::stage7SelfTest(log); bool ok8 = mn::stage8SelfTest(log); bool ok9 = mn::stage9SelfTest(log); bool okA = mn::audioBackendSelfTest(log); bool okC = mn::configSnapshotSelfTest(log); bool okCal = mn::splCalibratorSelfTest(log); bool okCard = engineCardVisibilitySelfTest(log); bool okCtrl = mn::ui::ctrlRepaintSelfTest(log); bool okCap = mn::captureKindSelfTest(log); bool okIo = ioTickChannelSelfTest(log); std::string irLog; bool okIr = mn::liveIrSelfTest(irLog); log += juce::String(irLog); (void)ok; (void)ok5; (void)ok6; (void)ok7; (void)ok8; (void)ok9; (void)okA; (void)okC; (void)okCal; (void)okCard; (void)okCtrl; (void)okCap; (void)okIo;
-            juce::File::getCurrentWorkingDirectory().getChildFile("selftest.log").replaceWithText(log);
-            setApplicationReturnValue((ok&&ok5&&ok6&&ok7&&ok8&&ok9&&okA&&okC&&okCal&&okCard&&okCtrl&&okCap&&okIo&&okIr&&!log.contains("\nFAIL")&&!log.startsWith("FAIL"))?0:1);
+            juce::String log;
+            // Moi suite mot marker SELFTEST SUITE PASS/FAIL <ten> de CI
+            // kiem du tung suite, khong chi dem PASS chung (xanh gia).
+            struct Suite { const char* name; bool ok; };
+            std::string irLog;
+            const bool okIr = mn::liveIrSelfTest(irLog);
+            // liveIr chay truoc de gom log theo thu tu suite ben duoi.
+            Suite suites[] = {
+                {"settings", mn::settingsSelfTest(log)},
+                {"stage5", mn::stage5SelfTest(log)},
+                {"stage6", mn::stage6SelfTest(log)},
+                {"stage7", mn::stage7SelfTest(log)},
+                {"stage8", mn::stage8SelfTest(log)},
+                {"stage9", mn::stage9SelfTest(log)},
+                {"audio-backend", mn::audioBackendSelfTest(log)},
+                {"config-snapshot", mn::configSnapshotSelfTest(log)},
+                {"spl-calibrator", mn::splCalibratorSelfTest(log)},
+                {"engine-card-visibility", engineCardVisibilitySelfTest(log)},
+                {"tf-delay-card", tfDelayCardSelfTest(log)},
+                {"ctrl-repaint", mn::ui::ctrlRepaintSelfTest(log)},
+                {"capture-kind", mn::captureKindSelfTest(log)},
+                {"io-tick-channel", ioTickChannelSelfTest(log)},
+                {"live-ir", okIr},
+            };
+            log += juce::String(irLog);
+            int suitesPass = 0, suitesFail = 0;
+            for (auto& suite : suites) {
+                log += juce::String(suite.ok ? "SELFTEST SUITE PASS "
+                                             : "SELFTEST SUITE FAIL ")
+                     + suite.name + "\n";
+                if (suite.ok) ++suitesPass; else ++suitesFail;
+            }
+            int passLines = 0, failLines = 0;
+            for (auto& line : juce::StringArray::fromLines(log)) {
+                if (line.startsWith("PASS ") || line.startsWith("PASS:"))
+                    ++passLines;
+                else if (line.startsWith("FAIL ") || line.startsWith("FAIL:"))
+                    ++failLines;
+            }
+            const bool allOk = suitesFail == 0 && failLines == 0
+                            && !log.contains("SELFTEST FAIL");
+            log += "SELFTEST SUMMARY suites="
+                 + juce::String((int)(sizeof(suites) / sizeof(suites[0])))
+                 + " suitesPass=" + juce::String(suitesPass)
+                 + " suitesFail=" + juce::String(suitesFail)
+                 + " passLines=" + juce::String(passLines)
+                 + " failLines=" + juce::String(failLines) + "\n";
+            log += allOk ? "SELFTEST ALL PASS\n" : "SELFTEST ALL FAIL\n";
+            auto logFile = juce::File::getCurrentWorkingDirectory()
+                               .getChildFile("selftest.log");
+            const bool logWritten = logFile.replaceWithText(log)
+                                 && logFile.existsAsFile()
+                                 && logFile.loadFileAsString() == log;
+            // Ghi log loi = nonzero rieng (2), suite fail = 1.
+            setApplicationReturnValue(!logWritten ? 2 : (allOk ? 0 : 1));
             quit(); return;
+        }
+        // CI screenshot watchdog (run205 treo 40m+ o step Screenshot):
+        // che do --view chi de CI chup anh, tu thoat cung sau 25s bang
+        // thread rieng + _Exit, ke ca message loop treo trong modal
+        // dialog/PopupMenu (timer JUCE khong chay duoc khi do).
+        // Workflow chup roi kill + assert exit; watchdog la luoi cuoi
+        // cho MOI step chup (stage/light/DPI/dialog deu --ci-shot),
+        // khong anh huong chay thuong (khong co --view/--ci-shot).
+        if (cmd.contains("--view=") || cmd.contains("--ci-shot")) {
+            std::thread([] {
+                std::this_thread::sleep_for(std::chrono::seconds(25));
+                std::_Exit(3);
+            }).detach();
         }
         const double scale = dpiScaleFromCmd(cmd);
         juce::Desktop::getInstance().setGlobalScaleFactor((float)scale);

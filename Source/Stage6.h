@@ -4,7 +4,8 @@
 #include <functional>
 #include <vector>
 // Giai doan 6: Auto PEQ chi DE XUAT nhap tay DSP, khong tu ghi DSP.
-// Gop 1-8 trace Capture (vi tri mic khac nhau), target Flat/House +6,
+// Gop 1-8 trace Capture (trung binh cong suat, trace NaN/lech
+// kich thuoc bi tu choi), target Flat/House +6,
 // toi uu toan cuc uu tien cut, Q/gain bien thien, mo phong dap ung PEQ
 // (biquad peaking RBJ) chong lan va lap tinh chinh, trong so Coherence
 // lan can. Before/after du doan + sai so tung vi tri + canh bao xau di.

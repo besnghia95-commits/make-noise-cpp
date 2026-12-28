@@ -3,6 +3,7 @@
 #include "SpectrumEngine.h"
 #include "TFEngine.h"
 #include "GraphPaint.h"
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <initializer_list>
@@ -206,6 +207,80 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
                         + juce::String::fromUTF8(" phải lớn hơn 2 lần presetFMin") + s);
     }
 
+    // Truong MainComponent::saveSettings ghi them ngoai schema cu
+    // (+137 co dinh + dataFolderN): thieu khoi nay settings Main ghi
+    // bi validate tu choi vi thua truong, khong luu duoc.
+    if (!boolIn(root, "suiteSpectrumV2", error)) return false;
+    // Mask Generator: AudioEngine giu m&3 (0..3); UI chi dat 1/2/3,
+    // mac dinh 3 = ca hai kenh. 0 van chap nhan de settings cu/nap
+    // lai khong bi khoa cung (Main nap gm roi ghi lai nguyen gia tri).
+    if (!intIn(root, "genOutputMask", 0, 3, error)) return false;
+    if (!intIn(root, "specEngines", 0, 4, error)) return false;
+    if (!intIn(root, "tfEngines", 0, 4, error)) return false;
+    if (!stringIn(root, "friendlyIn", 256, true, error)) return false;
+    if (!stringIn(root, "friendlyOut", 256, true, error)) return false;
+    if (!boolIn(root, "loopback", error)) return false;
+    if (!intIn(root, "activeOutputPreset", 0, 8, error)) return false;
+    for (int i = 0; i < 2; ++i) {
+        juce::String s(i);
+        if (!stringIn(root, "inChanName" + s, 256, true, error)) return false;
+        if (!stringIn(root, "outChanName" + s, 256, true, error)) return false;
+        // Khoang khop Main/ConfigSnapshot: Cal Offset -50..150 dB,
+        // Trim ra clamp +-24 dB (clampTrimDb).
+        if (!doubleIn(root, "calOffsetCh" + s, -50.0, 150.0, error)) return false;
+        if (!doubleIn(root, "trimDb" + s, -24.0, 24.0, error)) return false;
+        if (!boolIn(root, "inChanUse" + s, error)) return false;
+        if (!boolIn(root, "outChanUse" + s, error)) return false;
+    }
+    for (int i = 0; i < 9; ++i) {
+        juce::String s(i);
+        if (!stringIn(root, "outputPreset" + s, 256, true, error)) return false;
+        if (!stringIn(root, "configName" + s, 256, true, error)) return false;
+        if (!boolIn(root, "configValid" + s, error)) return false;
+        if (!intIn(root, "configMode" + s, 0, 2, error)) return false;
+        if (!boolIn(root, "configTf" + s, error)) return false;
+    }
+    if (!boolIn(root, "showSpectroFrame", error)) return false;
+    if (!boolIn(root, "showArchived", error)) return false;
+    if (!doubleIn(root, "tfMagTop", -40.0, 40.0, error)) return false;
+    if (!doubleIn(root, "tfMagBottom", -40.0, 40.0, error)) return false;
+    if ((double)root.getProperty("tfMagTop", 0)
+        <= (double)root.getProperty("tfMagBottom", 0))
+        return fail(juce::String::fromUTF8("tfMagTop phải lớn hơn tfMagBottom"));
+    for (int i = 0; i < 3; ++i)
+        if (!boolIn(root, "tfSlotVisible" + juce::String(i), error)) return false;
+    // Thu muc du lieu trace: Main nap kep 0..32, ten khong rong va
+    // khong trung (newDataFolder chan ca hai); thieu/thua dataFolderN
+    // so voi dataFolderCount bi bat o day + dem truong cuoi ham.
+    if (!intIn(root, "dataFolderCount", 0, 32, error)) return false;
+    const int dataFolderCount = (int)root.getProperty("dataFolderCount", 0);
+    for (int i = 0; i < dataFolderCount; ++i) {
+        juce::String s(i);
+        if (!stringIn(root, "dataFolder" + s, 256, false, error)) return false;
+        for (int j = 0; j < i; ++j)
+            if (root.getProperty("dataFolder" + s, "").toString()
+                == root.getProperty("dataFolder" + juce::String(j), "").toString())
+                return fail(juce::String::fromUTF8("dataFolder") + s
+                            + juce::String::fromUTF8(" trùng tên thư mục trước"));
+    }
+    // Gan thu muc/archive cho tung trace (Main ghi du 32 o): -1 = chua
+    // gan, con lai phai la chi so thu muc co that; o ngoai so trace
+    // lich su phai la -1/false nhu Main ghi sau syncTraceMeta.
+    const int histForTrace = (int)root.getProperty("captureHistorySize", 0);
+    for (int i = 0; i < 32; ++i) {
+        juce::String s(i);
+        if (!intIn(root, "traceFolder" + s, -1, 31, error)) return false;
+        if (!boolIn(root, "traceArchived" + s, error)) return false;
+        const int folder = (int)root.getProperty("traceFolder" + s, -1);
+        if (folder >= dataFolderCount)
+            return fail(juce::String::fromUTF8("traceFolder") + s
+                        + juce::String::fromUTF8(" trỏ tới thư mục không tồn tại"));
+        if (i >= histForTrace
+            && (folder != -1 || (bool)root.getProperty("traceArchived" + s, false)))
+            return fail(juce::String::fromUTF8("traceFolder/traceArchived") + s
+                        + juce::String::fromUTF8(" thừa ngoài số trace lịch sử"));
+    }
+
     int hist = (int)root.getProperty("captureHistorySize", 0);
     for (int h = 0; h < CaptureStore::maxHistory; ++h) {
         juce::String s(h);
@@ -234,11 +309,14 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return fail(juce::String::fromUTF8("Lịch sử Capture ") + s + ": " + capError);
     }
 
-    // Không thừa trường lạ: 11 gốc + 14 UI + 9 tab x5 + 9 preset x13
-    // + 23 trường/engine (them tfPhaseOct + tfTopMode Lin/Log/ETC)
-    // + 9 trường/trace lịch sử
-    // (them histKind/histColour/histOffset tach Capture Spectrum/TF).
-    int expected = 13 + 19 + 45 + 117 + 23 * 4 + 9 * hist;
+    // Không thừa trường lạ: 286 schema cũ (13 gốc + 19 UI + 9 tab x5
+    // + 9 preset x13 + 23 trường/engine x4) + 137 trường cố định Main
+    // ghi thêm (suite/genMask/spec-tfEngines/friendly/loopback/preset
+    // ra + 6 trường kênh x2 + 5 trường outputPreset/config x9 +
+    // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
+    // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
+    // + 9 trường/trace lịch sử.
+    int expected = 286 + 137 + dataFolderCount + 9 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -260,6 +338,48 @@ static juce::var defaultSettings() {
     obj->setProperty("outputDeviceId", "");
     obj->setProperty("ioInTicked", false);
     obj->setProperty("ioOutTicked", false);
+    // Mac dinh 137 truong Main ghi them: suiteSpectrumV2=false de
+    // settings cu chuyen doi van qua nhanh chuan hoa Spectrum cua
+    // Main (specBands=48/oct=1) lan nap dau; Main ghi true khi luu.
+    // spec/tfEngines=1 khop engines mac dinh 1 (migrate tu engines
+    // cu ghi de khi settings cu chua co hai truong nay).
+    obj->setProperty("suiteSpectrumV2", false);
+    obj->setProperty("genOutputMask", 3);
+    obj->setProperty("specEngines", 1);
+    obj->setProperty("tfEngines", 1);
+    obj->setProperty("friendlyIn", "");
+    obj->setProperty("friendlyOut", "");
+    obj->setProperty("loopback", false);
+    obj->setProperty("activeOutputPreset", 0);
+    for (int i = 0; i < 2; ++i) {
+        juce::String s(i);
+        obj->setProperty("inChanName" + s, i == 0 ? "Left" : "Right");
+        obj->setProperty("outChanName" + s, i == 0 ? "Left" : "Right");
+        obj->setProperty("calOffsetCh" + s, 0.0);
+        obj->setProperty("trimDb" + s, 0.0);
+        obj->setProperty("inChanUse" + s, true);
+        obj->setProperty("outChanUse" + s, true);
+    }
+    for (int i = 0; i < 9; ++i) {
+        juce::String s(i);
+        obj->setProperty("outputPreset" + s, "");
+        obj->setProperty("configName" + s, "");
+        obj->setProperty("configValid" + s, false);
+        obj->setProperty("configMode" + s, 0);
+        obj->setProperty("configTf" + s, false);
+    }
+    obj->setProperty("showSpectroFrame", false);
+    obj->setProperty("showArchived", false);
+    obj->setProperty("tfMagTop", 18.0);
+    obj->setProperty("tfMagBottom", -18.0);
+    for (int i = 0; i < 3; ++i)
+        obj->setProperty("tfSlotVisible" + juce::String(i), true);
+    obj->setProperty("dataFolderCount", 0); // chua co dataFolderN nao
+    for (int i = 0; i < 32; ++i) {
+        juce::String s(i);
+        obj->setProperty("traceFolder" + s, -1);
+        obj->setProperty("traceArchived" + s, false);
+    }
     obj->setProperty("uiMode", 0);
     obj->setProperty("uiTfView", false);
     obj->setProperty("uiShowData", true);
@@ -352,6 +472,27 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
     if (!root.getDynamicObject()->hasProperty("ioOutTicked"))
         obj->setProperty("ioOutTicked",
             obj->getProperty("outputDeviceId").toString().isNotEmpty());
+    // Settings cu chua tach Spectrum/TF engine: ca hai lay tu engines
+    // cu (Main nap cung fallback legacy nay); chi dien truong thieu,
+    // truong da co giu nguyen ke ca khi lech engines. engines sai
+    // khoang thi validate cuoi ham tu choi nhu truoc.
+    if (!root.getDynamicObject()->hasProperty("specEngines"))
+        obj->setProperty("specEngines", obj->getProperty("engines"));
+    if (!root.getDynamicObject()->hasProperty("tfEngines"))
+        obj->setProperty("tfEngines", obj->getProperty("engines"));
+    // Settings cu co dataFolderN nhung chua co dataFolderCount: dem
+    // day lien tuc tu 0; thua dut quang (co dataFolder2 thieu
+    // dataFolder1) van bi dem truong o validate tu choi.
+    if (!root.getDynamicObject()->hasProperty("dataFolderCount")) {
+        int folders = 0;
+        while (obj->hasProperty("dataFolder" + juce::String(folders)))
+            ++folders;
+        obj->setProperty("dataFolderCount", folders);
+    }
+    // Con lai cua 137 truong Main (suite=false, genMask=3, friendly
+    // rong, kenh Left/Right + cal/trim 0 + use, preset/config rong,
+    // tfMag 18/-18, tfSlotVisible, traceFolder=-1/traceArchived=false)
+    // da duoc vong dien mac dinh o tren xu ly.
     // Settings cu chua tach Capture Spectrum/TF: capture cu deu la TF,
     // mau theo thu tu, offset 0 — giu nguyen du lieu, khong bao corrupt.
     int histN = juce::jlimit(0, CaptureStore::maxHistory,
@@ -380,25 +521,97 @@ static bool usableSettings(const juce::var& root, juce::var* usable = nullptr) {
     return false;
 }
 
+// File tạm tên duy nhất cạnh file đích: hai lần lưu đồng thời (hoặc file
+// tạm sót từ lần chạy trước) không giẫm lên nhau như tên cố định cũ.
+static juce::File uniqueTmpSibling(const juce::File& target, const char* tag) {
+    static std::atomic<unsigned long long> counter{0};
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        auto name = target.getFileNameWithoutExtension() + ".tmp-" + tag + "-"
+                  + juce::String(juce::Time::currentTimeMillis()) + "-"
+                  + juce::String((juce::int64)counter.fetch_add(1)) + "-"
+                  + juce::String(juce::Random().nextInt()) + ".json";
+        auto f = target.getSiblingFile(name);
+        if (!f.exists()) return f;
+    }
+    return {};
+}
+
+static bool writeTextVerified(const juce::File& file, const juce::String& text) {
+    return file.replaceWithText(text) && file.existsAsFile()
+        && file.loadFileAsString() == text;
+}
+
+// Move đè file đích rồi đọc lại đối chiếu; đích là thư mục thì từ chối
+// ngay, không đụng gì. Move lỗi: file đích cũ giữ nguyên (REPLACE_EXISTING).
+static bool moveVerified(const juce::File& tmp, const juce::File& target,
+                         const juce::String& expectedText) {
+    if (target.exists() && !target.existsAsFile()) return false;
+    if (!tmp.moveFileTo(target)) return false;
+    return target.existsAsFile() && target.loadFileAsString() == expectedText;
+}
+
+// Sao chép byte-exact qua file tạm duy nhất, kiểm copy + move + nội dung
+// đích; bất kỳ bước lỗi nào cũng không ghi đè/mất bản đích tốt hiện có.
+static bool copyFileVerified(const juce::File& source, const juce::File& target,
+                             const juce::String& sourceText) {
+    if (target.exists() && !target.existsAsFile()) return false;
+    auto tmp = uniqueTmpSibling(target, "copy");
+    if (tmp == juce::File()) return false;
+    if (!source.copyFileTo(tmp) || tmp.loadFileAsString() != sourceText
+        || tmp.getSize() != source.getSize()) {
+        tmp.deleteFile();
+        return false;
+    }
+    if (!moveVerified(tmp, target, sourceText)) {
+        tmp.deleteFile();
+        return false;
+    }
+    return true;
+}
+
+static bool writeViaTmpVerified(const juce::String& text, const juce::File& target) {
+    if (target.exists() && !target.existsAsFile()) return false;
+    auto tmp = uniqueTmpSibling(target, "rollback");
+    if (tmp == juce::File()) return false;
+    if (!writeTextVerified(tmp, text) || !moveVerified(tmp, target, text)) {
+        tmp.deleteFile();
+        return false;
+    }
+    return true;
+}
+
 SettingsDocument SettingsStore::load() const {
     SettingsDocument doc;
-    doc.exists = file_.existsAsFile();
-    if (!doc.exists) return doc;
-    juce::String error;
-    auto root = juce::JSON::parse(file_.loadFileAsString());
-    if (validate(root, &error)) { doc.root = root; return doc; }
-    juce::var migrated;
-    if (migrateLegacy(root, migrated)) {
-        doc.root = migrated; doc.migrated = true; return doc;
-    }
-    doc.error = error;
     auto bak = backupFile();
+    const bool mainPresent = file_.exists();
+    const bool bakPresent = bak.exists();
+    doc.exists = mainPresent || bakPresent;
+    if (!doc.exists) return doc; // chưa từng lưu: mặc định, không phải hỏng
+
+    juce::String mainError;
+    if (file_.existsAsFile()) {
+        auto root = juce::JSON::parse(file_.loadFileAsString());
+        if (validate(root, &mainError)) { doc.root = root; return doc; }
+        juce::var migrated;
+        if (migrateLegacy(root, migrated)) {
+            doc.root = migrated; doc.migrated = true; return doc;
+        }
+        if (mainError.isEmpty())
+            mainError = juce::String::fromUTF8("settings.json không dùng được");
+    } else {
+        mainError = mainPresent
+            ? juce::String::fromUTF8("settings.json không phải file thường")
+            : juce::String::fromUTF8("thiếu settings.json");
+    }
+
+    // settings chính thiếu/hỏng: bản dự phòng tốt vẫn phải được nạp.
+    juce::String bakError;
     if (bak.existsAsFile()) {
         auto bakRoot = juce::JSON::parse(bak.loadFileAsString());
-        juce::String bakError;
         if (validate(bakRoot, &bakError)) {
             doc.root = bakRoot;
             doc.usedBackup = true;
+            doc.error = mainError;
             return doc;
         }
         juce::var bakMigrated;
@@ -406,33 +619,117 @@ SettingsDocument SettingsStore::load() const {
             doc.root = bakMigrated;
             doc.usedBackup = true;
             doc.migrated = true;
+            doc.error = mainError;
             return doc;
         }
-        doc.error += juce::String::fromUTF8("; bản dự phòng cũng hỏng: ") + bakError;
+        bakError = juce::String::fromUTF8("bản dự phòng cũng hỏng: ") + bakError;
     } else {
-        doc.error += juce::String::fromUTF8("; không có bản dự phòng");
+        bakError = bakPresent
+            ? juce::String::fromUTF8("settings.bak.json không phải file thường")
+            : juce::String::fromUTF8("không có bản dự phòng");
     }
+    doc.error = mainError + "; " + bakError;
     doc.corrupt = true;
     return doc;
 }
 
-bool SettingsStore::save(const juce::var& root, bool preserveCorrupt) const {
-    if (!validate(root)) return false; // root sai schema: không đụng file hiện tại
-    file_.getParentDirectory().createDirectory();
+bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
+                         juce::String* error) const {
+    auto fail = [&](const juce::String& why) {
+        if (error != nullptr) *error = why;
+        return false;
+    };
+    juce::String validateError;
+    if (!validate(root, &validateError)) // root sai schema: không đụng file nào
+        return fail(juce::String::fromUTF8("Cài đặt không hợp lệ, không lưu: ")
+                    + validateError);
+
+    auto parent = file_.getParentDirectory();
+    if (parent.exists() && !parent.isDirectory())
+        return fail(juce::String::fromUTF8("Thư mục chứa settings không phải thư mục: ")
+                    + parent.getFullPathName());
+    auto dirResult = parent.createDirectory();
+    if (dirResult.failed() || !parent.isDirectory())
+        return fail(juce::String::fromUTF8("Không tạo được thư mục settings: ")
+                    + dirResult.getErrorMessage());
+    if (file_.exists() && !file_.existsAsFile())
+        return fail(juce::String::fromUTF8("settings.json đang là thư mục, không ghi đè: ")
+                    + file_.getFullPathName());
     auto bak = backupFile();
+    if (bak.exists() && !bak.existsAsFile())
+        return fail(juce::String::fromUTF8("settings.bak.json đang là thư mục, không ghi đè bản dự phòng: ")
+                    + bak.getFullPathName());
+
+    const bool mainExists = file_.existsAsFile();
+    const bool bakExists = bak.existsAsFile();
+    const juce::String mainText = mainExists ? file_.loadFileAsString() : juce::String();
+    const juce::String bakText = bakExists ? bak.loadFileAsString() : juce::String();
+    const bool mainUsable = mainExists && usableSettings(juce::JSON::parse(mainText));
+    const bool bakUsable = bakExists && usableSettings(juce::JSON::parse(bakText));
+    (void)bakUsable;
+
+    // Sao lưu file hỏng trước; copy lỗi thì dừng, chưa ghi đè gì cả.
     if (preserveCorrupt) {
-        if (file_.existsAsFile() && !usableSettings(juce::JSON::parse(file_.loadFileAsString())))
-            file_.copyFileTo(file_.getSiblingFile("settings.corrupt.json"));
-        if (bak.existsAsFile() && !usableSettings(juce::JSON::parse(bak.loadFileAsString())))
-            bak.copyFileTo(file_.getSiblingFile("settings.bak.corrupt.json"));
+        if (mainExists && !mainUsable
+            && !copyFileVerified(file_, file_.getSiblingFile("settings.corrupt.json"),
+                                 mainText))
+            return fail(juce::String::fromUTF8(
+                "Không sao lưu được settings hỏng thành settings.corrupt.json, chưa lưu gì"));
+        if (bakExists && !bakUsable
+            && !copyFileVerified(bak, file_.getSiblingFile("settings.bak.corrupt.json"),
+                                 bakText))
+            return fail(juce::String::fromUTF8(
+                "Không sao lưu được bản dự phòng hỏng thành settings.bak.corrupt.json, chưa lưu gì"));
     }
-    // Chỉ file chính còn hợp lệ mới được thành bản dự phòng mới.
-    if (file_.existsAsFile() && usableSettings(juce::JSON::parse(file_.loadFileAsString())))
-        file_.copyFileTo(bak);
-    auto tmp = file_.getSiblingFile("settings.tmp.json");
-    if (!tmp.replaceWithText(juce::JSON::toString(root))) return false;
-    if (!validate(juce::JSON::parse(tmp.loadFileAsString()))) { tmp.deleteFile(); return false; }
-    return tmp.moveFileTo(file_);
+
+    // Ghi nội dung mới vào file tạm duy nhất + verify trước khi thay chính.
+    const juce::String newText = juce::JSON::toString(root);
+    auto tmp = uniqueTmpSibling(file_, "save");
+    if (tmp == juce::File())
+        return fail(juce::String::fromUTF8("Không tạo được tên file tạm duy nhất để lưu settings"));
+    if (!writeTextVerified(tmp, newText)
+        || !validate(juce::JSON::parse(tmp.loadFileAsString()))) {
+        tmp.deleteFile();
+        return fail(juce::String::fromUTF8("Ghi/kiểm tra file tạm settings lỗi, bản cũ giữ nguyên"));
+    }
+
+    // Chỉ file chính còn hợp lệ mới thành .bak mới; copy lỗi thì dừng,
+    // settings chính và .bak tốt hiện có đều giữ nguyên.
+    if (mainUsable && !copyFileVerified(file_, bak, mainText)) {
+        tmp.deleteFile();
+        return fail(juce::String::fromUTF8(
+            "Không sao chép được settings hiện tại sang settings.bak.json, chưa ghi đè settings chính"));
+    }
+
+    if (!moveVerified(tmp, file_, newText)) {
+        tmp.deleteFile();
+        // Move/verify lỗi mà file chính đã đổi khác bản cũ: rollback bản cũ.
+        const bool mainIntact = mainExists
+            ? (file_.existsAsFile() && file_.loadFileAsString() == mainText)
+            : !file_.existsAsFile();
+        bool rolledBack = mainIntact;
+        if (!mainIntact)
+            rolledBack = mainExists ? writeViaTmpVerified(mainText, file_)
+                                    : file_.deleteFile();
+        return fail(juce::String::fromUTF8("Thay settings.json bằng bản mới lỗi")
+                    + (rolledBack
+                           ? juce::String::fromUTF8(", bản cũ đã giữ/khôi phục nguyên")
+                           : juce::String::fromUTF8(", KHÔNG khôi phục được bản cũ")));
+    }
+
+    // Verify sau ghi: đọc lại từ đĩa, đúng nội dung + đúng schema.
+    if (!file_.existsAsFile() || file_.loadFileAsString() != newText
+        || !validate(juce::JSON::parse(file_.loadFileAsString()))) {
+        bool rolledBack = mainExists ? writeViaTmpVerified(mainText, file_)
+                                     : file_.deleteFile();
+        return fail(juce::String::fromUTF8("Verify settings sau khi ghi lỗi")
+                    + (rolledBack
+                           ? juce::String::fromUTF8(", đã khôi phục bản cũ")
+                           : juce::String::fromUTF8(", KHÔNG khôi phục được bản cũ")));
+    }
+
+    if (error != nullptr) *error = {};
+    return true;
 }
 
 // ---- Tự kiểm tra ----
@@ -460,6 +757,44 @@ static juce::var makeGoodSettings(int engines) {
     obj->setProperty("presetLight0", true);
     obj->setProperty("presetMode0", 2);
     obj->setProperty("presetDbTop0", -3.0);
+    // Dang MainComponent::saveSettings ghi that: suite=true, mask
+    // mot kenh, spec/tf tach nhau, ten than thien/kenh, preset ra +
+    // config, khung spectro/archive/tfMag/slot, 2 thu muc du lieu
+    // gan cho 2 trace lich su o duoi (traceFolder0=1, traceFolder1=0).
+    obj->setProperty("suiteSpectrumV2", true);
+    obj->setProperty("genOutputMask", 1);
+    obj->setProperty("specEngines", 2);
+    obj->setProperty("tfEngines", 1);
+    obj->setProperty("friendlyIn", juce::String::fromUTF8("Mic đo"));
+    obj->setProperty("friendlyOut", juce::String::fromUTF8("Loa chính"));
+    obj->setProperty("loopback", true);
+    obj->setProperty("activeOutputPreset", 3);
+    obj->setProperty("inChanName0", "Mic L");
+    obj->setProperty("inChanName1", "Ref R");
+    obj->setProperty("outChanName0", "Main L");
+    obj->setProperty("outChanName1", "Main R");
+    obj->setProperty("calOffsetCh0", 94.5);
+    obj->setProperty("calOffsetCh1", 0.0);
+    obj->setProperty("trimDb0", -3.0);
+    obj->setProperty("trimDb1", 1.5);
+    obj->setProperty("inChanUse1", false);
+    obj->setProperty("outChanUse1", false);
+    obj->setProperty("outputPreset3", juce::String::fromUTF8("Preset sân khấu"));
+    obj->setProperty("configName0", juce::String::fromUTF8("Cấu hình đo sub"));
+    obj->setProperty("configValid0", true);
+    obj->setProperty("configMode0", 1);
+    obj->setProperty("configTf0", true);
+    obj->setProperty("showSpectroFrame", true);
+    obj->setProperty("showArchived", true);
+    obj->setProperty("tfMagTop", 12.0);
+    obj->setProperty("tfMagBottom", -24.0);
+    obj->setProperty("tfSlotVisible1", false);
+    obj->setProperty("dataFolderCount", 2);
+    obj->setProperty("dataFolder0", juce::String::fromUTF8("Đo loa full"));
+    obj->setProperty("dataFolder1", juce::String::fromUTF8("Đo sub"));
+    obj->setProperty("traceFolder0", 1);
+    obj->setProperty("traceFolder1", 0);
+    obj->setProperty("traceArchived0", true);
     CaptureStore capture;
     capture.perEngine[0].magDb = {-6.0, -12.0};
     capture.perEngine[0].centerHz = {100.0, 1000.0};
@@ -541,6 +876,98 @@ bool settingsSelfTest(juce::String& log) {
           !store.save(juce::JSON::parse("{\"engines\":9}"), false)
               && file.loadFileAsString() == before);
 
+    // ---- Thiếu settings chính / mô phỏng copy-move lỗi (Electro) ----
+    {
+        auto dir2 = dir.getChildFile("thieu-main");
+        dir2.createDirectory();
+        SettingsStore store2(dir2.getChildFile("settings.json"));
+        auto main2 = store2.file();
+        auto bak2 = store2.backupFile();
+        auto fresh = store2.load();
+        check(juce::String::fromUTF8("thiếu cả settings lẫn .bak: mặc định, không corrupt"),
+              !fresh.exists && !fresh.corrupt && !fresh.usedBackup);
+        const auto goodText = juce::JSON::toString(makeGoodSettings(2));
+        check(juce::String::fromUTF8("dựng .bak tốt khi thiếu settings chính"),
+              bak2.replaceWithText(goodText));
+        auto fromBakOnly = store2.load();
+        check(juce::String::fromUTF8("thiếu settings chính vẫn nạp .bak tốt"),
+              fromBakOnly.exists && fromBakOnly.usedBackup && !fromBakOnly.corrupt
+                  && (int)fromBakOnly.root.getProperty("engines", 0) == 2);
+        bak2.replaceWithText("hong-bak");
+        auto bakOnlyBad = store2.load();
+        check(juce::String::fromUTF8("thiếu settings chính, .bak hỏng thì báo corrupt"),
+              bakOnlyBad.exists && bakOnlyBad.corrupt && !bakOnlyBad.usedBackup);
+        bak2.replaceWithText(goodText);
+        main2.replaceWithText("");
+        auto emptyMain = store2.load();
+        check(juce::String::fromUTF8("settings chính rỗng nạp .bak tốt"),
+              emptyMain.usedBackup && !emptyMain.corrupt
+                  && (int)emptyMain.root.getProperty("engines", 0) == 2);
+        // Move lỗi mô phỏng: settings chính là thư mục -> save phải false,
+        // .bak tốt giữ nguyên, lỗi có lý do.
+        main2.deleteFile();
+        main2.createDirectory();
+        juce::String saveErr;
+        check(juce::String::fromUTF8("settings chính là thư mục: save lỗi rõ, .bak tốt giữ nguyên"),
+              !store2.save(makeGoodSettings(3), true, &saveErr)
+                  && saveErr.isNotEmpty() && bak2.loadFileAsString() == goodText
+                  && main2.isDirectory());
+        main2.deleteRecursively();
+        // Copy .bak lỗi mô phỏng: .bak là thư mục -> save false,
+        // settings chính tốt giữ nguyên từng byte.
+        check(juce::String::fromUTF8("dựng lại settings chính tốt cho ca copy .bak lỗi"),
+              main2.replaceWithText(goodText));
+        bak2.deleteFile();
+        bak2.createDirectory();
+        saveErr = {};
+        check(juce::String::fromUTF8(".bak là thư mục: save lỗi rõ, settings chính giữ nguyên"),
+              !store2.save(makeGoodSettings(3), false, &saveErr)
+                  && saveErr.isNotEmpty() && main2.loadFileAsString() == goodText
+                  && bak2.isDirectory());
+        bak2.deleteRecursively();
+        // Lưu thật thành công: verify sau ghi + .bak là bản trước +
+        // không sót file tạm cố định/duy nhất.
+        check(juce::String::fromUTF8("lưu thành công verify sau ghi, .bak giữ bản trước"),
+              store2.save(makeGoodSettings(4), false, &saveErr) && saveErr.isEmpty()
+                  && (int)store2.load().root.getProperty("engines", 0) == 4
+                  && bak2.loadFileAsString() == goodText);
+        check(juce::String::fromUTF8("không sót file tạm settings sau khi lưu"),
+              !dir2.getChildFile("settings.tmp.json").exists()
+                  && dir2.findChildFiles(juce::File::findFiles, false,
+                                         "*.tmp-*.json").isEmpty());
+        // Root hỏng hẳn (null/mảng): từ chối, file hiện tại giữ nguyên.
+        auto mainBefore = main2.loadFileAsString();
+        check(juce::String::fromUTF8("root null/mảng bị từ chối, không ghi đè"),
+              !store2.save(juce::var(), false) && !store2.save(juce::JSON::parse("[1,2]"), false)
+                  && main2.loadFileAsString() == mainBefore);
+    }
+    {
+        // preserveCorrupt copy lỗi mô phỏng: đích .corrupt.json là thư mục
+        // -> save false, settings hỏng và .bak tốt đều giữ nguyên.
+        auto dir3 = dir.getChildFile("preserve-loi");
+        dir3.createDirectory();
+        SettingsStore store3(dir3.getChildFile("settings.json"));
+        const auto goodText = juce::JSON::toString(makeGoodSettings(2));
+        store3.file().replaceWithText("hong-main");
+        store3.backupFile().replaceWithText(goodText);
+        dir3.getChildFile("settings.corrupt.json").createDirectory();
+        juce::String saveErr;
+        check(juce::String::fromUTF8("sao lưu file hỏng lỗi: save dừng, main/.bak giữ nguyên"),
+              !store3.save(makeGoodSettings(3), true, &saveErr)
+                  && saveErr.isNotEmpty()
+                  && store3.file().loadFileAsString() == "hong-main"
+                  && store3.backupFile().loadFileAsString() == goodText);
+        // Thư mục cha là file: save false có lý do, file cha giữ nguyên.
+        auto parentFile = dir.getChildFile("cha-la-file");
+        parentFile.replaceWithText("cha");
+        SettingsStore store4(parentFile.getChildFile("settings.json"));
+        saveErr = {};
+        check(juce::String::fromUTF8("thư mục cha là file: save lỗi rõ, không mất dữ liệu"),
+              !store4.save(makeGoodSettings(2), false, &saveErr)
+                  && saveErr.isNotEmpty()
+                  && parentFile.loadFileAsString() == "cha");
+    }
+
 
     // ---- Capture/session: luu-nap, chon/xoa/an-hien trace (khong can cua so) ----
     {
@@ -618,6 +1045,122 @@ bool settingsSelfTest(juce::String& log) {
               !SettingsStore::validate(badPreset));
     }
 
+    // ---- Doc dang Main ghi (+137 + dataFolderN): validate/luu/nap,
+    // lech thu muc/thua truong/sai khoang bi tu choi ----
+    {
+        auto mainShaped = makeGoodSettings(2);
+        juce::String mainErr;
+        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (423+2 thư mục+18 lịch sử trường)"),
+              SettingsStore::validate(mainShaped, &mainErr)
+                  && mainShaped.getDynamicObject()->getProperties().size()
+                         == 286 + 137 + 2 + 9 * 2);
+        check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
+        auto mainLoaded = store.load();
+        auto& mr = mainLoaded.root;
+        check(juce::String::fromUTF8("nạp doc Main giữ suite/mask/spec-tf/friendly/loopback"),
+              !mainLoaded.corrupt && (bool)mr.getProperty("suiteSpectrumV2", false)
+                  && (int)mr.getProperty("genOutputMask", 0) == 1
+                  && (int)mr.getProperty("specEngines", 0) == 2
+                  && (int)mr.getProperty("tfEngines", 0) == 1
+                  && mr.getProperty("friendlyIn", "").toString().contains("Mic")
+                  && (bool)mr.getProperty("loopback", false)
+                  && (int)mr.getProperty("activeOutputPreset", -1) == 3);
+        check(juce::String::fromUTF8("nạp doc Main giữ kênh/cal/trim/use + preset/config"),
+              mr.getProperty("inChanName1", "").toString() == "Ref R"
+                  && (double)mr.getProperty("calOffsetCh0", 0) == 94.5
+                  && (double)mr.getProperty("trimDb1", 0) == 1.5
+                  && !(bool)mr.getProperty("inChanUse1", true)
+                  && mr.getProperty("outputPreset3", "").toString().isNotEmpty()
+                  && (bool)mr.getProperty("configValid0", false)
+                  && (int)mr.getProperty("configMode0", -1) == 1
+                  && (bool)mr.getProperty("configTf0", false));
+        check(juce::String::fromUTF8("nạp doc Main giữ spectro/archived/tfMag/slot/thư mục trace"),
+              (bool)mr.getProperty("showSpectroFrame", false)
+                  && (bool)mr.getProperty("showArchived", false)
+                  && (double)mr.getProperty("tfMagTop", 0) == 12.0
+                  && (double)mr.getProperty("tfMagBottom", 0) == -24.0
+                  && !(bool)mr.getProperty("tfSlotVisible1", true)
+                  && (int)mr.getProperty("dataFolderCount", 0) == 2
+                  && mr.getProperty("dataFolder1", "").toString().contains("sub")
+                  && (int)mr.getProperty("traceFolder0", -9) == 1
+                  && (int)mr.getProperty("traceFolder1", -9) == 0
+                  && (bool)mr.getProperty("traceArchived0", false)
+                  && (int)mr.getProperty("traceFolder31", -9) == -1);
+
+        auto folderMissing = makeGoodSettings(2);
+        folderMissing.getDynamicObject()->removeProperty("dataFolder1");
+        check(juce::String::fromUTF8("thiếu dataFolder1 so với dataFolderCount bị từ chối"),
+              !SettingsStore::validate(folderMissing));
+        auto folderExtra = makeGoodSettings(2);
+        folderExtra.getDynamicObject()->setProperty("dataFolder2", "Thua");
+        check(juce::String::fromUTF8("thừa dataFolder2 ngoài dataFolderCount bị từ chối"),
+              !SettingsStore::validate(folderExtra));
+        auto folderCountLow = makeGoodSettings(2);
+        folderCountLow.getDynamicObject()->setProperty("dataFolderCount", 1);
+        check(juce::String::fromUTF8("dataFolderCount nhỏ hơn số tên thư mục bị từ chối"),
+              !SettingsStore::validate(folderCountLow));
+        auto folderDup = makeGoodSettings(2);
+        folderDup.getDynamicObject()->setProperty(
+            "dataFolder1", folderDup.getProperty("dataFolder0", ""));
+        check(juce::String::fromUTF8("tên thư mục trùng bị từ chối"),
+              !SettingsStore::validate(folderDup));
+        auto folderEmpty = makeGoodSettings(2);
+        folderEmpty.getDynamicObject()->setProperty("dataFolder0", "");
+        check(juce::String::fromUTF8("tên thư mục rỗng bị từ chối"),
+              !SettingsStore::validate(folderEmpty));
+        auto traceFolderBad = makeGoodSettings(2);
+        traceFolderBad.getDynamicObject()->setProperty("traceFolder0", 2);
+        check(juce::String::fromUTF8("traceFolder trỏ thư mục không tồn tại bị từ chối"),
+              !SettingsStore::validate(traceFolderBad));
+        auto traceExtra = makeGoodSettings(2);
+        traceExtra.getDynamicObject()->setProperty("traceFolder5", 0);
+        check(juce::String::fromUTF8("traceFolder thừa ngoài số trace lịch sử bị từ chối"),
+              !SettingsStore::validate(traceExtra));
+        auto traceArchivedExtra = makeGoodSettings(2);
+        traceArchivedExtra.getDynamicObject()->setProperty("traceArchived5", true);
+        check(juce::String::fromUTF8("traceArchived thừa ngoài số trace lịch sử bị từ chối"),
+              !SettingsStore::validate(traceArchivedExtra));
+
+        // Sai khoang tung nhom truong Main: moi ca chi doi mot truong.
+        auto rangeBad = [](const juce::String& key, const juce::var& value) {
+            auto doc = makeGoodSettings(2);
+            doc.getDynamicObject()->setProperty(key, value);
+            return !SettingsStore::validate(doc);
+        };
+        check(juce::String::fromUTF8("genOutputMask ngoài 0..3 bị từ chối"),
+              rangeBad("genOutputMask", 4) && rangeBad("genOutputMask", -1));
+        check(juce::String::fromUTF8("spec/tfEngines ngoài 0..4 bị từ chối"),
+              rangeBad("specEngines", 5) && rangeBad("tfEngines", -1));
+        check(juce::String::fromUTF8("activeOutputPreset/configMode ngoài khoảng bị từ chối"),
+              rangeBad("activeOutputPreset", 9) && rangeBad("configMode0", 3));
+        check(juce::String::fromUTF8("calOffsetCh/trimDb ngoài khoảng bị từ chối"),
+              rangeBad("calOffsetCh0", 150.1) && rangeBad("trimDb0", -24.1));
+        check(juce::String::fromUTF8("dataFolderCount ngoài 0..32 bị từ chối"),
+              rangeBad("dataFolderCount", 33) && rangeBad("dataFolderCount", -1));
+        check(juce::String::fromUTF8("tfMag ngược/ngoài khoảng bị từ chối"),
+              rangeBad("tfMagTop", -24.0) && rangeBad("tfMagBottom", -41.0));
+        check(juce::String::fromUTF8("suite/loopback/use/slot không phải bool bị từ chối"),
+              rangeBad("suiteSpectrumV2", "yes") && rangeBad("loopback", 1)
+                  && rangeBad("inChanUse0", 0) && rangeBad("tfSlotVisible0", 1)
+                  && rangeBad("showSpectroFrame", 0) && rangeBad("configValid0", 1));
+        check(juce::String::fromUTF8("friendly/tên kênh/preset/config không phải chuỗi bị từ chối"),
+              rangeBad("friendlyIn", 7) && rangeBad("inChanName0", 7)
+                  && rangeBad("outputPreset0", 7) && rangeBad("configName0", 7));
+        // Bien hop le: mask 0, spec/tf 0, khong thu muc nao.
+        auto edgeOk = makeGoodSettings(1);
+        auto* eo = edgeOk.getDynamicObject();
+        eo->setProperty("genOutputMask", 0);
+        eo->setProperty("specEngines", 0);
+        eo->setProperty("tfEngines", 0);
+        eo->setProperty("dataFolderCount", 0);
+        eo->removeProperty("dataFolder0");
+        eo->removeProperty("dataFolder1");
+        eo->setProperty("traceFolder0", -1);
+        eo->setProperty("traceFolder1", -1);
+        check(juce::String::fromUTF8("biên mask 0/spec-tf 0/không thư mục vẫn hợp lệ"),
+              SettingsStore::validate(edgeOk));
+    }
+
     // ---- Settings cu thieu schemaVersion/truong moi: chuyen doi giu du lieu ----
     {
         auto legacy = makeGoodSettings(3);
@@ -652,6 +1195,86 @@ bool settingsSelfTest(juce::String& log) {
         juce::var migOut;
         check(juce::String::fromUTF8("settings cũ giá trị sai khoảng vẫn bị từ chối chuyển đổi"),
               !SettingsStore::migrateLegacy(legacyBad, migOut));
+
+        // Settings cu truoc khi Main ghi +137 truong: go sach cac
+        // truong do (+ dataFolderN), migrate dien mac dinh, spec/tf
+        // lay tu engines cu, du lieu cu (engines/Capture) giu nguyen.
+        auto legacyMain = makeGoodSettings(3);
+        auto* lmo = legacyMain.getDynamicObject();
+        for (auto* key : {"suiteSpectrumV2", "genOutputMask", "specEngines", "tfEngines",
+                          "friendlyIn", "friendlyOut", "loopback", "activeOutputPreset",
+                          "showSpectroFrame", "showArchived", "tfMagTop", "tfMagBottom",
+                          "dataFolderCount", "dataFolder0", "dataFolder1"})
+            lmo->removeProperty(key);
+        for (int i = 0; i < 2; ++i) {
+            juce::String s(i);
+            for (auto* key : {"inChanName", "outChanName", "calOffsetCh", "trimDb",
+                              "inChanUse", "outChanUse"})
+                lmo->removeProperty(juce::String(key) + s);
+        }
+        for (int i = 0; i < 9; ++i) {
+            juce::String s(i);
+            for (auto* key : {"outputPreset", "configName", "configValid",
+                              "configMode", "configTf"})
+                lmo->removeProperty(juce::String(key) + s);
+        }
+        for (int i = 0; i < 3; ++i)
+            lmo->removeProperty("tfSlotVisible" + juce::String(i));
+        for (int i = 0; i < 32; ++i) {
+            juce::String s(i);
+            lmo->removeProperty("traceFolder" + s);
+            lmo->removeProperty("traceArchived" + s);
+        }
+        check(juce::String::fromUTF8("settings cũ thiếu 137 trường Main không qua schema thẳng"),
+              !SettingsStore::validate(legacyMain));
+        juce::var legacyMainOut;
+        check(juce::String::fromUTF8("settings cũ thiếu 137 trường Main chuyển đổi được"),
+              SettingsStore::migrateLegacy(legacyMain, legacyMainOut)
+                  && SettingsStore::validate(legacyMainOut));
+        check(juce::String::fromUTF8("migrate spec/tfEngines lấy từ engines cũ, giữ Capture"),
+              (int)legacyMainOut.getProperty("engines", 0) == 3
+                  && (int)legacyMainOut.getProperty("specEngines", 0) == 3
+                  && (int)legacyMainOut.getProperty("tfEngines", 0) == 3
+                  && (int)legacyMainOut.getProperty("sessionTraces", 0) == 2);
+        check(juce::String::fromUTF8("migrate mặc định suite=false/mask=3/tfMag 18/-18/thư mục trống"),
+              !(bool)legacyMainOut.getProperty("suiteSpectrumV2", true)
+                  && (int)legacyMainOut.getProperty("genOutputMask", 0) == 3
+                  && (double)legacyMainOut.getProperty("tfMagTop", 0) == 18.0
+                  && (double)legacyMainOut.getProperty("tfMagBottom", 0) == -18.0
+                  && (int)legacyMainOut.getProperty("dataFolderCount", -1) == 0
+                  && (int)legacyMainOut.getProperty("traceFolder0", -9) == -1
+                  && !(bool)legacyMainOut.getProperty("traceArchived0", true)
+                  && (bool)legacyMainOut.getProperty("tfSlotVisible0", false)
+                  && !(bool)legacyMainOut.getProperty("showSpectroFrame", true)
+                  && !(bool)legacyMainOut.getProperty("loopback", true));
+        check(juce::String::fromUTF8("migrate mặc định kênh Left/Right/use/preset-config trống"),
+              legacyMainOut.getProperty("inChanName0", "").toString() == "Left"
+                  && legacyMainOut.getProperty("outChanName1", "").toString() == "Right"
+                  && (bool)legacyMainOut.getProperty("inChanUse0", false)
+                  && (double)legacyMainOut.getProperty("calOffsetCh0", -1) == 0.0
+                  && (double)legacyMainOut.getProperty("trimDb0", -1) == 0.0
+                  && legacyMainOut.getProperty("friendlyIn", "x").toString().isEmpty()
+                  && legacyMainOut.getProperty("outputPreset0", "x").toString().isEmpty()
+                  && !(bool)legacyMainOut.getProperty("configValid0", true));
+        // Chi thieu mot phia spec/tf: phia co san giu nguyen, phia
+        // thieu lay engines; co dataFolderN thieu count thi dem day.
+        auto legacyPartial = makeGoodSettings(3);
+        auto* lpo = legacyPartial.getDynamicObject();
+        lpo->removeProperty("tfEngines");
+        lpo->removeProperty("dataFolderCount");
+        juce::var legacyPartialOut;
+        check(juce::String::fromUTF8("migrate một phía spec/tf + đếm dataFolderN thiếu count"),
+              SettingsStore::migrateLegacy(legacyPartial, legacyPartialOut)
+                  && (int)legacyPartialOut.getProperty("specEngines", 0) == 2
+                  && (int)legacyPartialOut.getProperty("tfEngines", 0) == 3
+                  && (int)legacyPartialOut.getProperty("dataFolderCount", 0) == 2
+                  && (int)legacyPartialOut.getProperty("traceFolder0", -9) == 1);
+        auto legacyFolderGap = makeGoodSettings(2);
+        legacyFolderGap.getDynamicObject()->removeProperty("dataFolderCount");
+        legacyFolderGap.getDynamicObject()->removeProperty("dataFolder0");
+        juce::var legacyFolderGapOut;
+        check(juce::String::fromUTF8("migrate thư mục đứt quãng vẫn bị từ chối"),
+              !SettingsStore::migrateLegacy(legacyFolderGap, legacyFolderGapOut));
     }
 
     // ---- Hieu nang compute don gian (so do tren may chay selftest) ----

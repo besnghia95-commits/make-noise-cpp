@@ -1,9 +1,11 @@
 #pragma once
 #include <JuceHeader.h>
 #include <atomic>
+#include <cmath>
 #include <functional>
 #include <vector>
 #include <set>
+#include <algorithm>
 namespace mn {
 enum class BackendKind { WinMM, WasapiShared, WasapiExclusive, Asio };
 inline juce::String backendName(BackendKind k){
@@ -119,10 +121,130 @@ inline int findPairedDevice(const std::vector<DeviceInfo>& devs,int idx,bool wan
   found=(int)i;}
  return found;
 }
+// Uu tien hien thi/chon mac dinh I-O (Nguyen chot 2026-12-28):
+// ASIO truoc, WASAPI (Shared roi Exclusive), Wave/WinMM cuoi.
+// Chi sap xep/uu tien: ghep cap cung soundcard/clock giu nguyen o tren.
+inline int backendPriority(BackendKind k){
+ switch(k){case BackendKind::Asio:return 0;
+  case BackendKind::WasapiShared:return 1;
+  case BackendKind::WasapiExclusive:return 2;
+  case BackendKind::WinMM:return 3;} return 4;}
+inline void sortDevicesByBackendPriority(std::vector<DeviceInfo>& devs){
+ std::stable_sort(devs.begin(),devs.end(),[](const DeviceInfo& a,const DeviceInfo& b){
+  return backendPriority(a.backend)<backendPriority(b.backend);});}
+// Cap thu/phat mac dinh: backend uu tien cao nhat co cap cung
+// soundcard/clock ghep duoc (findPairedDevice), khong ghep cheo backend.
+inline bool preferredPairedDevice(const std::vector<DeviceInfo>& devs,int& inIdx,int& outIdx){
+ inIdx=-1;outIdx=-1;
+ for(int pri=0;pri<=3;++pri)
+  for(size_t i=0;i<devs.size();++i){auto& d=devs[i];
+   if(backendPriority(d.backend)!=pri||d.inputChannels<=0)continue;
+   int pr=findPairedDevice(devs,(int)i,false);
+   if(pr>=0){inIdx=(int)i;outIdx=pr;return true;}}
+ return false;}
 struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFrames=512; };
+// Validate TOAN BO cap thu/phat TRUOC khi dong thiet bi cu (AudioEngine
+// goi ham nay truoc close()): cung backend/clock, ASIO cung id driver,
+// rate nam trong danh sach ho tro neu danh sach co, kenh vao/ra dung
+// chieu, buffer hop le, cap khong mo ho trong danh sach that.
+// devs rong = bo qua kiem tra "co trong danh sach/mo ho" (AudioEngine
+// dung cho ASIO de khong probe lai driver dang chay; van kiem cung
+// id/kenh/rate/buffer). Tra chuoi loi, rong = hop le.
+inline juce::String validateStreamConfig(const StreamConfig& cfg,
+                                         const std::vector<DeviceInfo>& devs){
+ auto U=[](const char*t){return juce::String::fromUTF8(t);};
+ if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
+  return U("Tốc độ lấy mẫu không hỗ trợ: ")+juce::String(cfg.sampleRate);
+ if(cfg.bufferFrames<64||cfg.bufferFrames>8192
+    ||(cfg.bufferFrames&(cfg.bufferFrames-1))!=0)
+  return U("Bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
+        +juce::String(cfg.bufferFrames);
+ if(cfg.input.id.isEmpty()||cfg.output.id.isEmpty())
+  return U("Chưa chọn đủ thiết bị thu/phát");
+ if(cfg.input.inputChannels<1||cfg.input.inputChannels>64)
+  return U("Thiết bị thu không có kênh vào: ")+cfg.input.name;
+ if(cfg.output.outputChannels<1||cfg.output.outputChannels>64)
+  return U("Thiết bị phát không có kênh ra: ")+cfg.output.name;
+ if(cfg.input.backend!=cfg.output.backend)
+  return U("Chặn: thu/phát khác backend/clock — chọn cùng một soundcard");
+ auto rateListed=[](const DeviceInfo& d,int rate){
+  if(d.sampleRates.empty()) return true; // chua biet: backend se bao loi that
+  for(int r:d.sampleRates) if(r==rate) return true;
+  return false;};
+ if(!rateListed(cfg.input,cfg.sampleRate))
+  return U("Thiết bị thu không hỗ trợ ")+juce::String(cfg.sampleRate)
+        +U(" Hz: ")+cfg.input.name;
+ if(!rateListed(cfg.output,cfg.sampleRate))
+  return U("Thiết bị phát không hỗ trợ ")+juce::String(cfg.sampleRate)
+        +U(" Hz: ")+cfg.output.name;
+ if(cfg.input.backend==BackendKind::Asio){
+  if(cfg.input.id!=cfg.output.id)
+   return U("Chặn: ASIO thu/phát phải cùng driver/clock");
+  if(!cfg.input.id.startsWith("asio:")
+     ||cfg.input.id.fromFirstOccurrenceOf(":",false,false).isEmpty())
+   return U("ASIO id không hợp lệ: ")+cfg.input.id;
+ }else{
+  if(cfg.input.id==cfg.output.id)
+   return U("Chặn: thu/phát cùng một endpoint, không phải cặp vào/ra");
+  if(!samePhysicalDevice(cfg.input,cfg.output))
+   return U("Chặn: thu/phát khác thiết bị, khác clock (loopback yêu cầu cùng soundcard): ")
+         +cfg.input.name+" / "+cfg.output.name;
+ }
+ if(!devs.empty()){
+  // Doi chieu danh sach THAT: id phai ton tai dung 1 lan (trung id =
+  // mo ho), kenh/rate trong danh sach phai dap ung cau hinh (cfg cu
+  // khai kenh/rate khong con dung thi chan truoc khi dong thiet bi cu).
+  int inHits=0,outHits=0; const DeviceInfo* listedIn=nullptr;
+  const DeviceInfo* listedOut=nullptr;
+  for(auto& d:devs){
+   if(d.backend==cfg.input.backend&&d.id==cfg.input.id){++inHits;listedIn=&d;}
+   if(d.backend==cfg.output.backend&&d.id==cfg.output.id){++outHits;listedOut=&d;}}
+  if(inHits!=1||outHits!=1)
+   return U("Chặn: cặp thu/phát mơ hồ hoặc không còn trong danh sách thiết bị — Làm mới rồi chọn lại: ")
+         +cfg.input.name+" / "+cfg.output.name;
+  // Listed phai BANG cfg (ten/identity/kenh ca hai chieu), khong chi
+  // "du kenh": cfg cu khai stereo ma danh sach that mono (hoac nguoc
+  // lai) la mo sai su that, TF/Ref se dung kenh khong ton tai/nhan doi.
+  if(listedIn->inputChannels!=cfg.input.inputChannels
+     ||listedIn->outputChannels!=cfg.input.outputChannels
+     ||listedOut->inputChannels!=cfg.output.inputChannels
+     ||listedOut->outputChannels!=cfg.output.outputChannels
+     ||listedIn->name!=cfg.input.name||listedOut->name!=cfg.output.name
+     ||listedIn->identity!=cfg.input.identity
+     ||listedOut->identity!=cfg.output.identity)
+   return U("Chặn: cấu hình khai không khớp danh sách thiết bị thật (kênh/tên/identity thu ")
+         +juce::String(cfg.input.inputChannels)+"/"+juce::String(listedIn->inputChannels)
+         +U(", phát ")+juce::String(cfg.output.outputChannels)+"/"
+         +juce::String(listedOut->outputChannels)
+         +U(") — Làm mới rồi chọn lại I-O: ")
+         +cfg.input.name+" / "+cfg.output.name;
+  if(!rateListed(*listedIn,cfg.sampleRate)||!rateListed(*listedOut,cfg.sampleRate))
+   return U("Chặn: tốc độ ")+juce::String(cfg.sampleRate)
+         +U(" Hz không được thiết bị hỗ trợ theo danh sách thật: ")
+         +cfg.input.name+" / "+cfg.output.name;
+  if(cfg.input.backend!=BackendKind::Asio
+     &&!validateDevicePair(devs,cfg.input,cfg.output))
+   return U("Chặn: cặp thu/phát mơ hồ hoặc khác clock — chọn đúng một soundcard trong I-O Config: ")
+         +cfg.input.name+" / "+cfg.output.name;
+ }
+ return {};
+}
+// Sanitize mau o MOI bien backend/engine: NaN/inf thanh 0 (khong de
+// lot vao meter/FFT/convert int la UB), gioi han cuoi +/-0.99 sau trim.
+inline float sanitizeSample(float v){return std::isfinite(v)?v:0.0f;}
+inline float limitSample(float v){
+ return std::isfinite(v)?juce::jlimit(-0.99f,0.99f,v):0.0f;}
 struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},outPeakL{0},outPeakR{0};
  std::atomic<uint64_t> frames{0},xruns{0}; std::atomic<bool> running{false}; };
-using AudioCallback=std::function<void(const float*,const float*,float*,float*,int,double)>;
+// Callback: (inL,inR,outL,outR,frames,timestampSec,inputChannels).
+// timestampSec = vi tri mau dau block / sampleRate (giay, don dieu
+// trong mot luot chay, reset khi start lai), backend tinh tu frames
+// da xu ly that, khong phai 0. inputChannels = so kenh vao THAT da mo
+// (1 = mono: inR la im lang, KHONG nhan doi inL; TF/Ref khong duoc
+// dung kenh nhan doi lam du lieu gia).
+// discontinuity=true: mat mau that (WASAPI DATA_DISCONTINUITY/TIMESTAMP_ERROR,
+// render ghi thieu) -> AudioEngine reset TF/analyzer truoc khi push block.
+using AudioCallback=std::function<void(const float*,const float*,float*,float*,int,double,int,bool)>;
 class IAudioBackend{
 public:
  virtual ~IAudioBackend()=default;

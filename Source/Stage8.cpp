@@ -4,6 +4,7 @@
 #include <cmath>
 #include <complex>
 #include <functional>
+#include <limits>
 
 namespace mn {
 namespace {
@@ -11,19 +12,57 @@ using Cpx = std::complex<double>;
 const double PI = 3.14159265358979323846;
 juce::String U(const char* s) { return juce::String::fromUTF8(s); }
 double wrapDeg(double d) {
-    while (d > 180.0) d -= 360.0;
-    while (d <= -180.0) d += 360.0;
-    return d;
+    if (!std::isfinite(d)) return 0.0; // khong lap vo han voi Inf/1e308
+    double w = std::fmod(d + 180.0, 360.0);
+    if (w <= 0.0) w += 360.0;
+    return w - 180.0;
 }
+bool finiteIn(double v, double lo, double hi) {
+    return std::isfinite(v) && v >= lo && v <= hi;
+}
+// Vet chi dung duoc khi MOI diem huu han + trong dai vat ly va
+// centerHz tang nghiem ngat. Mot diem NaN/Inf/coherence>1/mag cuc
+// doan lam hong ca vet: khong noi suy qua diem hong de tao delay gia.
 bool traceUsable(const AlignTrace& t) {
-    return t.frame.valid && t.frame.centerHz.size() >= 4
-        && t.frame.centerHz.size() == t.frame.magDb.size()
-        && t.frame.centerHz.size() == t.frame.phaseDeg.size()
-        && t.frame.centerHz.size() == t.frame.coherence.size();
+    const auto& f = t.frame;
+    const size_t n = f.centerHz.size();
+    if (!f.valid || n < 4 || f.magDb.size() != n
+        || f.phaseDeg.size() != n || f.coherence.size() != n
+        || !finiteIn(f.delayMs, -1000.0, 1000.0))
+        return false;
+    for (size_t k = 0; k < n; ++k) {
+        if (!finiteIn(f.centerHz[k], 1.0, 100000.0)
+            || !finiteIn(f.magDb[k], -240.0, 240.0)
+            || !finiteIn(f.phaseDeg[k], -36000.0, 36000.0)
+            || !finiteIn(f.coherence[k], 0.0, 1.0))
+            return false;
+        if (k > 0 && !(f.centerHz[k] > f.centerHz[k - 1])) return false;
+    }
+    return true;
+}
+// Cau hinh hong (NaN/Inf/ngoai dai) khong duoc sinh valid/delay/Copy.
+bool configUsable(const AlignConfig& c) {
+    const bool slopeOk = c.slopeDbOct == 12 || c.slopeDbOct == 18
+        || c.slopeDbOct == 24 || c.slopeDbOct == 36 || c.slopeDbOct == 48;
+    return slopeOk
+        && finiteIn(c.fLow, 5.0, 5000.0)
+        && finiteIn(c.fHigh, c.fLow * 1.01, 20000.0)
+        && finiteIn(c.tempC, -40.0, 60.0)
+        && finiteIn(c.delayScanMs, 0.01, 50.0)
+        && finiteIn(c.bandLowHz, 20.0, 20000.0)
+        && finiteIn(c.bandHighHz, 20.0, 20000.0);
+}
+double sanePreviewDelay(double d, double fallback) {
+    return std::isfinite(d) ? juce::jlimit(-100.0, 100.0, d) : fallback;
+}
+bool finiteVecIn(const std::vector<double>& v, double lo, double hi) {
+    for (double x : v) if (!finiteIn(x, lo, hi)) return false;
+    return true;
 }
 bool sameTraceContent(const AlignTrace& a, const AlignTrace& b) {
     const auto& x = a.frame; const auto& y = b.frame;
-    if (x.centerHz.size() != y.centerHz.size() || x.centerHz.empty())
+    if (!traceUsable(a) || !traceUsable(b)
+        || x.centerHz.size() != y.centerHz.size())
         return false;
     for (size_t k = 0; k < x.centerHz.size(); ++k)
         if (std::abs(x.centerHz[k] - y.centerHz[k]) > 1e-6
@@ -36,7 +75,9 @@ bool sameTraceContent(const AlignTrace& a, const AlignTrace& b) {
 // Noi suy phuc theo log-tan so; ngoai dai tra false.
 bool interpTrace(const TFFrame& f, double hz, Cpx& out, double& coh) {
     const size_t n = f.centerHz.size();
-    if (n < 2 || hz < f.centerHz.front() || hz > f.centerHz.back()) return false;
+    if (n < 2 || f.magDb.size() != n || f.phaseDeg.size() != n
+        || f.coherence.size() != n || !std::isfinite(hz)
+        || hz < f.centerHz.front() || hz > f.centerHz.back()) return false;
     size_t i = 1;
     while (i < n - 1 && f.centerHz[i] < hz) ++i;
     const double f0 = f.centerHz[i - 1], f1 = f.centerHz[i];
@@ -46,22 +87,27 @@ bool interpTrace(const TFFrame& f, double hz, Cpx& out, double& coh) {
         const double ph = f.phaseDeg[k] * PI / 180.0;
         return Cpx(mag * std::cos(ph), mag * std::sin(ph));
     };
+    if (!finiteIn(t, 0.0, 1.0)) return false;
     out = cpxAt(i - 1) * (1.0 - t) + cpxAt(i) * t;
     coh = f.coherence[i - 1] * (1.0 - t) + f.coherence[i] * t;
-    return true;
+    return std::isfinite(out.real()) && std::isfinite(out.imag())
+        && finiteIn(coh, 0.0, 1.0);
 }
 struct BandPoint { double hz; Cpx full, sub; double weight; double coh = 0; };
 // Diem trong dai lo..hi (luoi log 61 diem), trong so sqrt(Coh1*Coh2).
 std::vector<BandPoint> bandPointsRange(const AlignPosition& pos, double lo, double hi) {
     std::vector<BandPoint> pts;
-    if (lo <= 0 || hi <= lo) return pts;
+    if (!finiteIn(lo, 1.0, 100000.0) || !finiteIn(hi, lo * 1.001, 100000.0))
+        return pts;
     for (int i = 0; i <= 60; ++i) {
         const double hz = lo * std::pow(hi / lo, i / 60.0);
         Cpx f, s; double cf = 0, cs = 0;
         if (!interpTrace(pos.full.frame, hz, f, cf)) continue;
         if (!interpTrace(pos.sub.frame, hz, s, cs)) continue;
         const double w = std::sqrt(std::max(0.0, cf) * std::max(0.0, cs));
-        if (w < 0.3) continue; // Coherence qua thap: khong tin diem nay
+        if (!finiteIn(w, 0.3, 1.0)) continue; // Coherence thap/hong
+        if (!std::isfinite(std::abs(f)) || !std::isfinite(std::abs(s)))
+            continue;
         pts.push_back({hz, f, s, w, w});
     }
     return pts;
@@ -73,6 +119,7 @@ std::vector<BandPoint> bandPoints(const AlignPosition& pos, double fc) {
 // Diem cong huong: 10log10( sum w|F+S.e|^2 / sum w(|F|^2+|S|^2) ).
 // Bang nhau + dong pha -> +3.01 dB; nguoc pha -> am sau.
 double resonanceScore(const std::vector<BandPoint>& pts, double delayMs, bool invert) {
+    if (!finiteIn(delayMs, -100.0, 100.0)) return -60.0;
     double num = 0, den = 0;
     for (auto& p : pts) {
         const double ph = -2.0 * PI * p.hz * delayMs / 1000.0;
@@ -81,8 +128,9 @@ double resonanceScore(const std::vector<BandPoint>& pts, double delayMs, bool in
         num += p.weight * std::norm(tot);
         den += p.weight * (std::norm(p.full) + std::norm(p.sub));
     }
-    if (den <= 0) return -60.0;
-    return 10.0 * std::log10(std::max(1e-12, num / den));
+    if (!std::isfinite(num) || !std::isfinite(den) || den <= 0) return -60.0;
+    const double sc = 10.0 * std::log10(std::max(1e-12, num / den));
+    return finiteIn(sc, -240.0, 240.0) ? sc : -60.0;
 }
 struct DelayChoice { double delayMs = 0; bool invert = false; double score = -60; };
 // Quet delay + dao cuc, uu tien delay NHO (v0617): trong cac ung vien
@@ -90,6 +138,7 @@ struct DelayChoice { double delayMs = 0; bool invert = false; double score = -60
 // (hoa thi khong dao cuc truoc, roi diem cao hon).
 DelayChoice scanDelay(const std::vector<std::vector<BandPoint>>& posPts,
                       double scanMs) {
+    if (!finiteIn(scanMs, 0.01, 50.0)) return DelayChoice{}; // score -60
     auto totalScore = [&](double d, bool inv) {
         double s = 0, wsum = 0;
         for (auto& pts : posPts) {
@@ -97,7 +146,8 @@ DelayChoice scanDelay(const std::vector<std::vector<BandPoint>>& posPts,
             double w = 0; for (auto& p : pts) w += p.weight;
             s += resonanceScore(pts, d, inv) * w; wsum += w;
         }
-        return wsum > 0 ? s / wsum : -60.0;
+        const double v = wsum > 0 ? s / wsum : -60.0;
+        return finiteIn(v, -240.0, 240.0) ? v : -60.0;
     };
     double best = -1e9;
     for (int inv = 0; inv < 2; ++inv)
@@ -121,6 +171,8 @@ DelayChoice scanDelay(const std::vector<std::vector<BandPoint>>& posPts,
 double findCrossover(const AlignPosition& pos, const AlignConfig& cfg,
                      bool& crossing) {
     crossing = false;
+    if (!finiteIn(cfg.fLow, 1.0, 100000.0)
+        || !finiteIn(cfg.fHigh, cfg.fLow * 1.001, 100000.0)) return 0;
     double prevHz = 0, prevDiff = 0; bool havePrev = false;
     double nearestHz = 0, nearestAbs = 1e9;
     for (int i = 0; i <= 200; ++i) {
@@ -128,7 +180,9 @@ double findCrossover(const AlignPosition& pos, const AlignConfig& cfg,
         Cpx f, s; double cf = 0, cs = 0;
         if (!interpTrace(pos.full.frame, hz, f, cf)) continue;
         if (!interpTrace(pos.sub.frame, hz, s, cs)) continue;
-        if (cf < 0.5 || cs < 0.5) { havePrev = false; continue; }
+        if (!finiteIn(cf, 0.5, 1.0) || !finiteIn(cs, 0.5, 1.0)
+            || !std::isfinite(std::abs(f)) || !std::isfinite(std::abs(s)))
+            { havePrev = false; continue; }
         const double diff = 20.0 * std::log10(std::max(1e-12, std::abs(f)))
                           - 20.0 * std::log10(std::max(1e-12, std::abs(s)));
         if (std::abs(diff) < nearestAbs) { nearestAbs = std::abs(diff); nearestHz = hz; }
@@ -143,6 +197,11 @@ double findCrossover(const AlignPosition& pos, const AlignConfig& cfg,
 }
 void fillRecommendation(AlignResult& r, const DelayChoice& ch,
                         const AlignConfig& cfg) {
+    if (!finiteIn(ch.delayMs, -50.0, 50.0) || !finiteIn(ch.score, -240.0, 240.0)
+        || !configUsable(cfg)) {
+        r.addedDelaySubMs = 0; r.delayMs = 0; r.delayMetres = 0;
+        r.speakerToDelay.clear(); r.scoreAfterDb = -60.0; return;
+    }
     r.addedDelaySubMs = ch.delayMs;
     r.invertSub = ch.invert;
     r.scoreAfterDb = ch.score;
@@ -150,11 +209,11 @@ void fillRecommendation(AlignResult& r, const DelayChoice& ch,
         r.speakerToDelay = U("Không cần delay thêm");
         r.delayMs = 0;
     } else if (ch.delayMs > 0) {
-        r.speakerToDelay = cfg.trace2Name;
+        r.speakerToDelay = cfg.trace2Name.isNotEmpty() ? cfg.trace2Name : U("Sub");
         r.delayMs = ch.delayMs;
     } else {
         // Delay am them vao vet 2 = delay vet 1 mot luong duong tuong duong.
-        r.speakerToDelay = cfg.trace1Name;
+        r.speakerToDelay = cfg.trace1Name.isNotEmpty() ? cfg.trace1Name : U("Full");
         r.delayMs = -ch.delayMs;
     }
     r.delayMetres = delayMsToMetres(r.delayMs, cfg.tempC);
@@ -171,6 +230,7 @@ struct BandMetrics {
 BandMetrics bandMetrics(const std::vector<BandPoint>& pts, double delayMs,
                         bool invert) {
     BandMetrics m;
+    if (!finiteIn(delayMs, -100.0, 100.0)) return m;
     double wSum = 0, phB = 0, phA = 0, cohGeoSum = 0, sumGain = 0;
     for (auto& pt : pts) {
         const double d0 = std::abs(wrapDeg(
@@ -188,7 +248,8 @@ BandMetrics bandMetrics(const std::vector<BandPoint>& pts, double delayMs,
         sumGain += pt.weight * 20.0 * std::log10(
             std::max(1e-12, std::abs(tot)) / std::max(1e-12, stronger));
     }
-    if (wSum > 0 && !pts.empty()) {
+    if (wSum > 0 && !pts.empty() && std::isfinite(phB) && std::isfinite(phA)
+        && std::isfinite(sumGain) && std::isfinite(cohGeoSum)) {
         m.phaseBeforeDeg = phB / wSum; m.phaseAfterDeg = phA / wSum;
         m.matchBeforePct = juce::jlimit(0.0, 100.0,
             100.0 * (1.0 - m.phaseBeforeDeg / 180.0));
@@ -205,17 +266,27 @@ BandMetrics bandMetrics(const std::vector<BandPoint>& pts, double delayMs,
 } // namespace
 
 double delayMsToMetres(double ms, double tempC) {
-    return ms / 1000.0 * speedOfSound(tempC);
+    if (!finiteIn(ms, -1000.0, 1000.0) || !finiteIn(tempC, -40.0, 60.0))
+        return 0.0;
+    const double m = ms / 1000.0 * speedOfSound(tempC);
+    return std::isfinite(m) ? m : 0.0;
 }
 double metresToDelayMs(double metres, double tempC) {
+    if (!finiteIn(metres, -1000.0, 1000.0) || !finiteIn(tempC, -40.0, 60.0))
+        return 0.0;
     const double c = speedOfSound(tempC);
-    return c > 0 ? metres / c * 1000.0 : 0.0;
+    const double ms = c > 0 ? metres / c * 1000.0 : 0.0;
+    return std::isfinite(ms) ? ms : 0.0;
 }
 
 AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
                              double previewDelayMs, bool previewInvert,
                              bool usePreview) {
     AlignResult r;
+    if (!configUsable(cfg)) {
+        r.error = U("Cấu hình Giao Thoa không hợp lệ (số không hữu hạn/ngoài dải), không tạo delay");
+        return r;
+    }
     if (!pos.hasFull || !traceUsable(pos.full) || !pos.hasSub || !traceUsable(pos.sub)) {
         r.error = U("Chưa đủ lượt đo Full và Sub (cần trace TF còn Phase/Coherence)");
         return r;
@@ -259,15 +330,21 @@ AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
     r.scoreBeforeDb = resonanceScore(pts, 0.0, false);
     const DelayChoice ch = scanDelay({pts}, cfg.delayScanMs);
     fillRecommendation(r, ch, cfg);
-    const double afterDelay = usePreview ? previewDelayMs : ch.delayMs;
-    const bool afterInvert = usePreview ? previewInvert : ch.invert;
+    // Preview NaN/Inf khong duoc lam hong the/Copy/bao cao: roi ve
+    // delay toi uu da chot; preview huu han cuc doan bi kep +-100ms.
+    const bool previewOk = usePreview && std::isfinite(previewDelayMs);
+    const double afterDelay = previewOk
+        ? sanePreviewDelay(previewDelayMs, ch.delayMs) : ch.delayMs;
+    const bool afterInvert = previewOk ? previewInvert : ch.invert;
     auto totalDbAt = [&](double hz, double d, bool inv) {
+        if (!finiteIn(d, -100.0, 100.0)) return -120.0;
         Cpx ff, ss; double a = 0, b = 0;
         if (!interpTrace(pos.full.frame, hz, ff, a)
             || !interpTrace(pos.sub.frame, hz, ss, b)) return -120.0;
         const double ph = -2.0 * PI * hz * d / 1000.0;
         const Cpx tot = ff + ss * (inv ? -1.0 : 1.0) * Cpx(std::cos(ph), std::sin(ph));
-        return 20.0 * std::log10(std::max(1e-12, std::abs(tot)));
+        const double db = 20.0 * std::log10(std::max(1e-12, std::abs(tot)));
+        return finiteIn(db, -240.0, 240.0) ? db : -120.0;
     };
     r.totalAtFcBeforeDb = totalDbAt(fc, 0.0, false);
     r.totalAtFcAfterDb = totalDbAt(fc, afterDelay, afterInvert);
@@ -304,6 +381,7 @@ AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
                 if (!interpTrace(pos.total.frame, pt.hz, t, ct) || ct < 0.3) continue;
                 const double diff = 20.0 * std::log10(std::max(1e-12, std::abs(t)))
                                   - totalDbAt(pt.hz, ch.delayMs, ch.invert);
+                if (!finiteIn(diff, -480.0, 480.0)) continue;
                 ss += diff * diff; mean += diff; ++n;
             }
             if (n >= 5) {
@@ -341,6 +419,49 @@ AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
         r.warnings.add(U("Lệch pha tại điểm giao >90°, kiểm tra cực tính/delay trước khi nhập DSP"));
     if (cf < 0.7 || cs < 0.7)
         r.warnings.add(U("Coherence tại điểm giao chưa cao, kết quả chỉ tham khảo, đo lại"));
+    // Cong cuoi: bat ky so hong nao con sot deu huy valid + delay,
+    // khong de the/Copy/bao cao hien delay gia.
+    const bool scalarsOk = finiteIn(r.crossoverHz, 1.0, 100000.0)
+        && finiteIn(r.bandLowHz, 1.0, 100000.0)
+        && finiteIn(r.bandHighHz, r.bandLowHz, 100000.0)
+        && finiteIn(r.phaseDiffDeg, -180.0, 180.0)
+        && finiteIn(r.cohFull, 0.0, 1.0) && finiteIn(r.cohSub, 0.0, 1.0)
+        && finiteIn(r.addedDelaySubMs, -cfg.delayScanMs, cfg.delayScanMs)
+        && finiteIn(r.delayMs, 0.0, cfg.delayScanMs)
+        && finiteIn(r.delayMetres, 0.0, 20.0)
+        && finiteIn(r.gainTrimSubDb, -6.0, 6.0)
+        && finiteIn(r.scoreBeforeDb, -240.0, 240.0)
+        && finiteIn(r.scoreAfterDb, -240.0, 240.0)
+        && finiteIn(r.phaseBeforeDeg, 0.0, 180.0)
+        && finiteIn(r.phaseAfterDeg, 0.0, 180.0)
+        && finiteIn(r.matchBeforePct, 0.0, 100.0)
+        && finiteIn(r.matchAfterPct, 0.0, 100.0)
+        && finiteIn(r.confidencePct, 0.0, 100.0)
+        && finiteIn(r.sumGainDb, -240.0, 240.0)
+        && finiteIn(r.previewDelayMs, -100.0, 100.0)
+        && finiteIn(r.previewPhaseAfterDeg, 0.0, 180.0)
+        && finiteIn(r.previewMatchAfterPct, 0.0, 100.0)
+        && finiteIn(r.previewSumGainDb, -240.0, 240.0)
+        && finiteIn(r.verifyDelayMs, -cfg.delayScanMs, cfg.delayScanMs)
+        && r.speakerToDelay.isNotEmpty()
+        && r.gridHz.size() == r.fullDb.size()
+        && r.gridHz.size() == r.subDb.size()
+        && r.gridHz.size() == r.totalBeforeDb.size()
+        && r.gridHz.size() == r.totalAfterDb.size()
+        && r.gridHz.size() == r.phaseDiffGridDeg.size()
+        && finiteVecIn(r.gridHz, 1.0, 100000.0)
+        && finiteVecIn(r.fullDb, -240.0, 240.0)
+        && finiteVecIn(r.subDb, -240.0, 240.0)
+        && finiteVecIn(r.totalBeforeDb, -240.0, 240.0)
+        && finiteVecIn(r.totalAfterDb, -240.0, 240.0)
+        && finiteVecIn(r.phaseDiffGridDeg, -180.0, 180.0)
+        && finiteVecIn(r.phaseBeforeGridDeg, -180.0, 180.0)
+        && finiteVecIn(r.phaseAfterGridDeg, -180.0, 180.0);
+    if (!scalarsOk) {
+        AlignResult bad;
+        bad.error = U("Dữ liệu đo/cấu hình không hợp lệ, không tạo delay để nhập DSP");
+        return bad;
+    }
     r.valid = true;
     return r;
 }
@@ -348,6 +469,10 @@ AlignResult analyzeAlignment(const AlignPosition& pos, const AlignConfig& cfg,
 AlignSessionResult analyzeAlignSession(const std::vector<AlignPosition>& positions,
                                        const AlignConfig& cfg) {
     AlignSessionResult out;
+    if (!configUsable(cfg)) {
+        out.error = U("Cấu hình Giao Thoa không hợp lệ, không tạo delay chung");
+        return out;
+    }
     std::vector<std::vector<BandPoint>> allPts;
     std::vector<int> usedIdx;
     for (size_t i = 0; i < positions.size() && i < 4; ++i) {
@@ -415,6 +540,7 @@ AlignSessionResult analyzeAlignSession(const std::vector<AlignPosition>& positio
                               * Cpx(std::cos(ph), std::sin(ph));
                 const double diff = 20.0 * std::log10(std::max(1e-12, std::abs(t)))
                     - 20.0 * std::log10(std::max(1e-12, std::abs(tot)));
+                if (!finiteIn(diff, -480.0, 480.0)) continue;
                 ss += diff * diff; mean += diff; ++n;
             }
         }
@@ -436,6 +562,19 @@ AlignSessionResult analyzeAlignSession(const std::vector<AlignPosition>& positio
                 + " -> " + juce::String(after, 2)
                 + U(" dB), cân nhắc vị trí mic/delay riêng"));
     }
+    if (!finiteIn(cons.addedDelaySubMs, -cfg.delayScanMs, cfg.delayScanMs)
+        || !finiteIn(cons.delayMs, 0.0, cfg.delayScanMs)
+        || !finiteIn(cons.delayMetres, 0.0, 20.0)
+        || !finiteIn(cons.crossoverHz, 1.0, 100000.0)
+        || !finiteIn(cons.matchAfterPct, 0.0, 100.0)
+        || !finiteIn(cons.confidencePct, 0.0, 100.0)
+        || cons.speakerToDelay.isEmpty()) {
+        AlignSessionResult bad;
+        bad.perPosition = out.perPosition;
+        bad.error = U("Dữ liệu đo/cấu hình không hợp lệ, không tạo delay chung");
+        return bad;
+    }
+    cons.valid = true;
     out.consensus = cons;
     out.valid = true;
     return out;
@@ -450,6 +589,7 @@ struct SmartMetrics {
 SmartMetrics smartMetrics(const std::vector<BandPoint>& pts, double delayMs,
                           bool invert, int positionsUsed) {
     SmartMetrics m;
+    if (!finiteIn(delayMs, -12.0, 12.0)) return m;
     double wSum = 0, matchW = 0, mean = 0, sq = 0, sumGain = 0, cohSum = 0;
     for (auto& pt : pts) {
         const double ms = std::abs(pt.sub), mf = std::abs(pt.full);
@@ -471,7 +611,9 @@ SmartMetrics smartMetrics(const std::vector<BandPoint>& pts, double delayMs,
             std::max(1e-12, std::abs(tot)) / std::max(1e-12, stronger));
         cohSum += coh;
     }
-    if (wSum > 0 && !pts.empty()) {
+    if (wSum > 0 && !pts.empty() && std::isfinite(matchW)
+        && std::isfinite(mean) && std::isfinite(sq)
+        && std::isfinite(sumGain) && std::isfinite(cohSum)) {
         m.matchPct = 100.0 * matchW / wSum;
         m.meanDeg = mean / wSum;
         m.rmsDeg = std::sqrt(sq / wSum);
@@ -487,12 +629,19 @@ SmartSumCandidate smartCandidate(const std::vector<BandPoint>& pts,
                                  const AlignConfig& cfg, bool invert,
                                  int positionsUsed) {
     SmartSumCandidate best;
+    if (!configUsable(cfg) || pts.empty()) return best;
     // Quet delay tuong doi 0-12 ms: addedDelaySubMs duong = delay
     // vet 2, am = delay vet 1; phat delay nho trong diem (module rieng).
     for (double d = -12.0; d <= 12.0 + 1e-9; d += 0.01) {
         const auto m = smartMetrics(pts, d, invert, positionsUsed);
         const double score = m.rmsDeg + 1.6 * std::abs(d)
                            - 0.08 * m.matchPct;
+        if (!finiteIn(score, -100.0, 300.0)
+            || !finiteIn(m.matchPct, 0.0, 100.0)
+            || !finiteIn(m.rmsDeg, 0.0, 180.0)
+            || !finiteIn(m.meanDeg, 0.0, 180.0)
+            || !finiteIn(m.sumGainDb, -240.0, 240.0)
+            || !finiteIn(m.confidencePct, 0.0, 100.0)) continue;
         if (!best.valid || score < best.score - 1e-9) {
             best.valid = true; best.invertSub = invert;
             best.addedDelaySubMs = d; best.score = score;
@@ -501,17 +650,22 @@ SmartSumCandidate smartCandidate(const std::vector<BandPoint>& pts,
             best.confidencePct = m.confidencePct;
         }
     }
+    if (!best.valid) return best;
     if (std::abs(best.addedDelaySubMs) < 0.02) {
         best.speakerToDelay = U("Không cần delay thêm");
         best.delayMs = 0;
     } else if (best.addedDelaySubMs > 0) {
-        best.speakerToDelay = cfg.trace2Name;
+        best.speakerToDelay = cfg.trace2Name.isNotEmpty() ? cfg.trace2Name : U("Sub");
         best.delayMs = best.addedDelaySubMs;
     } else {
-        best.speakerToDelay = cfg.trace1Name;
+        best.speakerToDelay = cfg.trace1Name.isNotEmpty() ? cfg.trace1Name : U("Full");
         best.delayMs = -best.addedDelaySubMs;
     }
     best.delayMetres = delayMsToMetres(best.delayMs, cfg.tempC);
+    if (!finiteIn(best.delayMs, 0.0, 12.0)
+        || !finiteIn(best.delayMetres, 0.0, 5.0)
+        || best.speakerToDelay.isEmpty())
+        return SmartSumCandidate{};
     return best;
 }
 } // namespace
@@ -520,9 +674,16 @@ SmartSumResult analyzeSmartSum(const std::vector<AlignPosition>& positions,
                                const AlignConfig& cfg,
                                double previewDelayMs, bool previewInvert) {
     SmartSumResult out;
-    out.previewDelayMs = previewDelayMs;
-    out.previewInvert = previewInvert;
+    out.previewDelayMs = std::isfinite(previewDelayMs)
+        ? juce::jlimit(-12.0, 12.0, previewDelayMs) : 0.0;
+    out.previewInvert = std::isfinite(previewDelayMs) ? previewInvert : false;
+    previewDelayMs = out.previewDelayMs;
+    previewInvert = out.previewInvert;
     out.verdictText = U("CHƯA ĐỦ DỮ LIỆU TIN CẬY");
+    if (!configUsable(cfg)) {
+        out.error = U("Cấu hình Smart Sum không hợp lệ (số không hữu hạn/ngoài dải), không tạo A/B/Copy");
+        return out;
+    }
     std::vector<int> used;
     // Toi da 4 mic phan biet: quet het dau vao, bo trung ca hai vet
     // truoc khi dem gioi han 4 de chon/tinh/the/bao cao nhat quan.
@@ -670,14 +831,15 @@ SmartSumResult analyzeSmartSum(const std::vector<AlignPosition>& positions,
                 if (!interpTrace(pos.full.frame, hz, f, cf)
                     || !interpTrace(pos.sub.frame, hz, s, cs)) continue;
                 const double mf = std::abs(f), ms = std::abs(s);
-                if (mf <= 1e-12 && ms <= 1e-12) continue;
+                if (!std::isfinite(mf) || !std::isfinite(ms)
+                    || (mf <= 1e-12 && ms <= 1e-12)) continue;
                 const double interaction = 2.0 * mf * ms
                     / std::max(1e-18, mf * mf + ms * ms);
                 const double geo = std::sqrt(std::max(0.0, cf)
                                            * std::max(0.0, cs));
                 const double w = interaction
                     * (0.05 + 0.95 * juce::jlimit(0.0, 1.0, geo));
-                if (w <= 0) continue;
+                if (!finiteIn(w, 1e-12, 1.0)) continue;
                 auto totalPow = [&](double d, bool inv) {
                     const double ph = -2.0 * PI * hz * d / 1000.0;
                     const Cpx tot = f + s * (inv ? -1.0 : 1.0)
@@ -694,7 +856,11 @@ SmartSumResult analyzeSmartSum(const std::vector<AlignPosition>& positions,
                 deltaSum += w * std::abs(wrapDeg(
                     (std::arg(s) - std::arg(f)) * 180.0 / PI));
             }
-            if (wSum <= 0) continue;
+            if (!std::isfinite(wSum) || wSum <= 0
+                || !std::isfinite(curPow) || !std::isfinite(prevPow)
+                || !std::isfinite(deltaSum)) continue;
+            if (includeCandidates
+                && (!std::isfinite(aPow) || !std::isfinite(bPow))) continue;
             auto toDb = [&](double powSum) {
                 return 10.0 * std::log10(std::max(1e-24, powSum / wSum));
             };
@@ -765,7 +931,9 @@ SmartSumResult analyzeSmartSum(const std::vector<AlignPosition>& positions,
                                        * std::max(0.0, cs));
             const double w = interaction
                 * (0.05 + 0.95 * juce::jlimit(0.0, 1.0, geo));
-            if (w <= 0) continue;
+            if (!finiteIn(w, 1e-12, 1.0)
+                || !std::isfinite(std::abs(f)) || !std::isfinite(std::abs(s)))
+                continue;
             wSum += w;
             deltaSum += w * std::abs(wrapDeg(
                 (std::arg(s) - std::arg(f)) * 180.0 / PI));
@@ -801,14 +969,64 @@ SmartSumResult analyzeSmartSum(const std::vector<AlignPosition>& positions,
     return out;
 }
 
+namespace {
+bool candidateReliable(const SmartSumCandidate& c, bool expectInvert) {
+    if (!c.valid || c.invertSub != expectInvert
+        || c.speakerToDelay.isEmpty()
+        || !finiteIn(c.addedDelaySubMs, -12.0, 12.0)
+        || !finiteIn(c.delayMs, 0.0, 12.0)
+        || !finiteIn(c.delayMetres, 0.0, 5.0)
+        || !finiteIn(c.matchPct, 0.0, 100.0)
+        || !finiteIn(c.rmsPhaseDeg, 0.0, 180.0)
+        || !finiteIn(c.meanPhaseDeg, 0.0, 180.0)
+        || !finiteIn(c.sumGainDb, -80.0, 10.0)
+        || !finiteIn(c.confidencePct, 0.0, 100.0)
+        || !finiteIn(c.score, -100.0, 300.0))
+        return false;
+    // delayMs phai khop dau/gia tri addedDelaySubMs (kep 0 khi <0,02).
+    const double expectMs = std::abs(c.addedDelaySubMs) < 0.02
+        ? 0.0 : std::abs(c.addedDelaySubMs);
+    if (std::abs(c.delayMs - expectMs) > 0.011) return false;
+    // Met/ms phai hop van toc am nhiet do hop ly (325-362 m/s).
+    if (c.delayMs >= 0.02) {
+        const double ratio = c.delayMetres / c.delayMs; // m moi ms
+        if (!finiteIn(ratio, 0.30, 0.38)) return false;
+    } else if (c.delayMetres > 0.01) return false;
+    return true;
+}
+} // namespace
 bool smartSumReliable(const SmartSumResult& r) {
     return r.valid && r.candidatesValid && r.recommendValid && r.bandReliable
-        && r.meanCoherencePct >= 50.0 && r.coveragePct >= 50.0
-        && r.confidencePct >= 35.0;
+        && finiteIn(r.bandLowHz, 20.0, 20000.0)
+        && finiteIn(r.bandHighHz, r.bandLowHz * 1.001, 20000.0)
+        && finiteIn(r.crossoverHz, r.bandLowHz, r.bandHighHz)
+        && finiteIn(r.currentMatchPct, 0.0, 100.0)
+        && finiteIn(r.currentRmsPhaseDeg, 0.0, 180.0)
+        && finiteIn(r.currentMeanPhaseDeg, 0.0, 180.0)
+        && finiteIn(r.currentSumGainDb, -80.0, 10.0)
+        && finiteIn(r.meanCoherencePct, 50.0, 100.0)
+        && finiteIn(r.coveragePct, 50.0, 100.0)
+        && finiteIn(r.confidencePct, 35.0, 100.0)
+        && r.positionsUsed >= 1 && r.positionsUsed <= 4
+        && finiteIn(r.previewDelayMs, -12.0, 12.0)
+        && !r.gridHz.empty()
+        && r.predictedCurrentDb.size() == r.gridHz.size()
+        && r.predictedPreviewDb.size() == r.gridHz.size()
+        && r.predictedADb.size() == r.gridHz.size()
+        && r.predictedBDb.size() == r.gridHz.size()
+        && r.deltaPhaseDeg.size() == r.gridHz.size()
+        && finiteVecIn(r.gridHz, 1.0, 100000.0)
+        && finiteVecIn(r.predictedCurrentDb, -240.0, 240.0)
+        && finiteVecIn(r.predictedPreviewDb, -240.0, 240.0)
+        && finiteVecIn(r.predictedADb, -240.0, 240.0)
+        && finiteVecIn(r.predictedBDb, -240.0, 240.0)
+        && finiteVecIn(r.deltaPhaseDeg, 0.0, 180.0)
+        && candidateReliable(r.keepPolarity, false)
+        && candidateReliable(r.invertSub, true);
 }
 juce::String smartSumCopyText(const SmartSumResult& r, bool invert) {
     const auto& c = invert ? r.invertSub : r.keepPolarity;
-    if (!smartSumReliable(r) || !c.valid) return {};
+    if (!smartSumReliable(r) || !candidateReliable(c, invert)) return {};
     return U("Smart Sum ") + (invert ? "B" : "A")
         + U(" delay ") + c.speakerToDelay + " "
         + juce::String(c.delayMs, 2) + " ms = "
@@ -851,13 +1069,23 @@ Cpx xoverComplex(double hz, double fc, int slopeDbOct, bool highPass) {
 
 void crossoverResponse(double hz, double fcHz, int slopeDbOct, bool highPass,
                        double& magDb, double& phaseDeg) {
+    const bool slopeOk = slopeDbOct == 12 || slopeDbOct == 18
+        || slopeDbOct == 24 || slopeDbOct == 36 || slopeDbOct == 48;
+    if (!finiteIn(hz, 1.0, 100000.0) || !finiteIn(fcHz, 1.0, 100000.0)
+        || !slopeOk) { magDb = -120.0; phaseDeg = 0.0; return; }
     const Cpx h = xoverComplex(hz, fcHz, slopeDbOct, highPass);
     magDb = 20.0 * std::log10(std::max(1e-12, std::abs(h)));
     phaseDeg = wrapDeg(std::arg(h) * 180.0 / PI);
+    if (!finiteIn(magDb, -240.0, 240.0)) magDb = -120.0;
+    if (!finiteIn(phaseDeg, -180.0, 180.0)) phaseDeg = 0.0;
 }
 
 XoverResult autoCrossover(const AlignPosition& pos, const AlignConfig& cfg) {
     XoverResult best;
+    if (!configUsable(cfg)) {
+        best.error = U("Cấu hình Auto X-over không hợp lệ, không tạo delay");
+        return best;
+    }
     if (!pos.hasFull || !traceUsable(pos.full) || !pos.hasSub || !traceUsable(pos.sub)) {
         best.error = U("Auto X-over cần lượt đo Full và Sub trước");
         return best;
@@ -874,7 +1102,9 @@ XoverResult autoCrossover(const AlignPosition& pos, const AlignConfig& cfg) {
             if (!interpTrace(pos.full.frame, hz, f, cf)) continue;
             if (!interpTrace(pos.sub.frame, hz, s, cs)) continue;
             const double w = std::sqrt(std::max(0.0, cf) * std::max(0.0, cs));
-            if (w < 0.3) continue;
+            if (!finiteIn(w, 0.3, 1.0)
+                || !std::isfinite(std::abs(f)) || !std::isfinite(std::abs(s)))
+                continue;
             raw.push_back({hz, f, s, w});
         }
         if (raw.size() < 8) continue;
@@ -889,7 +1119,8 @@ XoverResult autoCrossover(const AlignPosition& pos, const AlignConfig& cfg) {
                         const Cpx tot = p.full * xoverComplex(p.hz, fc, slope, true)
                             + p.sub * xoverComplex(p.hz, fc, slope, false)
                               * (inv ? -1.0 : 1.0) * Cpx(std::cos(ph), std::sin(ph));
-                        totDb.push_back(20.0 * std::log10(std::max(1e-12, std::abs(tot))));
+                        const double db = 20.0 * std::log10(std::max(1e-12, std::abs(tot)));
+                        totDb.push_back(finiteIn(db, -240.0, 240.0) ? db : -120.0);
                     }
                     std::vector<double> sorted = totDb;
                     std::sort(sorted.begin(), sorted.end());
@@ -902,7 +1133,8 @@ XoverResult autoCrossover(const AlignPosition& pos, const AlignConfig& cfg) {
                     const double cost = flat + 0.01 * std::abs(d)
                         + (slope == 24 ? 0.0 : 0.02)
                         + 0.05 * std::abs(std::log2(fc / 100.0));
-                    if (cost < bestFlat) { bestFlat = cost; bestDelay = d; bestInv = inv == 1; }
+                    if (finiteIn(cost, 0.0, 480.0) && cost < bestFlat)
+                        { bestFlat = cost; bestDelay = d; bestInv = inv == 1; }
                 }
             if (bestFlat < bestCost) {
                 bestCost = bestFlat;
@@ -917,9 +1149,16 @@ XoverResult autoCrossover(const AlignPosition& pos, const AlignConfig& cfg) {
             }
         }
     }
+    if (best.valid && (!finiteIn(best.fcHz, 60.0, 160.0)
+        || !finiteIn(best.addedDelaySubMs, -10.0, 10.0)
+        || !finiteIn(best.flatRmsDb, 0.0, 480.0)
+        || !finiteIn(best.scoreDb, -480.0, 0.0))) {
+        XoverResult bad;
+        bad.error = U("Dữ liệu Auto X-over không hợp lệ, không tạo delay");
+        return bad;
+    }
     if (!best.valid)
         best.error = U("Không đủ Coherence vùng 60-160 Hz để gợi ý X-over");
-    (void)cfg;
     return best;
 }
 
@@ -928,6 +1167,7 @@ void FeedbackDetector::reset() {
     candidates_.clear(); confirmed_.clear(); hasPrevMedian_ = false;
 }
 void FeedbackDetector::tick(double dtSec) {
+    if (!finiteIn(dtSec, 0.0, 10.0)) dtSec = 0.0;
     for (auto& c : candidates_) c.sinceSeenSec += dtSec;
     candidates_.erase(std::remove_if(candidates_.begin(), candidates_.end(),
         [](const Candidate& c) { return c.sinceSeenSec > 1.0; }),
@@ -938,8 +1178,14 @@ void FeedbackDetector::tick(double dtSec) {
         confirmed_.end());
 }
 void FeedbackDetector::update(const SpectrumFrame& frame, double dtSec) {
+    if (!finiteIn(dtSec, 0.0, 10.0)) dtSec = 0.0;
     if (!frame.valid || frame.bandDb.size() < 7
         || frame.bandDb.size() != frame.centerHz.size()) { tick(dtSec); return; }
+    for (size_t i = 0; i < frame.bandDb.size(); ++i)
+        if (!finiteIn(frame.bandDb[i], -240.0, 240.0)
+            || !finiteIn(frame.centerHz[i], 1.0, 100000.0)
+            || (i > 0 && !(frame.centerHz[i] > frame.centerHz[i - 1])))
+            { tick(dtSec); return; }
     std::vector<double> sorted = frame.bandDb;
     std::sort(sorted.begin(), sorted.end());
     const double median = sorted[sorted.size() / 2];
@@ -1038,6 +1284,7 @@ std::vector<double> parseCsv(const juce::String& s) {
     return out;
 }
 void writeTrace(juce::String& out, const juce::String& key, const AlignTrace& t, bool has) {
+    has = has && traceUsable(t); // khong ghi vet hong thanh preset dung duoc
     out += key + "Has=" + (has ? "1" : "0") + "\n";
     if (!has) return;
     out += key + "Name=" + t.name.replace("\n", " ") + "\n";
@@ -1055,16 +1302,16 @@ bool readTrace(const juce::StringPairArray& kv, const juce::String& key,
     t.frame.magDb = parseCsv(kv.getValue(key + "Mag", ""));
     t.frame.phaseDeg = parseCsv(kv.getValue(key + "Phase", ""));
     t.frame.coherence = parseCsv(kv.getValue(key + "Coh", ""));
-    const size_t n = t.frame.centerHz.size();
-    t.frame.valid = n >= 4 && t.frame.magDb.size() == n
-        && t.frame.phaseDeg.size() == n && t.frame.coherence.size() == n;
+    t.frame.valid = true; // tam de traceUsable kiem toan bo noi dung
+    t.frame.valid = traceUsable(t);
     has = t.frame.valid;
     return t.frame.valid;
 }
 } // namespace
 
 juce::String alignSessionSerialize(const std::vector<AlignPosition>& positions,
-                                   const AlignConfig& cfg) {
+                                   const AlignConfig& cfgIn) {
+    const AlignConfig cfg = configUsable(cfgIn) ? cfgIn : AlignConfig{};
     juce::String out = "MakeNoise GiaoThoa preset v1\n";
     out += "fLow=" + juce::String(cfg.fLow, 2) + "\n";
     out += "fHigh=" + juce::String(cfg.fHigh, 2) + "\n";
@@ -1100,6 +1347,7 @@ bool alignSessionParse(const juce::String& text,
     cfg.bandLowHz = juce::jlimit(20.0, 19000.0, kv.getValue("bandLow", "80").getDoubleValue());
     cfg.bandHighHz = juce::jlimit(cfg.bandLowHz * 1.05, 20000.0,
                                   kv.getValue("bandHigh", "160").getDoubleValue());
+    if (!configUsable(cfg)) cfg = AlignConfig{};
     const int count = juce::jlimit(0, 4, kv.getValue("positions", "0").getIntValue());
     std::vector<AlignPosition> parsed;
     for (int i = 0; i < count; ++i) {
@@ -1116,11 +1364,18 @@ bool alignSessionParse(const juce::String& text,
 }
 juce::String feedbackNotchCsv(const std::vector<FeedbackMark>& marks) {
     juce::String out = "hz,level_dbfs,prominence_db,notch_gain_db,notch_q,ring_out,confidence\n";
-    for (auto& m : marks)
+    for (auto& m : marks) {
+        if (!finiteIn(m.hz, 1.0, 100000.0)
+            || !finiteIn(m.levelDb, -240.0, 240.0)
+            || !finiteIn(m.prominenceDb, 0.0, 240.0)
+            || !finiteIn(m.notchGainDb, -24.0, 0.0)
+            || !finiteIn(m.notchQ, 0.1, 100.0)
+            || !finiteIn(m.confidence, 0.0, 1.0)) continue;
         out += juce::String(m.hz, 1) + "," + juce::String(m.levelDb, 1) + ","
              + juce::String(m.prominenceDb, 1) + "," + juce::String(m.notchGainDb, 1)
              + "," + juce::String(m.notchQ, 1) + "," + (m.ringOut ? "1" : "0")
              + "," + juce::String(m.confidence, 2) + "\n";
+    }
     return out;
 }
 juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
@@ -1129,8 +1384,9 @@ juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
                          const SmartSumResult* smartSum) {
     juce::String out = U("MAKE NOISE — BÁO CÁO GIAO THOA SUB–FULL\n");
     out += U("Chỉ đề xuất nhập tay DSP. Không tự mute/ghi DSP/cắt audio. Đo lại Tổng sau khi nhập.\n");
-    out += U("Nhiệt độ ") + juce::String(cfg.tempC, 1) + U("°C, vận tốc âm ")
-         + juce::String(speedOfSound(cfg.tempC), 2) + " m/s\n";
+    const double repTempC = finiteIn(cfg.tempC, -40.0, 60.0) ? cfg.tempC : 25.0;
+    out += U("Nhiệt độ ") + juce::String(repTempC, 1) + U("°C, vận tốc âm ")
+         + juce::String(speedOfSound(repTempC), 2) + " m/s\n";
     auto appendSmartSumReport = [&]() {
         if (!smartSum) return;
         out += U("PREDICTED SUM / SMART SUM (C++):\n");
@@ -1142,12 +1398,15 @@ juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
                  + juce::String(smartSum->positionsUsed) + "/4";
             if (!smartSum->positionNames.isEmpty())
                 out += " (" + smartSum->positionNames.joinIntoString(", ") + ")";
+            auto pct = [](double v) {
+                return finiteIn(v, 0.0, 100.0) ? v : 0.0;
+            };
             out += U("; Coherence hình học trung bình ")
-                 + juce::String(smartSum->meanCoherencePct, 0)
+                 + juce::String(pct(smartSum->meanCoherencePct), 0)
                  + U("%, độ phủ điểm ≥50% ")
-                 + juce::String(smartSum->coveragePct, 0)
+                 + juce::String(pct(smartSum->coveragePct), 0)
                  + U("%, độ tin cậy ")
-                 + juce::String(smartSum->confidencePct, 0)
+                 + juce::String(pct(smartSum->confidencePct), 0)
                  + U("% (cần ≥50%/≥50%/≥35% và vùng giao tin cậy). Đo lại gần hơn/ít ồn hơn hoặc chọn dải khác.\n");
             return;
         }
@@ -1214,19 +1473,44 @@ juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
     for (size_t i = 0; i < r.perPosition.size(); ++i) {
         auto& p = r.perPosition[i];
         out += U("Vị trí ") + juce::String((int)i + 1) + ": ";
-        if (!p.valid) { out += p.error + "\n"; continue; }
+        if (!p.valid || !finiteIn(p.crossoverHz, 1.0, 100000.0)
+            || !finiteIn(p.phaseDiffDeg, -180.0, 180.0)
+            || !finiteIn(p.cohFull, 0.0, 1.0) || !finiteIn(p.cohSub, 0.0, 1.0)
+            || !finiteIn(p.scoreBeforeDb, -240.0, 240.0)
+            || !finiteIn(p.scoreAfterDb, -240.0, 240.0)) {
+            out += (p.error.isNotEmpty() ? p.error
+                    : U("Dữ liệu không hợp lệ, không tạo delay")) + "\n";
+            continue;
+        }
         out += U("giao ") + juce::String(p.crossoverHz, 1) + " Hz"
              + (p.crossingFound ? "" : U(" (gần nhất, chưa giao)"))
              + U(", lệch pha ") + juce::String(p.phaseDiffDeg, 0) + U("°, Coherence Full/Sub ")
              + juce::String(p.cohFull * 100, 0) + "%/" + juce::String(p.cohSub * 100, 0)
              + U("%, điểm cộng hưởng ") + juce::String(p.scoreBeforeDb, 2)
              + " -> " + juce::String(p.scoreAfterDb, 2) + " dB";
-        if (p.hasMeasuredTotal)
+        if (p.hasMeasuredTotal && finiteIn(p.measuredTotalAtFcDb, -240.0, 240.0)
+            && finiteIn(p.totalAtFcBeforeDb, -240.0, 240.0))
             out += U(", Tổng đo thật tại điểm giao ") + juce::String(p.measuredTotalAtFcDb, 1)
                  + U(" dB (dự đoán trước ") + juce::String(p.totalAtFcBeforeDb, 1) + " dB)";
         out += "\n";
     }
     auto& c = r.consensus;
+    if (!finiteIn(c.delayMs, 0.0, 50.0) || !finiteIn(c.delayMetres, 0.0, 20.0)
+        || !finiteIn(c.addedDelaySubMs, -50.0, 50.0)
+        || !finiteIn(c.bandLowHz, 1.0, 100000.0)
+        || !finiteIn(c.bandHighHz, c.bandLowHz, 100000.0)
+        || !finiteIn(c.phaseBeforeDeg, 0.0, 180.0)
+        || !finiteIn(c.phaseAfterDeg, 0.0, 180.0)
+        || !finiteIn(c.matchBeforePct, 0.0, 100.0)
+        || !finiteIn(c.matchAfterPct, 0.0, 100.0)
+        || !finiteIn(c.confidencePct, 0.0, 100.0)
+        || !finiteIn(c.sumGainDb, -240.0, 240.0)
+        || !finiteIn(c.gainTrimSubDb, -6.0, 6.0)
+        || c.speakerToDelay.isEmpty()) {
+        out += U("ĐỀ XUẤT CHUNG BỊ CHẶN: dữ liệu không hợp lệ, không hiện delay để nhập DSP.\n");
+        appendSmartSumReport();
+        return out;
+    }
     out += U("ĐỀ XUẤT CHUNG (") + juce::String(r.positionsUsed) + U(" vị trí mic, ưu tiên delay nhỏ):\n");
     out += U("- Delay ") + c.speakerToDelay + " " + juce::String(c.delayMs, 2)
          + " ms = " + juce::String(c.delayMetres, 3) + " m\n";
@@ -1244,7 +1528,9 @@ juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
              "độ tin cậy % = 100×[trung bình sqrt(Coh1×Coh2) trên điểm dùng]"
              "×[điểm dùng/(61×số vị trí dùng)]. Metrics trên là ở delay tối ưu đã chốt, "
              "không phải slider xem trước.\n");
-    if (c.hasMeasuredTotal)
+    if (c.hasMeasuredTotal && finiteIn(c.verifyDelayMs, -50.0, 50.0)
+        && finiteIn(c.verifyRmsDb, 0.0, 480.0)
+        && finiteIn(c.verifyMeanDb, -480.0, 480.0))
         out += U("- Kiểm chứng sau nhập DSP (delay đã chốt ")
              + juce::String(c.verifyDelayMs, 2) + U(" ms thêm vào vết 2")
              + (c.verifyInvert ? U(", đảo cực vết 2") : U(", giữ cực tính"))
@@ -1254,7 +1540,9 @@ juce::String alignReport(const AlignSessionResult& r, const AlignConfig& cfg,
              + (c.verifyPass ? U("ĐẠT") : U("CHƯA ĐẠT, kiểm tra delay/cực tính/gain rồi đo lại"))
              + "\n";
     for (auto& w : c.warnings) out += U("- Cảnh báo: ") + w + "\n";
-    if (xover && xover->valid) {
+    if (xover && xover->valid && finiteIn(xover->fcHz, 60.0, 160.0)
+        && finiteIn(xover->addedDelaySubMs, -10.0, 10.0)
+        && finiteIn(xover->flatRmsDb, 0.0, 480.0)) {
         out += U("AUTO X-OVER: điểm cắt ") + juce::String(xover->fcHz, 0) + " Hz, "
              + xover->filterName + U(" (Full thông cao, Sub thông thấp), delay thêm Sub ")
              + juce::String(xover->addedDelaySubMs, 2) + " ms"
@@ -1279,24 +1567,10 @@ AlignTrace averageAlignTraces(const std::vector<AlignTrace>& traces,
     AlignTrace out; out.name = name;
     std::vector<const AlignTrace*> usable;
     double lo = 20.0, hi = 20000.0;
-    auto sameTrace = [](const AlignTrace& a, const AlignTrace& b) {
-        const auto& x = a.frame; const auto& y = b.frame;
-        if (x.centerHz.size() != y.centerHz.size() || x.centerHz.empty())
-            return false;
-        const size_t n = x.centerHz.size();
-        for (size_t k = 0; k < n; ++k) {
-            if (std::abs(x.centerHz[k] - y.centerHz[k]) > 1e-6
-                || std::abs(x.magDb[k] - y.magDb[k]) > 1e-9
-                || std::abs(x.phaseDeg[k] - y.phaseDeg[k]) > 1e-9
-                || std::abs(x.coherence[k] - y.coherence[k]) > 1e-9)
-                return false;
-        }
-        return true;
-    };
     for (auto& t : traces) {
         if (!traceUsable(t)) continue;
         bool duplicate = false;
-        for (auto* u : usable) if (sameTrace(t, *u)) { duplicate = true; break; }
+        for (auto* u : usable) if (sameTraceContent(t, *u)) { duplicate = true; break; }
         if (duplicate) continue; // vet trung noi dung chi tinh mot lan
         if (usable.size() >= 4) continue; // AVG toi da 4 vet phan biet
         usable.push_back(&t);
@@ -1314,14 +1588,20 @@ AlignTrace averageAlignTraces(const std::vector<AlignTrace>& traces,
             const double w = std::max(0.05, coh);
             sum += v * w; wSum += w; cohSum += coh;
         }
-        if (wSum <= 0) continue;
+        if (!std::isfinite(wSum) || wSum <= 0 || !std::isfinite(cohSum))
+            continue;
         const Cpx avg = sum / wSum;
+        const double avgDb = 20.0 * std::log10(std::max(1e-12, std::abs(avg)));
+        const double avgCoh = cohSum / (double)usable.size();
+        if (!finiteIn(avgDb, -240.0, 240.0) || !finiteIn(avgCoh, 0.0, 1.0))
+            continue;
         out.frame.centerHz.push_back(hz);
-        out.frame.magDb.push_back(20.0 * std::log10(std::max(1e-12, std::abs(avg))));
+        out.frame.magDb.push_back(avgDb);
         out.frame.phaseDeg.push_back(wrapDeg(std::arg(avg) * 180.0 / PI));
-        out.frame.coherence.push_back(cohSum / (double)usable.size());
+        out.frame.coherence.push_back(avgCoh);
     }
-    out.frame.valid = out.frame.centerHz.size() >= 4;
+    out.frame.valid = traceUsable(out);
+    if (!out.frame.valid) out.frame = TFFrame{};
     return out;
 }
 
@@ -1911,6 +2191,138 @@ bool stage8SelfTest(juce::String& log) {
             }
             check(avg4Ok, U("AVG tối đa 4 vết phân biệt, vết thứ 5 bị bỏ"));
         }
+    }
+
+    // Du lieu hong NaN/Inf/coherence>1/center khong tang/mag cuc doan:
+    // valid=false hoac candidate/Copy rong, khong delay gia, khong crash.
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const double inf = std::numeric_limits<double>::infinity();
+        auto allFinite = [](const std::vector<double>& v) {
+            for (double x : v) if (!std::isfinite(x)) return false;
+            return true;
+        };
+        auto corruptedOk = [&](const AlignPosition& bad,
+                               const juce::String& name) {
+            auto br = analyzeAlignment(bad, cfg, 0, false, false);
+            auto bm = analyzeSmartSum({bad}, cfg);
+            auto bx = autoCrossover(bad, cfg);
+            auto bs = analyzeAlignSession({bad}, cfg);
+            auto brep = alignReport(bs, cfg, &bx, det.marks(), &bm);
+            check(!br.valid && !bm.candidatesValid
+                  && !bm.keepPolarity.valid && !bm.invertSub.valid
+                  && bm.predictedADb.empty() && bm.predictedBDb.empty()
+                  && !smartSumReliable(bm)
+                  && smartSumCopyText(bm, false).isEmpty()
+                  && smartSumCopyText(bm, true).isEmpty()
+                  && !bx.valid && !bs.valid
+                  && !brep.contains(U("ĐỀ XUẤT CHUNG ("))
+                  && !brep.contains(U("- Smart Sum A (giữ cực): delay")),
+                  name);
+        };
+        AlignPosition bad = pos; bad.sub.frame.magDb[30] = nan;
+        corruptedOk(bad, U("NaN magnitude: chặn valid/A/B/Copy/X-over/báo cáo"));
+        bad = pos; bad.full.frame.phaseDeg[10] = inf;
+        corruptedOk(bad, U("Inf phase: chặn valid/A/B/Copy/X-over/báo cáo"));
+        bad = pos; bad.sub.frame.coherence[25] = 1.5;
+        corruptedOk(bad, U("Coherence >1: chặn valid/A/B/Copy"));
+        bad = pos; bad.sub.frame.coherence[25] = nan;
+        corruptedOk(bad, U("NaN Coherence: chặn valid/A/B/Copy"));
+        bad = pos; bad.sub.frame.centerHz[20] = bad.sub.frame.centerHz[19];
+        corruptedOk(bad, U("centerHz không tăng nghiêm ngặt: chặn valid/A/B/Copy"));
+        bad = pos; bad.full.frame.centerHz[5] = nan;
+        corruptedOk(bad, U("NaN centerHz: chặn valid/A/B/Copy"));
+        bad = pos; bad.sub.frame.magDb[30] = 1000.0;
+        corruptedOk(bad, U("magnitude cực trị +1000dB: chặn valid/A/B/Copy"));
+        bad = pos; bad.sub.frame.magDb[30] = -1000.0;
+        corruptedOk(bad, U("magnitude cực trị -1000dB: chặn valid/A/B/Copy"));
+        bad = pos; bad.sub.frame.phaseDeg[30] = 1e308;
+        corruptedOk(bad, U("phase cực trị 1e308: chặn, không treo/crash"));
+        // AVG voi vet hong: chi con 1 vet dung duoc -> invalid rong.
+        AlignTrace goodAvg{"A", synthTrace([](double) { return 0.0; },
+                                          [](double) { return 0.0; })};
+        AlignTrace badAvg = goodAvg; badAvg.name = "B";
+        badAvg.frame.magDb[10] = nan;
+        auto avgBad = averageAlignTraces({goodAvg, badAvg}, "AVG");
+        check(!avgBad.frame.valid && avgBad.frame.centerHz.empty(),
+              U("AVG vết NaN: invalid, không đường trung bình giả"));
+        // Cau hinh hong: khong valid/delay/Copy o ca ba loi tinh.
+        std::vector<AlignConfig> badCfgs;
+        AlignConfig bc1 = cfg; bc1.tempC = nan; badCfgs.push_back(bc1);
+        AlignConfig bc2 = cfg; bc2.delayScanMs = inf; badCfgs.push_back(bc2);
+        AlignConfig bc3 = cfg; bc3.fLow = nan; badCfgs.push_back(bc3);
+        AlignConfig bc4 = cfg; bc4.customBand = true; bc4.bandHighHz = inf;
+        badCfgs.push_back(bc4);
+        AlignConfig bc5 = cfg; bc5.slopeDbOct = 13; badCfgs.push_back(bc5);
+        bool cfgOk = true;
+        for (auto& bcfg : badCfgs) {
+            auto bm = analyzeSmartSum({pos}, bcfg);
+            cfgOk = cfgOk && !analyzeAlignment(pos, bcfg, 0, false, false).valid
+                && !bm.candidatesValid && !bm.keepPolarity.valid
+                && smartSumCopyText(bm, false).isEmpty()
+                && smartSumCopyText(bm, true).isEmpty()
+                && !autoCrossover(pos, bcfg).valid
+                && !analyzeAlignSession({pos}, bcfg).valid;
+        }
+        check(cfgOk, U("config NaN/Inf/slope sai: không valid/delay/Copy"));
+        // Preview NaN/Inf: roi ve trang thai an toan, metrics/duong huu han,
+        // delay toi uu tu du lieu tot khong bi lam hong.
+        auto pvBad = analyzeAlignment(pos, cfg, nan, true, true);
+        check(pvBad.valid && std::isfinite(pvBad.previewDelayMs)
+              && std::isfinite(pvBad.previewMatchAfterPct)
+              && std::abs(pvBad.delayMs - r.delayMs) < 1e-9
+              && allFinite(pvBad.totalAfterDb)
+              && allFinite(pvBad.phaseAfterGridDeg),
+              U("preview NaN: metrics/đường hữu hạn, delay tối ưu giữ nguyên"));
+        auto smPv = analyzeSmartSum({pos}, cfg, inf, true);
+        check(smPv.candidatesValid && std::isfinite(smPv.previewDelayMs)
+              && allFinite(smPv.predictedPreviewDb)
+              && smartSumCopyText(smPv, false).isNotEmpty(),
+              U("preview Smart Sum Inf: đường xem trước hữu hạn"));
+        // Khoa Copy ca hai candidate: sua hong bat ky truong nao cung chan.
+        auto goodSm = analyzeSmartSum({pos}, cfg);
+        check(smartSumReliable(goodSm)
+              && smartSumCopyText(goodSm, false).isNotEmpty()
+              && smartSumCopyText(goodSm, true).isNotEmpty(),
+              U("Smart Sum tốt: reliable, Copy A/B mở"));
+        bool tamperOk = true;
+        auto t1 = goodSm; t1.keepPolarity.delayMs = nan;
+        tamperOk = tamperOk && !smartSumReliable(t1)
+            && smartSumCopyText(t1, false).isEmpty()
+            && smartSumCopyText(t1, true).isEmpty();
+        auto t2 = goodSm; t2.invertSub.matchPct = 101.0;
+        tamperOk = tamperOk && !smartSumReliable(t2)
+            && smartSumCopyText(t2, true).isEmpty();
+        auto t3 = goodSm; t3.keepPolarity.addedDelaySubMs = 99.0;
+        tamperOk = tamperOk && !smartSumReliable(t3)
+            && smartSumCopyText(t3, false).isEmpty();
+        auto t4 = goodSm; t4.invertSub.delayMetres = inf;
+        tamperOk = tamperOk && !smartSumReliable(t4)
+            && smartSumCopyText(t4, true).isEmpty();
+        auto t5 = goodSm; t5.bandLowHz = nan;
+        tamperOk = tamperOk && !smartSumReliable(t5)
+            && smartSumCopyText(t5, false).isEmpty();
+        auto t6 = goodSm;
+        if (!t6.predictedADb.empty()) t6.predictedADb[0] = nan;
+        tamperOk = tamperOk && !smartSumReliable(t6)
+            && smartSumCopyText(t6, false).isEmpty();
+        check(tamperOk,
+              U("candidate/band/đường A NaN-ngoài dải: khóa reliable + Copy cả A/B"));
+        // Bao cao voi consensus/X-over bi sua hong: khong in delay.
+        auto fakeSess = sess; fakeSess.consensus.delayMs = nan;
+        auto fakeRep = alignReport(fakeSess, cfg, &xo, det.marks(), &goodSm);
+        auto fakeXo = xo; fakeXo.addedDelaySubMs = inf;
+        auto fakeRep2 = alignReport(sess, cfg, &fakeXo, det.marks(), &goodSm);
+        check(fakeRep.contains(U("ĐỀ XUẤT CHUNG BỊ CHẶN"))
+              && !fakeRep.contains(U("ĐỀ XUẤT CHUNG ("))
+              && !fakeRep2.contains(U("AUTO X-OVER: điểm cắt")),
+              U("báo cáo consensus/X-over NaN-Inf: không hiện delay giả"));
+        double xMag = 0, xPh = 0;
+        crossoverResponse(nan, 100, 24, true, xMag, xPh);
+        check(std::isfinite(delayMsToMetres(nan, 25.0))
+              && std::isfinite(metresToDelayMs(inf, nan))
+              && std::isfinite(xMag) && std::isfinite(xPh),
+              U("đổi ms/mét + crossoverResponse NaN/Inf: kết quả hữu hạn"));
     }
     log += juce::String(ok ? "SELFTEST PASS" : "SELFTEST FAIL")
          + " stage8 giaothoa/autophase/4mic/xover/chonghu/preset/export/autoalign-band/match/verify/avg/predicted-smart-sum\n";

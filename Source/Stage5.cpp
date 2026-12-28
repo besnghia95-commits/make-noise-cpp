@@ -1,5 +1,6 @@
 #include "Stage5.h"
 #include "SpectrumEngine.h"
+#include <limits>
 namespace mn {
 static bool near(double a,double b,double tol){return std::abs(a-b)<=tol;}
 bool stage5SelfTest(juce::String& log){
@@ -10,10 +11,9 @@ bool stage5SelfTest(juce::String& log){
     const char* names[8]={"Pink","White","Sine","Square","Sweep","WAV","PinkSweep","SMPTE"};
     for(int t=0;t<8;++t){
         Generator g; g.type=t; g.freq=1000; g.levelDb=-20; g.on=true;
-        if(t==5){ g.wav.assign(4800,0.0f);
-            for(int i=0;i<4800;++i)g.wav[(size_t)i]=(float)(0.5*std::sin(i*0.13));
-            double e=0; for(auto v:g.wav)e+=(double)v*v;
-            g.wavNorm=1.0/std::sqrt(e/g.wav.size()); }
+        if(t==5){ std::vector<float> w(4800,0.0f);
+            for(int i=0;i<4800;++i)w[(size_t)i]=(float)(0.5*std::sin(i*0.13));
+            g.setWavData(std::move(w),sr); }
         double e=0,peak=0; int n=48000;
         for(int i=0;i<n;++i){float s=g.next(sr); e+=(double)s*s; peak=juce::jmax(peak,(double)std::abs(s));}
         double rmsDb=10*std::log10(e/n), peakDb=20*std::log10(juce::jmax(1e-9,peak));
@@ -110,6 +110,135 @@ bool stage5SelfTest(juce::String& log){
       chk(p0.verdict==0,"Polarity khong bu delay thi chua ro (cong chat luong)");
       std::vector<float> quiet(8192,0.0f);
       chk(polarityCheck(quiet,ref,5.0,sr).verdict==0,"Polarity im lang chua ro"); }
+    // Cuc tri Generator: ghi thang vao atomic (bo qua UI) van bi kep
+    // o callback; NaN/inf khong lam gain/pha hong vinh vien.
+    { const double nan=std::numeric_limits<double>::quiet_NaN();
+      const double inf=std::numeric_limits<double>::infinity();
+      chk(clampGenLevelDb(100)==-6&&clampGenLevelDb(-100)==-60
+          &&clampGenLevelDb(nan)==-48&&clampGenLevelDb(inf)==-48,
+          "Kep muc Generator -60..-6, NaN ve -48");
+      chk(clampGenFreqHz(0)==10&&clampGenFreqHz(1e9)==20000
+          &&clampGenFreqHz(nan)==1000&&clampGenFreqHz(-inf)==1000,
+          "Kep tan so Generator 10..20000, NaN ve 1000");
+      chk(clampGenType(99)==7&&clampGenType(-5)==0,"Kep loai Generator 0..7");
+      chk(clampTrimDb(100)==24&&clampTrimDb(-100)==-24
+          &&clampTrimDb(nan)==0&&clampTrimDb(inf)==24,
+          "Kep trim -24..24, NaN ve 0");
+      auto rmsOf=[&](Generator& g,int n){double e=0;bool fin=true;
+          for(int i=0;i<n;++i){float v=g.next(sr);
+              if(!std::isfinite(v)||std::abs(v)>0.99f)fin=false;
+              e+=(double)v*v;}
+          return std::pair<double,bool>{10*std::log10(e/n),fin};};
+      {Generator g;g.type=2;g.freq=1000;g.levelDb=100;g.on=true;
+       auto r=rmsOf(g,48000);
+       chk(r.second&&near(r.first,-6,1.0),"Muc +100 bi kep RMS -6, khong vo loa");}
+      {Generator g;g.type=2;g.freq=nan;g.levelDb=nan;g.on=true;
+       auto r=rmsOf(g,48000);
+       chk(r.second&&near(r.first,-48,1.5),"Freq/level NaN ve 1000Hz/-48, van phat dung");}
+      {Generator g;g.type=99;g.freq=inf;g.levelDb=-inf;g.on=true;
+       auto r=rmsOf(g,48000);
+       chk(r.second&&near(r.first,-48,3.0),"Type/freq/level cuc tri van huu han dung muc");}
+      {Generator g;g.type=-5;g.freq=-100;g.levelDb=-20;g.on=true;
+       auto r=rmsOf(g,48000);
+       chk(r.second&&near(r.first,-20,1.5),"Type am/freq am bi kep, van phat");}
+      {Generator g;g.type=2;g.freq=1000;g.levelDb=-20;g.on=true;
+       chk(g.next(0)==0.0f&&g.next(nan)==0.0f&&g.next(-48000)==0.0f,
+           "Sample rate loi tra im lang, khong chia 0");} }
+    // WAV snapshot: nap/doi file giua luc phat, mau NaN/inf bi loc,
+    // reset qua co (callback tu ap) khong race state.
+    { Generator g; g.type=5; g.levelDb=-20; g.on=true;
+      std::vector<float> w(4800);
+      for(int i=0;i<4800;++i)w[(size_t)i]=(float)(0.5*std::sin(i*0.13));
+      w[10]=std::numeric_limits<float>::quiet_NaN();
+      w[11]=std::numeric_limits<float>::infinity();
+      g.setWavData(w,std::numeric_limits<double>::quiet_NaN());
+      double e=0; bool fin=true;
+      for(int i=0;i<24000;++i){float v=g.next(sr);fin=fin&&std::isfinite(v);e+=(double)v*v;}
+      chk(fin&&near(10*std::log10(e/24000),-20,1.5),
+          "WAV mau NaN/inf + rate NaN van phat dung muc");
+      // Doi WAV khac ngay giua luc phat (UI thread mo phong): snapshot
+      // moi phai duoc callback nhan, khong doc vector dang sua.
+      std::vector<float> w2(4800,0.25f); g.setWavData(w2,sr);
+      e=0; for(int i=0;i<24000;++i){float v=g.next(sr);fin=fin&&std::isfinite(v);e+=(double)v*v;}
+      chk(fin&&near(10*std::log10(e/24000),-20,1.5),
+          "Doi WAV giua luc phat nhan snapshot moi dung muc");
+      g.setWavData({},sr); float last=1;
+      for(int i=0;i<4800;++i)last=g.next(sr);
+      chk(std::isfinite(last),"WAV rong khong crash/NaN"); }
+    { // Reset qua co: sweep xong -> reset + bat lai chay lai tu dau,
+      // khong tu bat lai khi chua reset.
+      Generator g; g.type=4; g.levelDb=-20; g.on=true;
+      long cnt=0; while(g.on.load()&&cnt<sr*12){g.next(sr);++cnt;}
+      chk(g.sweepDone.load()&&!g.on.load(),"Sweep xong tu tat, giu sweepDone");
+      for(int i=0;i<4800;++i)g.next(sr);
+      chk(!g.on.load()&&g.sweepDone.load(),"Sweep khong tu bat lai sau khi xong");
+      g.reset(); g.on=true;
+      double e=0; for(int i=0;i<48000;++i){float v=g.next(sr);e+=(double)v*v;}
+      chk(g.on.load()&&!g.sweepDone.load()&&10*std::log10(e/48000)>-23,
+          "Reset qua co + bat lai: sweep chay lai tu dau"); }
+    { // Scope mono: R=0 that, polarity chua ro thay vi corr 1 gia
+      ScopeRing ring; std::vector<float> l(8192);
+      for(int i=0;i<8192;++i)l[(size_t)i]=(float)(0.1*std::sin(i*0.13));
+      ring.pushMono(l.data(),8192);
+      auto w=ring.window(8192,0.0,false);
+      bool rZero=true; for(float v:w.second) if(v!=0.0f)rZero=false;
+      chk(rZero,"Scope mono R im lang, khong nhan doi L");
+      chk(polarityCheck(w.first,w.second,0.0,sr).verdict==0,
+          "Polarity mono chua ro, khong bao cung cuc gia"); }
+    { // SPL guard: dt loi/NaN band/cal NaN khong hong meter; san
+      // -120 cua nhieu band khong cong don thanh muc gia.
+      const double nan=std::numeric_limits<double>::quiet_NaN();
+      const double inf=std::numeric_limits<double>::infinity();
+      auto w0=[](double){return 0.0;};
+      SplMeter m; m.weight=0; m.calOffset=94;
+      std::vector<double> band{-20},hz{1000};
+      m.update(band,hz,0.05,w0);
+      double cur=m.current; long cnt=m.leqCount;
+      m.update(band,hz,nan,w0); m.update(band,hz,-1,w0);
+      m.update(band,hz,0,w0);
+      chk(m.current==cur&&m.leqCount==cnt,
+          "SPL dt NaN/am/0 bo qua, khong hong meter");
+      std::vector<double> nanBand{nan,inf},nanHz{1000,nan};
+      m.update(nanBand,nanHz,0.05,w0);
+      chk(m.current==cur&&m.leqCount==cnt&&std::isfinite(m.leq()),
+          "SPL band/hz NaN bo qua, Leq huu han");
+      SplMeter floorM; floorM.weight=0; floorM.calOffset=94;
+      std::vector<double> floorBand(31,-120.0),floorHz(31,1000.0);
+      floorM.update(floorBand,floorHz,0.05,w0);
+      chk(near(floorM.current,-26.0,0.01)&&near(floorM.leq(),-120.0,0.01)
+          &&floorM.lmin>900,
+          "SPL sentinel im lang: current san, Leq nang luong 0, Lmin khong ghi san");
+      SplMeter leqT; leqT.weight=0; leqT.calOffset=0;
+      leqT.update(band,hz,1.0,w0); leqT.update(floorBand,floorHz,1.0,w0);
+      chk(near(leqT.leq(),-23.01,0.05),
+          "SPL Leq theo thoi gian: 1s -20dB + 1s im lang = -23,01");
+      SplMeter mix; mix.weight=0; mix.calOffset=0;
+      std::vector<double> mixBand(31,-120.0); mixBand[15]=-20;
+      mix.update(mixBand,floorHz,0.05,w0);
+      chk(near(mix.current,-20.0,0.01),
+          "SPL 1 band that + 30 band san = muc band that");
+      SplMeter badCal; badCal.weight=0; badCal.calOffset=nan;
+      badCal.update(band,hz,0.05,w0);
+      chk(std::isfinite(badCal.current)&&near(badCal.current,-20,0.01)
+          &&badCal.summary().contains("CalOffset 0.0"),
+          "SPL calOffset NaN ve 0, summary huu han");
+      SplMeter poison; poison.current=nan; poison.leqEnergy=nan;
+      poison.lmax=nan; poison.lmin=nan; poison.calOffset=0;
+      poison.update(band,hz,0.05,w0);
+      chk(std::isfinite(poison.current)&&std::isfinite(poison.leq())
+          &&std::isfinite(poison.percentile(nan)),
+          "SPL meter da hong NaN tu khoi phuc o mau ke");
+      chk(std::isfinite(m.percentile(inf))&&std::isfinite(m.percentile(-50)),
+          "SPL percentile cuc tri kep, khong UB"); }
+    { // Scope sanitize NaN/inf thanh 0
+      ScopeRing ring; std::vector<float> l(1024,0.1f),r(1024,-0.1f);
+      l[100]=std::numeric_limits<float>::quiet_NaN();
+      r[101]=std::numeric_limits<float>::infinity();
+      ring.push(l.data(),r.data(),1024);
+      auto w=ring.window(1024,0.0,false); bool fin=true;
+      for(float v:w.first)fin=fin&&std::isfinite(v);
+      for(float v:w.second)fin=fin&&std::isfinite(v);
+      chk(fin,"Scope NaN/inf sanitize thanh huu han"); }
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;

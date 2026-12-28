@@ -1,5 +1,6 @@
 #include "CaptureStore.h"
 #include <cmath>
+#include <limits>
 
 namespace mn {
 
@@ -66,8 +67,42 @@ int CaptureStore::countKind(int kind) const {
     for (int i = 0; i < (int)history.size(); ++i) if (kindAt(i) == kind) ++n;
     return n;
 }
-void CaptureStore::addToHistory(const TFFrame& frame, const juce::String& frameMeta,
+bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& frameMeta,
                                 int kind, int colourIndex) {
+    // Chan Capture hong: Hz phai huu han tang dan, it nhat 1 Mag
+    // huu han; Inf -> NaN khoang trong, khong luu Inf xuong settings.
+    TFFrame frame = frameIn;
+    if (frame.centerHz.empty()
+        || frame.magDb.size() != frame.centerHz.size()
+        || frame.phaseDeg.size() != frame.centerHz.size()
+        || frame.coherence.size() != frame.centerHz.size())
+        return false;
+    bool anyMag = false;
+    for (size_t i = 0; i < frame.centerHz.size(); ++i) {
+        if (!std::isfinite(frame.centerHz[i]) || frame.centerHz[i] <= 0
+            || (i > 0 && frame.centerHz[i] <= frame.centerHz[i - 1]))
+            return false;
+        for (double* v : {&frame.magDb[i], &frame.phaseDeg[i],
+                          &frame.coherence[i]})
+            if (std::isinf(*v))
+                *v = std::numeric_limits<double>::quiet_NaN();
+        // Ngoai dai vat ly -> khoang trong NaN, khong luu so gia:
+        // Mag -200..50 dB, Coherence 0..1, Phase goi (-180,180].
+        if (std::isfinite(frame.magDb[i])
+            && (frame.magDb[i] < -200.0 || frame.magDb[i] > 50.0))
+            frame.magDb[i] = std::numeric_limits<double>::quiet_NaN();
+        if (std::isfinite(frame.coherence[i])
+            && (frame.coherence[i] < 0.0 || frame.coherence[i] > 1.0))
+            frame.coherence[i] = std::numeric_limits<double>::quiet_NaN();
+        if (std::isfinite(frame.phaseDeg[i])) {
+            double w = std::fmod(frame.phaseDeg[i] + 180.0, 360.0);
+            if (w <= 0) w += 360.0;
+            frame.phaseDeg[i] = w - 180.0;
+        }
+        if (std::isfinite(frame.magDb[i])) anyMag = true;
+    }
+    if (!anyMag) return false;
+    frame.valid = true;
     syncParallel();
     if (colourIndex < 0) { // mau it dung nhat trong cac capture dang hien
         int used[numColours] = {};
@@ -84,6 +119,7 @@ void CaptureStore::addToHistory(const TFFrame& frame, const juce::String& frameM
     histColour.push_back(((colourIndex % numColours) + numColours) % numColours);
     histOffset.push_back(0.0);
     while ((int)history.size() > maxHistory) eraseHistory(0);
+    return true;
 }
 
 void CaptureStore::eraseHistory(int index) {
@@ -125,14 +161,25 @@ void CaptureStore::clearAll() {
 
 juce::String CaptureStore::joinCsv(const std::vector<double>& values, int decimals) {
     juce::String out;
-    for (double v : values) out += juce::String(v, decimals) + ",";
+    // NaN = khoang trong chuan TF (khong du Ref/coherence chua du
+    // trung binh): ghi token "nan" de nap lai van la khoang trong,
+    // khong bien thanh so do gia va khong lam hong ca Capture.
+    for (double v : values)
+        out += (std::isfinite(v) ? juce::String(v, decimals)
+                                 : juce::String("nan")) + ",";
     return out;
 }
 
 std::vector<double> CaptureStore::splitCsv(const juce::String& text) {
     std::vector<double> out;
     for (auto& t : juce::StringArray::fromTokens(text, ",", ""))
-        if (t.isNotEmpty()) out.push_back(t.getDoubleValue());
+        if (t.isNotEmpty())
+            { double v = t.trim().equalsIgnoreCase("nan")
+                ? std::numeric_limits<double>::quiet_NaN()
+                : t.getDoubleValue();
+              // "inf"/so tran trong settings cu -> NaN, khong lan Inf.
+              out.push_back(std::isfinite(v) ? v
+                  : std::numeric_limits<double>::quiet_NaN()); }
     return out;
 }
 
@@ -146,10 +193,17 @@ static bool parseStrict(const juce::String& text, std::vector<double>& out) {
     if (tokens.isEmpty() || tokens.size() > 512) return false;
     for (auto& t : tokens) {
         auto s = t.trim();
+        // Legacy settings: nan/inf/1e999 -> khoang trong NaN khi
+        // nap (frameFrom), validate khong duoc lam hong ca settings.
+        if (s.equalsIgnoreCase("nan") || s.equalsIgnoreCase("inf")
+            || s.equalsIgnoreCase("+inf") || s.equalsIgnoreCase("-inf")) {
+            out.push_back(std::numeric_limits<double>::quiet_NaN());
+            continue;
+        }
         if (s.isEmpty() || s.containsOnly("0123456789+-.eE") == false) return false;
         double v = s.getDoubleValue();
-        if (!std::isfinite(v)) return false;
-        out.push_back(v);
+        out.push_back(std::isfinite(v) ? v
+            : std::numeric_limits<double>::quiet_NaN());
     }
     return true;
 }
@@ -165,13 +219,17 @@ bool CaptureStore::validateFrameStrings(const juce::String& mag, const juce::Str
         return allowEmpty ? true : fail(juce::String::fromUTF8("Capture rỗng"));
     if (m.size() != h.size() || m.size() != p.size() || m.size() != c.size() || m.empty())
         return fail(juce::String::fromUTF8("Capture Mag/Hz/Phase/Coh lệch số phần tử"));
+    // Legacy migrate duoc thi validate phai nhan: Phase huu han
+    // bat ky (720 do cu) goi (-180,180], Mag/Coh ngoai dai/inf
+    // thanh NaN o frameFrom. Chi chan Hz hong + toan NaN sau migrate.
+    bool anyMag = false;
     for (size_t i = 0; i < m.size(); ++i) {
-        if (m[i] < -200.0 || m[i] > 50.0) return fail(juce::String::fromUTF8("Magnitude Capture ngoài khoảng -200..50 dB"));
-        if (h[i] <= 0.0 || h[i] > 100000.0) return fail(juce::String::fromUTF8("Tần số Capture ngoài khoảng 0..100000 Hz"));
+        if (std::isfinite(m[i]) && m[i] >= -200.0 && m[i] <= 50.0)
+            anyMag = true;
+        if (!std::isfinite(h[i]) || h[i] <= 0.0 || h[i] > 100000.0) return fail(juce::String::fromUTF8("Tần số Capture ngoài khoảng 0..100000 Hz"));
         if (i > 0 && h[i] <= h[i - 1]) return fail(juce::String::fromUTF8("Tần số Capture không tăng dần"));
-        if (p[i] < -360.0 || p[i] > 360.0) return fail(juce::String::fromUTF8("Phase Capture ngoài khoảng -360..360 độ"));
-        if (c[i] < 0.0 || c[i] > 1.0) return fail(juce::String::fromUTF8("Coherence Capture ngoài khoảng 0..1"));
     }
+    if (!anyMag) return fail(juce::String::fromUTF8("Capture toàn NaN/không có Magnitude hợp lệ"));
     return true;
 }
 
@@ -208,7 +266,27 @@ static TFFrame frameFrom(const juce::var& root, const juce::String& magKey,
     fr.centerHz = CaptureStore::splitCsv(root.getProperty(hzKey, "").toString());
     fr.phaseDeg = CaptureStore::splitCsv(root.getProperty(phaseKey, "").toString());
     fr.coherence = CaptureStore::splitCsv(root.getProperty(cohKey, "").toString());
-    fr.valid = !fr.magDb.empty() && fr.centerHz.size() == fr.magDb.size()
+    bool anyMag = false, hzOk = !fr.centerHz.empty();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    for (size_t i = 0; i < fr.centerHz.size(); ++i) {
+        if (!std::isfinite(fr.centerHz[i]) || fr.centerHz[i] <= 0
+            || (i > 0 && fr.centerHz[i] <= fr.centerHz[i - 1])) hzOk = false;
+        // Settings cu Inf/ngoai dai: thanh khoang trong, Phase
+        // goi (-180,180] (-180 cu thanh +180).
+        if (i < fr.magDb.size() && std::isfinite(fr.magDb[i])
+            && (fr.magDb[i] < -200.0 || fr.magDb[i] > 50.0))
+            fr.magDb[i] = nan;
+        if (i < fr.coherence.size() && std::isfinite(fr.coherence[i])
+            && (fr.coherence[i] < 0.0 || fr.coherence[i] > 1.0))
+            fr.coherence[i] = nan;
+        if (i < fr.phaseDeg.size() && std::isfinite(fr.phaseDeg[i])) {
+            double w = std::fmod(fr.phaseDeg[i] + 180.0, 360.0);
+            if (w <= 0) w += 360.0;
+            fr.phaseDeg[i] = w - 180.0;
+        }
+        if (i < fr.magDb.size() && std::isfinite(fr.magDb[i])) anyMag = true;
+    }
+    fr.valid = hzOk && anyMag && fr.centerHz.size() == fr.magDb.size()
             && fr.phaseDeg.size() == fr.magDb.size() && fr.coherence.size() == fr.magDb.size();
     return fr;
 }
@@ -289,6 +367,69 @@ bool captureKindSelfTest(juce::String& log) {
               && back.kindAt(1) == CaptureStore::kindTF
               && back.colourAt(0) == cap.colourAt(0) && back.offsetAt(1) == 3.0
               && back.history[0].magDb[1] == -20.0);
+    // Frame toan NaN bi chan; Inf bi doi NaN khong luu xuong.
+    TFFrame allNan; allNan.centerHz = {100.0, 1000.0};
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    double inf = std::numeric_limits<double>::infinity();
+    allNan.magDb = {nan, nan}; allNan.phaseDeg = {nan, nan};
+    allNan.coherence = {nan, nan}; allNan.valid = true;
+    size_t before = cap.history.size();
+    check(juce::String::fromUTF8("Capture toàn NaN bị chặn"),
+          !cap.addToHistory(allNan, "[TF] trong", CaptureStore::kindTF)
+              && cap.history.size() == before);
+    TFFrame withInf = allNan; withInf.magDb = {-3.0, inf};
+    withInf.phaseDeg = {180.0, inf}; withInf.coherence = {0.9, inf};
+    check(juce::String::fromUTF8("Capture Inf đổi thành khoảng trống NaN"),
+          cap.addToHistory(withInf, "[TF] inf", CaptureStore::kindTF)
+              && std::isnan(cap.history.back().magDb[1])
+              && std::isnan(cap.history.back().phaseDeg[1])
+              && std::isnan(cap.history.back().coherence[1]));
+    cap.eraseHistory((int)cap.history.size() - 1);
+    // Phase -180 goi thanh +180; coherence >1 thanh khoang trong;
+    // validate chuoi toan NaN / phase -180 bi chan.
+    TFFrame edge; edge.centerHz = {100.0, 1000.0};
+    edge.magDb = {-3.0, -3.0}; edge.phaseDeg = {-180.0, 540.0};
+    edge.coherence = {1.5, 0.9}; edge.valid = true;
+    check(juce::String::fromUTF8("Capture Phase (-180,180], Coh ngoai dai thanh NaN"),
+          cap.addToHistory(edge, "[TF] edge", CaptureStore::kindTF)
+              && cap.history.back().phaseDeg[0] == 180.0
+              && cap.history.back().phaseDeg[1] == 180.0
+              && std::isnan(cap.history.back().coherence[0]));
+    cap.eraseHistory((int)cap.history.size() - 1);
+    // Legacy settings: phase 720/Mag 60/Coh 1.5/inf migrate duoc,
+    // validate khong lam hong ca settings.
+    {
+        auto* lo = new juce::DynamicObject();
+        lo->setProperty("captureHistorySize", 1);
+        lo->setProperty("histMag0", "60,-3,inf,");
+        lo->setProperty("histHz0", "100,1000,10000,");
+        lo->setProperty("histPhase0", "720,-180,0,");
+        lo->setProperty("histCoh0", "1.5,0.9,inf,");
+        lo->setProperty("histMeta0", "legacy");
+        lo->setProperty("histVisible0", true);
+        lo->setProperty("histKind0", CaptureStore::kindTF);
+        lo->setProperty("histColour0", 0);
+        lo->setProperty("histOffset0", 0.0);
+        CaptureStore legacy; legacy.readFrom(juce::var(lo));
+        juce::String lerr;
+        check(juce::String::fromUTF8("Capture legacy 720/Mag60/Coh1.5/inf migrate, khong hong settings"),
+              CaptureStore::validateFrameStrings("60,-3,inf,", "100,1000,10000,",
+                  "720,-180,0,", "1.5,0.9,inf,", false, &lerr)
+              && legacy.history.size() == 1
+              && std::isnan(legacy.history[0].magDb[0])
+              && legacy.history[0].phaseDeg[0] == 0.0
+              && legacy.history[0].phaseDeg[1] == 180.0
+              && std::isnan(legacy.history[0].coherence[0])
+              && std::isnan(legacy.history[0].magDb[2]));
+    }
+    juce::String verr;
+    check(juce::String::fromUTF8("Validate Capture toan NaN bi chan, -180 cu migrate"),
+          !CaptureStore::validateFrameStrings("nan,nan,", "100,1000,",
+              "0,0,", "0.9,0.9,", false, &verr)
+          && CaptureStore::validateFrameStrings("-3,-3,", "100,1000,",
+              "-180,0,", "0.9,0.9,", false, &verr) // -180 cu: migrate +180
+          && CaptureStore::validateFrameStrings("-3,nan,", "100,1000,",
+              "180,nan,", "0.9,nan,", false, &verr));
     // Xoa capture Spectrum khong dung capture TF con lai.
     back.eraseHistory(0);
     check(juce::String::fromUTF8("Xóa capture đúng loại, còn lại TF"),

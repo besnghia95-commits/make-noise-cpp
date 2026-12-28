@@ -21,8 +21,12 @@ struct LiveIrResult {
     double confidence = 0;         // 0..1: coherence + do noi dinh
     double reflectionMs = -1, reflectionDb = -120; // phan xa manh nhat sau dinh
     bool lowCoherence = false;     // coherence < 0.5: khong chot delay
+    bool aliasSuspect = false;     // dinh gan nua chu ky FFT: co the alias
+    double maxUnambiguousMs = 0;   // nua chu ky fftSize/sr (ms)
 };
-// H theo bin 0..fftSize/2, coherence cung kich thuoc (rong -> 1).
+// H theo bin 0..fftSize/2 (fft luy thua 2, sr huu han). Coherence
+// rong/thieu/NaN -> 0 va khong valid (khong tu coi coherence=1). Tim dinh trong nua
+// chu ky fftSize/sr (ngoai do la alias), phan xa can prominence.
 LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
                            const std::vector<double>& coherence,
                            double sampleRate, int fftSize);

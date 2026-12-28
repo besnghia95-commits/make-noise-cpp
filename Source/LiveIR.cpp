@@ -1,9 +1,14 @@
 #include "LiveIR.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 namespace mn {
 static const double PI = 3.14159265358979323846;
-static double clampd(double v,double a,double b){return std::max(a,std::min(b,v));}
+// NaN khong kep thanh b (coherence NaN tung thanh 1): tra a.
+static double clampd(double v,double a,double b){
+ if(!std::isfinite(v))return a;
+ return std::max(a,std::min(b,v));}
+static bool isPow2(int v){return v>0&&(v&(v-1))==0;}
 static void fft(std::vector<std::complex<double>>& a,bool inverse){
  int n=(int)a.size();
  for(int i=1,j=0;i<n;++i){int bit=n>>1;for(;j&bit;bit>>=1)j^=bit;j^=bit;
@@ -18,12 +23,18 @@ static void fft(std::vector<std::complex<double>>& a,bool inverse){
 std::vector<std::complex<double>> synthTransfer(
     const std::vector<std::pair<double,double>>& taps,
     double sampleRate,int fftSize,double noiseAmp,unsigned seed){
+ if(!isPow2(fftSize)||fftSize<256||fftSize>262144
+    ||!std::isfinite(sampleRate)||sampleRate<=0||sampleRate>768000.0
+    ||!std::isfinite(noiseAmp)||noiseAmp<0)
+  return {};
  int bins=fftSize/2+1;
  std::vector<std::complex<double>> h((size_t)bins);
  unsigned s=seed?seed:1;
  for(int k=0;k<bins;++k){double f=(double)k*sampleRate/fftSize;
   std::complex<double> v(0,0);
-  for(auto&t:taps){double ph=-2*PI*f*t.first/1000.0;
+  for(auto&t:taps){
+   if(!std::isfinite(t.first)||!std::isfinite(t.second))continue;
+   double ph=-2*PI*f*t.first/1000.0;
    v+=t.second*std::complex<double>(std::cos(ph),std::sin(ph));}
   if(noiseAmp>0){s=s*1664525u+1013904223u;
    double r1=((s>>8)&0xffff)/32768.0-1.0;
@@ -36,9 +47,14 @@ std::vector<std::complex<double>> synthTransfer(
 LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
                            const std::vector<double>& coherence,
                            double sampleRate,int fftSize){
- LiveIrResult r; r.sampleRate=sampleRate*4; // zero-pad x4
+ LiveIrResult r;
+ // fft phai luy thua 2, sr huu han trong dai thiet bi that.
+ if(!isPow2(fftSize)||fftSize<256||fftSize>262144
+    ||!std::isfinite(sampleRate)||sampleRate<=0||sampleRate>768000.0)
+  return r;
+ r.sampleRate=sampleRate*4; // zero-pad x4
  int bins=fftSize/2+1;
- if((int)h.size()<bins||sampleRate<=0||fftSize<256) return r;
+ if((int)h.size()<bins||(int)coherence.size()<bins) return r; // coherence ngan/rong invalid
  const int M=fftSize*4;
  std::vector<std::complex<double>> spec((size_t)M,{0,0});
  double cohW=0,cohSum=0;
@@ -48,13 +64,18 @@ LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
   double w=1.0;
   if(f<40) w=0.5-0.5*std::cos(PI*clampd((f-10)/30.0,0,1));
   if(f>16000) w*=0.5+0.5*std::cos(PI*clampd((f-16000)/4000.0,0,1));
-  double coh=coherence.size()>=(size_t)bins?clampd(coherence[(size_t)k],0,1):1.0;
-  if(f>=100&&f<=10000){double wt=std::norm(h[(size_t)k])+1e-12;
-   cohSum+=coh*wt;cohW+=wt;}
+  // Coherence rong/thieu/NaN = 0: khong co bang chung coherence thi
+  // khong duoc bao IR tin cay (truoc day rong -> 1 la gia tao).
+  double coh=(k<(int)coherence.size()?clampd(coherence[(size_t)k],0,1):0.0);
+  std::complex<double> hk=h[(size_t)k];
+  if(!std::isfinite(hk.real())||!std::isfinite(hk.imag())) hk={0,0};
+  if(f>=100&&f<=10000){double wt=std::norm(hk)+1e-12;
+   if(std::isfinite(wt)){cohSum+=coh*wt;cohW+=wt;}}
   // Trong so sqrt(coherence): vung nhieu bi ha, khong xoa han pha that.
-  spec[(size_t)k]=h[(size_t)k]*w*std::sqrt(std::max(0.02,coh));
+  spec[(size_t)k]=hk*w*std::sqrt(coh); // coh=0 khong ro bien do vao IR
   if(k>0&&k<fftSize/2) spec[(size_t)(M-k)]=std::conj(spec[(size_t)k]);}
- r.coherence=cohW>0?cohSum/cohW:0;
+ r.coherence=cohW>0?clampd(cohSum/cohW,0,1):0;
+ if(coherence.empty()||r.coherence<=0) return r; // khong coherence: invalid
  r.lowCoherence=r.coherence<0.5;
  fft(spec,true);
  // spec[n] tuong ung t=n/(4*sr) ms, vong tron M mau = fftSize/sr giay.
@@ -70,12 +91,19 @@ LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
  auto idxMs=[&](int i){double ms=i/r.sampleRate*1000.0;
   double period=M/r.sampleRate*1000.0;
   if(ms>period/2)ms-=period; return ms;};
- // Tim dinh toan cuc trong -2..120ms, roi dinh som nhat trong 12dB
- // cua no = dinh truc tiep (phan xa manh hon <=12dB khong cuop dinh).
+ // Gioi han alias: IR vong tron chu ky fftSize/sr; delay vuot nua
+ // chu ky khong phan biet duoc voi delay am (alias). Chi tim trong
+ // [-2, min(120, nua chu ky)] ms, vd FFT4096/48k -> toi da ~42,6ms.
+ const double periodMs=(double)fftSize/sampleRate*1000.0;
+ const double searchHiMs=std::min(120.0,periodMs/2.0-0.01);
+ const double searchLoMs=std::max(-2.0,-periodMs/2.0+0.01);
+ // Tim dinh toan cuc, roi dinh som nhat trong 12dB cua no = dinh
+ // truc tiep (phan xa manh hon <=12dB khong cuop dinh).
  int gIdx=-1;double gVal=0;
  for(int i=0;i<M;++i){double ms=idxMs(i);
-  if(ms<-2||ms>120)continue;
-  if(env[(size_t)i]>gVal){gVal=env[(size_t)i];gIdx=i;}}
+  if(ms<searchLoMs||ms>searchHiMs)continue;
+  if(std::isfinite(env[(size_t)i])&&env[(size_t)i]>gVal){
+   gVal=env[(size_t)i];gIdx=i;}}
  if(gIdx<0||gVal<=0) return r;
  double thresh=gVal*std::pow(10.0,-12.0/20.0);
  int pIdx=gIdx;
@@ -83,7 +111,7 @@ LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
  // vuot nguong va noi hon nen xung quanh 6dB trong +-0.5ms.
  int win=(int)std::lround(0.0005*r.sampleRate);
  for(int step=0;step<M;++step){
-  double ms=-2.0+step/r.sampleRate*1000.0; if(ms>120)break;
+  double ms=searchLoMs+step/r.sampleRate*1000.0; if(ms>searchHiMs)break;
   int i=(int)std::llround(ms/1000.0*r.sampleRate);
   i=((i%M)+M)%M;
   if(env[(size_t)i]<thresh)continue;
@@ -106,17 +134,45 @@ LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
    if(v>bv){bv=v;best=j;}}
   pIdx=best;}
  r.peakMs=idxMs(pIdx)+frac/r.sampleRate*1000.0;
+ r.maxUnambiguousMs=periodMs/2.0;
+ r.aliasSuspect=r.peakMs>periodMs/2.0-5.0||r.peakMs<-periodMs/2.0+5.0; // cua so hien thi 40ms cham bien vong
  r.peakMeters=r.peakMs/1000.0*343.0;
  r.polarity=spec[(size_t)pIdx].real()>=0?1:-1;
- // Phan xa manh nhat sau dinh truc tiep >1ms.
+ // Phan xa manh nhat sau dinh truc tiep >1ms: phai la cuc dai dia
+ // phuong co prominence that (>=6dB tren thung lung truoc/sau) va
+ // tren -36dB rel dinh toan cuc. Mot tap don (ringing/sidelobe suy
+ // giam) khong duoc bao la phan xa.
  double refl=0;double reflMs=-1;
- for(int i=0;i<M;++i){double ms=idxMs(i);
-  if(ms<r.peakMs+1.0||ms>r.peakMs+60)continue;
-  if(env[(size_t)i]>refl){refl=env[(size_t)i];reflMs=ms;}}
+ {
+  auto envAtMs=[&](double ms){
+   int idx=(int)std::llround(ms/1000.0*r.sampleRate);
+   idx=((idx%M)+M)%M;
+   double v=env[(size_t)idx];
+   return std::isfinite(v)?v:0.0;};
+  const double reflHiMs=std::min({r.peakMs+60.0,searchHiMs});
+  const double stepMs=1000.0/r.sampleRate;
+  for(double ms=r.peakMs+1.0;ms<=reflHiMs;ms+=stepMs){
+   double v=envAtMs(ms);
+   if(v<=refl||v<gVal*std::pow(10.0,-36.0/20.0))continue;
+   bool local=true;
+   for(double d=-0.25;d<=0.25;d+=0.05)
+    if(envAtMs(ms+d)>v*1.02){local=false;break;}
+   if(!local)continue;
+   double valleyBefore=v,valleyAfter=v;
+   for(double x=r.peakMs+0.5;x<ms;x+=0.05)
+    valleyBefore=std::min(valleyBefore,envAtMs(x));
+   for(double x=ms+0.25;x<=std::min(reflHiMs,ms+3.0);x+=0.05)
+    valleyAfter=std::min(valleyAfter,envAtMs(x));
+   double valley=std::max(valleyBefore,valleyAfter);
+   if(valley>0&&20*std::log10(v/valley)<6.0)continue;
+   refl=v;reflMs=ms;
+  }
+ }
  if(reflMs>=0&&refl>0){r.reflectionMs=reflMs;
   r.reflectionDb=20*std::log10(refl/gVal);}
  double prominence=clampd((20*std::log10(gVal/thresh))/12.0,0,1);
  r.confidence=clampd(r.coherence*(0.6+0.4*prominence),0,1);
+ if(r.aliasSuspect)r.confidence*=0.5; // gan bien alias: giam tin cay
  // Cua so hien thi: dinh-5ms .. dinh+35ms (kep start>=-5).
  r.startMs=std::max(-5.0,r.peakMs-5.0);
  int n=(int)std::lround(40.0/1000.0*r.sampleRate);
@@ -151,28 +207,38 @@ LiveIrResult computeLiveIr(const std::vector<std::complex<double>>& h,
  r.valid=true; return r;
 }
 double irTopValueAtMs(const LiveIrResult& ir,int mode,double ms){
- if(!ir.valid||ir.samples.empty()||ir.sampleRate<=0)return std::nan("");
+ // Mode/ms/sampleRate/startMs khong hop le -> NaN (readout ghi chua
+ // co du lieu), khong doc ngoai mang/khong bia so.
+ if(!ir.valid||ir.samples.empty()||mode<0||mode>2
+    ||!std::isfinite(ms)||!std::isfinite(ir.startMs)
+    ||!std::isfinite(ir.sampleRate)||ir.sampleRate<=0)
+  return std::nan("");
  const std::vector<double>* v=&ir.samples;
  if(mode==1)v=&ir.logDb; else if(mode==2)v=&ir.etcDb;
  if(v->size()!=ir.samples.size()||v->empty())return std::nan("");
  double pos=(ms-ir.startMs)/1000.0*ir.sampleRate;
- if(pos<0||pos>(double)v->size()-1)return std::nan("");
+ if(!std::isfinite(pos)||pos<0||pos>(double)v->size()-1)return std::nan("");
  int i=(int)std::floor(pos); double f=pos-i;
  // Lin lay mau gan nhat: noi suy tuyen tinh lam dinh song 100% tut
  // con ~92% tai peakMs le mau; Log/ETC muot thi noi suy.
- if(mode==0){int c=(int)std::lround(pos);double best=(*v)[(size_t)c];
+ if(mode==0){int c=(int)std::lround(pos);
+  double best=std::nan("");
   // Dinh bao hinh le dinh song 1 mau: lay cuc tri +-2 mau de readout
   // tai vach dinh doc dung 100%, khong tut 92% do le luoi mau.
-  for(int j=std::max(0,c-2);j<std::min((int)v->size(),c+3);++j)
-   if(std::abs((*v)[(size_t)j])>std::abs(best))best=(*v)[(size_t)j];
-  return best*100.0;}
+  for(int j=std::max(0,c-2);j<std::min((int)v->size(),c+3);++j){
+   double cand=(*v)[(size_t)j];
+   if(!std::isfinite(cand))continue;
+   if(!std::isfinite(best)||std::abs(cand)>std::abs(best))best=cand;}
+  return std::isfinite(best)?best*100.0:std::nan("");}
  double a=(*v)[(size_t)i];
  double b=i+1<(int)v->size()?(*v)[(size_t)i+1]:a;
+ if(!std::isfinite(a)||!std::isfinite(b))return std::nan("");
  double out=a+(b-a)*f;
- return mode==0?out*100.0:out;
+ return std::isfinite(out)?out:std::nan("");
 }
 double IrDelayTracker::update(double estimateMs,double coherence,double dtSec){
- if(coherence<0.5||!std::isfinite(estimateMs))return trackedMs;
+ if(!std::isfinite(coherence)||coherence<0.5
+    ||!std::isfinite(estimateMs)||!std::isfinite(dtSec))return trackedMs;
  dtSec=clampd(dtSec,0.01,10.0);
  if(!locked){trackedMs=estimateMs;prevEst_=estimateMs;locked=true;
   rejectStreak=0;return trackedMs;}
@@ -255,6 +321,53 @@ bool liveIrSelfTest(std::string& log){
  IrDelayTracker dr;dr.update(5.0,0.9,1.0);
  for(int i=1;i<=20;++i)dr.update(5.0+i*0.01,0.9,1.0); // troi 0.6ms/phut
  chk(dr.trackedMs>5.1&&dr.trackedMs<5.25,"tracking bam troi cham on dinh");
+ // Mot tap don: khong bao phan xa gia tu ringing/sidelobe.
+ auto single=run({{5.28,1.0}});
+ chk(single.valid&&(single.reflectionMs<0||single.reflectionDb<-36),
+     "mot tap don khong phan xa gia");
+ // Coherence NaN = 0: lowCoherence, confidence thap; H NaN khong lan.
+ {
+  auto h=synthTransfer({{5.28,1.0}},sr,N);
+  std::vector<double> nanCoh((size_t)(N/2+1),
+      std::numeric_limits<double>::quiet_NaN());
+  auto nc=computeLiveIr(h,nanCoh,sr,N);
+  chk(!nc.valid&&nc.coherence==0&&nc.confidence<0.1,
+      "coherence NaN = 0, IR invalid khong thanh 100%");
+  chk(!computeLiveIr(h,{},sr,N).valid,
+      "coherence rong IR invalid, khong tu coi =1");
+  h[100]={std::numeric_limits<double>::quiet_NaN(),0};
+  std::vector<double> goodCoh((size_t)(N/2+1),0.95);
+  auto nh=computeLiveIr(h,goodCoh,sr,N);
+  bool finiteSamples=true;
+  for(double v:nh.samples)finiteSamples=finiteSamples&&std::isfinite(v);
+  chk(nh.valid&&finiteSamples&&std::abs(nh.peakMs-5.28)<0.1,
+      "bin H NaN bi loai, IR van huu han");
+ }
+ // FFT khong luy thua 2 / sr NaN / tap NaN: invalid/rong ro rang.
+ chk(!computeLiveIr(synthTransfer({{5.0,1.0}},sr,8192),
+        std::vector<double>(4097,0.95),sr,8000).valid
+     &&!computeLiveIr(synthTransfer({{5.0,1.0}},sr,8192),
+        std::vector<double>(4097,0.95),
+        std::numeric_limits<double>::quiet_NaN(),8192).valid
+     &&synthTransfer({{5.0,1.0}},sr,8000).empty(),
+     "fft khong luy thua 2/sr NaN bi tu choi");
+ // Gioi han alias FFT4096/48k: chu ky 85,3ms, tim toi da ~42,6ms;
+ // tap 40ms tim dung, khong bao dinh vuot nua chu ky.
+ {
+  auto h4=synthTransfer({{40.0,1.0}},sr,4096);
+  auto a4=computeLiveIr(h4,std::vector<double>(2049,0.95),sr,4096);
+  chk(a4.valid&&std::abs(a4.peakMs-40.0)<0.15&&a4.peakMs<42.7
+      &&a4.aliasSuspect&&std::abs(a4.maxUnambiguousMs-42.667)<0.01,
+      "alias limit FFT4096 dinh 40ms gan bien bi danh dau nghi alias");
+ }
+ // irTopValue mode/ms loi -> NaN.
+ chk(std::isnan(irTopValueAtMs(top,3,top.peakMs))
+     &&std::isnan(irTopValueAtMs(top,-1,top.peakMs))
+     &&std::isnan(irTopValueAtMs(top,0,
+         std::numeric_limits<double>::quiet_NaN()))
+     &&std::isnan(irTopValueAtMs(top,1,
+         std::numeric_limits<double>::infinity())),
+     "irTopValue mode/ms loi tra NaN");
  return ok;
 }
 } // namespace mn

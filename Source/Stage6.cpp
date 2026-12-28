@@ -1,17 +1,42 @@
 #include "Stage6.h"
 #include <algorithm>
 #include <cmath>
+#include <limits>
 namespace mn {
-static double clampd(double v,double lo,double hi){return std::max(lo,std::min(hi,v));}
+// NaN khong duoc kep thanh hi (std::min(1,NaN)=1 lam coherence NaN
+// thanh 100%): gia tri khong huu han tra ve lo (coherence -> 0).
+static double clampd(double v,double lo,double hi){
+    if(!std::isfinite(v)) return lo;
+    return std::max(lo,std::min(hi,v));}
+static bool finiteTrace(const TFFrame& f){
+    size_t n=f.centerHz.size();
+    if(!f.valid||n<4||f.magDb.size()!=n||f.coherence.size()!=n) return false;
+    if(!f.phaseDeg.empty()&&f.phaseDeg.size()!=n) return false;
+    for(size_t i=0;i<n;++i){
+        // Chi Hz bat buoc huu han/tang: mag/coherence NaN la khoang
+        // trong capture that, band do invalid trong interpTrace,
+        // khong tu choi ca trace. Phase PEQ khong dung.
+        if(!std::isfinite(f.centerHz[i])||f.centerHz[i]<=0)
+            return false;
+        if(i>0&&f.centerHz[i]<=f.centerHz[i-1]) return false;
+    }
+    return true;
+}
+static bool finitePoint(const PeqPoint& p){
+    return std::isfinite(p.hz)&&p.hz>0&&std::isfinite(p.gainDb)
+        &&std::isfinite(p.q)&&p.q>0;
+}
 double peqTargetDb(double hz,int targetType){
-    if(targetType!=1||hz<=0) return 0.0;             // Flat
+    if(targetType!=1||!std::isfinite(hz)||hz<=0) return 0.0; // Flat
     if(hz<=60.0) return 6.0;                          // House +6 tram
     if(hz>=250.0) return 0.0;
     double t=std::log2(hz/60.0)/std::log2(250.0/60.0);
     return 6.0*(1.0-t);                               // tap log ve 0
 }
 double peqResponseDb(double hz,const PeqPoint& p,double sr){
-    if(!p.enabled||std::abs(p.gainDb)<1e-9||hz<=0||p.hz<=0) return 0.0;
+    if(!p.enabled||!finitePoint(p)||!std::isfinite(hz)||hz<=0
+       ||!std::isfinite(sr)||sr<=0||hz>=sr/2.0||p.hz>=sr/2.0
+       ||std::abs(p.gainDb)<1e-9) return 0.0;
     // Peaking biquad RBJ, magnitude chinh xac tren vong don vi.
     double A=std::pow(10.0,p.gainDb/40.0);
     double w0=2.0*juce::MathConstants<double>::pi*p.hz/sr;
@@ -25,21 +50,27 @@ double peqResponseDb(double hz,const PeqPoint& p,double sr){
         double im=-(c1*std::sin(w)+c2*std::sin(2*w));
         return re*re+im*im;};
     double m2=mag2(b0,b1,b2)/std::max(1e-18,mag2(a0,a1,a2));
-    return 10.0*std::log10(std::max(1e-12,m2));
+    double db=10.0*std::log10(std::max(1e-12,m2));
+    return std::isfinite(db)?db:0.0;
 }
 double peqTotalResponseDb(double hz,const std::vector<PeqPoint>& pts){
     double s=0; for(auto&p:pts)s+=peqResponseDb(hz,p); return s;
 }
 // Noi suy log-Hz mot trace len luoi chung; ngoai dai tra false.
 static bool interpTrace(const TFFrame& f,double hz,double& mag,double& coh){
-    if(f.centerHz.size()<2||hz<f.centerHz.front()||hz>f.centerHz.back())return false;
+    size_t n=f.centerHz.size();
+    if(n<2||f.magDb.size()!=n||f.coherence.size()!=n
+       ||!std::isfinite(hz)||hz<f.centerHz.front()||hz>f.centerHz.back())
+        return false;
     size_t i=1; while(i<f.centerHz.size()&&f.centerHz[i]<hz)++i;
     if(i>=f.centerHz.size())i=f.centerHz.size()-1;
     double x0=std::log2(f.centerHz[i-1]),x1=std::log2(f.centerHz[i]),x=std::log2(hz);
     double t=(x1>x0)?(x-x0)/(x1-x0):0;
+    if(!std::isfinite(f.centerHz[i-1])||!std::isfinite(f.centerHz[i])
+       ||f.centerHz[i-1]<=0||f.centerHz[i]<=f.centerHz[i-1]) return false;
     mag=f.magDb[i-1]+t*(f.magDb[i]-f.magDb[i-1]);
     coh=f.coherence[i-1]+t*(f.coherence[i]-f.coherence[i-1]);
-    return true;
+    return std::isfinite(mag)&&std::isfinite(coh);
 }
 static void buildGrid(PeqResult& r,const std::vector<PeqTraceInput>& traces,
                       const std::function<double(double)>& targetFn,
@@ -62,7 +93,7 @@ static void buildGrid(PeqResult& r,const std::vector<PeqTraceInput>& traces,
     for(size_t i=0;i<n;++i){
         r.targetDb[i]=targetFn(r.gridHz[i]);
         // Coherence lan can: trung binh trace va +-1 dai (1/6 oct moi ben).
-        double wsum=0,msum=0; int cnt=0; double cohMin=1.0;
+        double wsum=0,psum=0; int cnt=0; double cohMin=1.0;
         for(size_t k=0;k<traces.size();++k){
             if(!has[k][i])continue;
             double csum=0;int cc=0;
@@ -70,14 +101,20 @@ static void buildGrid(PeqResult& r,const std::vector<PeqTraceInput>& traces,
                 if(j>=0&&j<(long)n&&has[k][(size_t)j]){csum+=cohs[k][(size_t)j];++cc;cohMin=std::min(cohMin,cohs[k][(size_t)j]);}}
             double cohN=cc?csum/cc:0;
             double w=std::max(0.05,cohN);   // trace coh thap van gop, trong so nho
-            wsum+=w;msum+=w*mags[k][i];++cnt;
+            // Trung binh CONG SUAT giua cac vi tri mic, khong trung
+            // binh dB: 0dB + -20dB -> -2,97dB (khong phai -10dB).
+            wsum+=w;psum+=w*std::pow(10.0,mags[k][i]/10.0);++cnt;
             r.weight[i]+=cohN;
         }
-        if(cnt>0){r.beforeDb[i]=msum/wsum;r.weight[i]/=cnt;}
+        if(cnt>0&&wsum>0&&psum>0){
+            r.beforeDb[i]=10.0*std::log10(psum/wsum);r.weight[i]/=cnt;}
+        else if(cnt>0){r.weight[i]/=cnt;}
         // Vung hop le chung: moi trace co du lieu, 31.5Hz..16kHz,
         // Coherence lan can trung binh >=0.5.
         bool all=cnt==(int)traces.size();
-        r.validBand[i]=all&&r.gridHz[i]>=31.5&&r.weight[i]>=0.5&&cohMin>=0.5;
+        r.validBand[i]=all&&r.gridHz[i]>=31.5&&r.weight[i]>=0.5&&cohMin>=0.5
+            &&std::isfinite(r.beforeDb[i])&&std::isfinite(r.targetDb[i])
+            &&std::isfinite(r.weight[i]);
     }
     r.traceRmsBefore.assign(traces.size(),0);
     for(size_t k=0;k<traces.size();++k){
@@ -94,6 +131,7 @@ static double costOf(const PeqResult& r,const std::vector<PeqPoint>& pts){
         double e=r.beforeDb[i]+peqTotalResponseDb(r.gridHz[i],pts)-r.targetDb[i];
         double w=std::max(0.05,r.weight[i]);se+=w*e*e;wsum+=w;}
     double rms=wsum?std::sqrt(se/wsum):1e9;
+    if(!std::isfinite(rms)) return 1e9;
     // Uu tien cut: phat boost (tong va tung diem) de tranh nang tram/treble
     // gay het headroom; cut khong bi phat.
     double boost=0;for(auto&p:pts)if(p.enabled&&p.gainDb>0)boost+=p.gainDb;
@@ -101,7 +139,34 @@ static double costOf(const PeqResult& r,const std::vector<PeqPoint>& pts){
 }
 void recomputePeqPredictionCustom(PeqResult& r,const std::vector<PeqTraceInput>& traces,
                                   const std::function<double(double)>& targetFn){
-    size_t n=r.gridHz.size();r.afterDb.assign(n,0);
+    // Chi valid khi moi dau vao huu han va kich thuoc khop: luoi
+    // lech kich thuoc/diem PEQ NaN/target NaN/trace hong -> invalid
+    // ro rang, khong doc ngoai mang, khong bao RMS NaN la "valid".
+    size_t n=r.gridHz.size();
+    bool inputsOk=n>0&&r.beforeDb.size()==n&&r.targetDb.size()==n
+        &&r.weight.size()==n&&r.validBand.size()==n&&targetFn
+        &&traces.size()<=8;
+    if(inputsOk) for(size_t i=0;i<n;++i)
+        inputsOk=inputsOk&&std::isfinite(r.gridHz[i])&&r.gridHz[i]>0
+            &&std::isfinite(r.beforeDb[i])&&std::isfinite(r.weight[i])
+            &&(!r.validBand[i]||std::isfinite(r.targetDb[i]));
+    if(inputsOk) for(size_t i=0;i<n;++i) if(r.validBand[i])
+        inputsOk=inputsOk&&std::isfinite(targetFn(r.gridHz[i]));
+    if(inputsOk) for(auto&p:r.points) inputsOk=inputsOk&&finitePoint(p);
+    if(inputsOk) for(auto&t:traces) inputsOk=inputsOk&&finiteTrace(t.frame);
+    if(!inputsOk){
+        r.valid=false;
+        r.error=juce::String::fromUTF8(
+            "Auto PEQ: du lieu khong huu han hoac lech kich thuoc, khong du doan");
+        r.afterDb.assign(n,0.0);
+        for(size_t i=0;i<n&&i<r.beforeDb.size();++i)
+            r.afterDb[i]=std::isfinite(r.beforeDb[i])?r.beforeDb[i]:0.0;
+        r.rmsBefore=r.rmsAfter=r.maxDevBefore=r.maxDevAfter=0;
+        r.traceRmsAfter.assign(traces.size(),0.0);
+        r.warnings.clear();
+        return;
+    }
+    r.afterDb.assign(n,0);
     double seB=0,seA=0,wsum=0;r.maxDevBefore=0;r.maxDevAfter=0;
     for(size_t i=0;i<n;++i){
         r.afterDb[i]=r.beforeDb[i]+peqTotalResponseDb(r.gridHz[i],r.points);
@@ -114,20 +179,31 @@ void recomputePeqPredictionCustom(PeqResult& r,const std::vector<PeqTraceInput>&
     }
     r.rmsBefore=wsum?std::sqrt(seB/wsum):0;
     r.rmsAfter=wsum?std::sqrt(seA/wsum):0;
+    if(!std::isfinite(r.rmsBefore)||!std::isfinite(r.rmsAfter)
+       ||!std::isfinite(r.maxDevBefore)||!std::isfinite(r.maxDevAfter)){
+        r.valid=false;
+        r.error=juce::String::fromUTF8("Auto PEQ: ket qua khong huu han");
+        return;
+    }
     r.traceRmsAfter.assign(traces.size(),0);r.warnings.clear();
     for(size_t k=0;k<traces.size();++k){
         double se=0,ws=0;
         for(size_t i=0;i<n;++i)if(r.validBand[i]){
             double m=0,c=0;if(!interpTrace(traces[k].frame,r.gridHz[i],m,c))continue;
-            double e=m+peqTotalResponseDb(r.gridHz[i],r.points)-targetFn(r.gridHz[i]);
+            double tgt=targetFn(r.gridHz[i]);
+            if(!std::isfinite(tgt)) continue;
+            double e=m+peqTotalResponseDb(r.gridHz[i],r.points)-tgt;
+            if(!std::isfinite(e)) continue;
             double w=std::max(0.05,clampd(c,0,1));se+=w*e*e;ws+=w;}
         r.traceRmsAfter[k]=ws?std::sqrt(se/ws):0;
+        if(!std::isfinite(r.traceRmsAfter[k])) r.traceRmsAfter[k]=0;
         if(k<r.traceRmsBefore.size()&&r.traceRmsAfter[k]>r.traceRmsBefore[k]+0.2)
             r.warnings.add(juce::String::fromUTF8("Cảnh báo vị trí xấu đi: ")
                 +(k<r.traceNames.size()?r.traceNames[k]:juce::String((int)k+1))
                 +" RMS "+juce::String(r.traceRmsBefore[k],2)+" -> "
                 +juce::String(r.traceRmsAfter[k],2)+" dB");
     }
+    r.error.clear();
     r.valid=true;
 }
 void recomputePeqPrediction(PeqResult& r,const std::vector<PeqTraceInput>& traces,int targetType){
@@ -141,8 +217,10 @@ PeqResult runAutoPeqCustom(const std::vector<PeqTraceInput>& traces,
     if(traces.empty()||traces.size()>8){
         r.error=juce::String::fromUTF8("Auto PEQ cần chọn 1-8 trace Capture (không dùng TF live)");
         return r;}
-    for(auto&t:traces)if(!t.frame.valid||t.frame.centerHz.size()<4){
-        r.error=juce::String::fromUTF8("Trace Capture không hợp lệ: ")+t.name;return r;}
+    if(!targetFn){
+        r.error=juce::String::fromUTF8("Auto PEQ: thieu ham target");return r;}
+    for(auto&t:traces)if(!finiteTrace(t.frame)){
+        r.error=juce::String::fromUTF8("Trace Capture không hợp lệ (kich thuoc/NaN/Hz khong tang): ")+t.name;return r;}
     buildGrid(r,traces,targetFn,targetName);
     int validCount=0;for(bool v:r.validBand)if(v)++validCount;
     if(validCount<8){
@@ -216,6 +294,7 @@ juce::String peqExportText(const PeqResult& r){
     s+="RMS lech target truoc/sau du doan: "+juce::String(r.rmsBefore,2)
       +" -> "+juce::String(r.rmsAfter,2)+" dB\n";
     for(size_t i=0;i<r.points.size();++i){auto&p=r.points[i];
+        if(!finitePoint(p)) continue;
         s+="PEQ"+juce::String((int)i+1)+": "+juce::String(p.hz,1)+" Hz, "
           +(p.gainDb>=0?"+":"")+juce::String(p.gainDb,2)+" dB, Q "
           +juce::String(p.q,2)+", "+(p.enabled?"bat":"tat")+"\n";}
@@ -225,6 +304,7 @@ juce::String peqExportText(const PeqResult& r){
 juce::String peqExportCsv(const PeqResult& r){
     juce::String s="hz,gain_db,q,enable,target,trace\n";
     for(auto&p:r.points){
+        if(!finitePoint(p)) continue;
         s+=juce::String(p.hz,1)+","+juce::String(p.gainDb,2)+","
           +juce::String(p.q,2)+","+(p.enabled?"1":"0")+","
           +r.targetName+",\""+traceList(r).replace("\"","'")+"\"\n";}
@@ -288,6 +368,57 @@ bool stage6SelfTest(juce::String& log){
     chk(peqExportText(flat).contains("nhap tay DSP"),"text ghi chi nhap tay DSP");
     // Khong trace / qua 8 trace bi tu choi (khong dung TF live).
     chk(!runAutoPeq({},0).valid,"khong Capture thi tu choi");
+    // Trace hong: NaN mag/coherence, lech kich thuoc, Hz khong tang
+    // deu bi tu choi (coherence NaN khong kep thanh 1).
+    {
+        auto nanMag=synthTrace({{1000,5}},0.95);
+        nanMag.magDb[10]=std::numeric_limits<double>::quiet_NaN();
+        auto nanCoh=synthTrace({{1000,5}},0.95);
+        nanCoh.coherence[10]=std::numeric_limits<double>::quiet_NaN();
+        auto shortMag=synthTrace({{1000,5}},0.95);
+        shortMag.magDb.pop_back();
+        auto flatHz=synthTrace({{1000,5}},0.95);
+        flatHz.centerHz[10]=flatHz.centerHz[9];
+        chk(!runAutoPeq({{"NaN mag",nanMag}},0).valid
+            &&!runAutoPeq({{"NaN coh",nanCoh}},0).valid
+            &&!runAutoPeq({{"Lech kich thuoc",shortMag}},0).valid
+            &&!runAutoPeq({{"Hz khong tang",flatHz}},0).valid,
+            "trace NaN/Inf/lech kich thuoc bi tu choi");
+    }
+    // Trung binh cong suat: 0dB va -20dB cung coherence -> before
+    // ~-2,97dB tai 1kHz, khong phai trung binh dB -10dB.
+    {
+        TFFrame a; a.valid=true; TFFrame b; b.valid=true;
+        for(double hz=25;hz<=16000;hz*=std::pow(2.0,1.0/6.0)){
+            a.centerHz.push_back(hz);a.magDb.push_back(0);
+            a.phaseDeg.push_back(0);a.coherence.push_back(0.95);
+            b.centerHz.push_back(hz);b.magDb.push_back(-20);
+            b.phaseDeg.push_back(0);b.coherence.push_back(0.95);}
+        auto pw=runAutoPeq({{"A 0dB",a},{"B -20dB",b}},0);
+        double at1k=1e9;
+        for(size_t i=0;i<pw.gridHz.size();++i)
+            if(std::abs(std::log2(pw.gridHz[i]/1000.0))<0.1) at1k=pw.beforeDb[i];
+        chk(pw.valid&&std::abs(at1k-(-2.97))<0.3,
+            "before trung binh cong suat 0/-20dB ~ -2.97dB");
+    }
+    // Recompute chi valid khi huu han: diem NaN / luoi lech -> invalid.
+    {
+        auto bad=flat;
+        bad.points.push_back({1000,std::numeric_limits<double>::quiet_NaN(),2.0,true});
+        recomputePeqPrediction(bad,traces,0);
+        auto mismatched=flat; mismatched.beforeDb.pop_back();
+        recomputePeqPrediction(mismatched,traces,0);
+        auto nanTarget=flat;
+        recomputePeqPredictionCustom(nanTarget,traces,
+            [](double){return std::numeric_limits<double>::quiet_NaN();});
+        chk(!bad.valid&&!mismatched.valid&&!nanTarget.valid
+            &&std::isfinite(nanTarget.rmsAfter),
+            "recompute diem NaN/luoi lech invalid, khong NaN RMS");
+        chk(std::isfinite(peqResponseDb(1000,
+                {1000,std::numeric_limits<double>::quiet_NaN(),2.0,true}))
+            &&peqResponseDb(1000,{1000,6,2.0,true},0)==0.0,
+            "peqResponse NaN/sr loi tra 0 huu han");
+    }
     log+=ok?"SELFTEST PASS stage6 auto-peq multi-trace/target/overlap/coherence/export\n"
            :"SELFTEST FAIL stage6\n";
     return ok;

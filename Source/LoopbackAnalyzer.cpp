@@ -7,10 +7,12 @@ void LoopbackAnalyzer::clear(){std::lock_guard<std::mutex> lock(ringMutex); clea
 void LoopbackAnalyzer::push(const float* mea,const float* ref,int frames){
  std::unique_lock<std::mutex> lock(ringMutex,std::try_to_lock); if(!lock.owns_lock()){dropped.fetch_add((uint64_t)frames);return;}
  if(meaRing.empty()) return; uint64_t pos=writePos.load(std::memory_order_relaxed);
- for(int i=0;i<frames;++i){size_t idx=(size_t)((pos+i)&(ringSize-1)); meaRing[idx]=mea[i]; refRing[idx]=ref[i];}
+ for(int i=0;i<frames;++i){size_t idx=(size_t)((pos+i)&(ringSize-1));
+  meaRing[idx]=std::isfinite(mea[i])?mea[i]:0.0f;
+  refRing[idx]=std::isfinite(ref[i])?ref[i]:0.0f;}
  writePos.store(pos+frames,std::memory_order_release);
 }
-static double rmsDb(const std::vector<float>& v){double s=0;for(float x:v)s+=(double)x*x;
+static double rmsDb(const std::vector<float>& v){double s=0;for(float x:v)if(std::isfinite(x))s+=(double)x*x;
  double rms=v.empty()?0:std::sqrt(s/v.size()); return rms>1e-12?20*std::log10(rms):-120;}
 LoopbackResult LoopbackAnalyzer::analyze(){
  LoopbackResult r; std::vector<float> mea,ref; int n=0;
@@ -47,7 +49,10 @@ LoopbackResult LoopbackAnalyzer::analyze(){
    sxy+=std::conj(X)*Y; sxx+=std::conj(X)*X; syy+=std::conj(Y)*Y; ++segs;}
   if(std::abs(sxx)<1e-18||segs<2) continue;
   auto H=sxy/sxx; double coh=std::norm(sxy)/(std::abs(sxx)*std::abs(syy)+1e-30);
-  bandList.push_back({20*std::log10(std::abs(H)+1e-12),std::arg(H),juce::jlimit(0.0,1.0,coh)});
+  if(!std::isfinite(H.real())||!std::isfinite(H.imag())
+     ||!std::isfinite(coh)||std::abs(H)<=0) continue;
+  bandList.push_back({20*std::log10(std::abs(H)),std::arg(H),
+                      juce::jlimit(0.0,1.0,coh)});
  }
  // 1/6-octave smoothing: 3-band moving average (mag/coh linear, phase as unit vectors)
  double magSum=0,phaseX=0,phaseY=0,cohSum=0; int bands=0;
@@ -57,6 +62,7 @@ LoopbackResult LoopbackAnalyzer::analyze(){
    px+=std::cos(bandList[(size_t)j].phaseRad); py+=std::sin(bandList[(size_t)j].phaseRad); ++cnt; }
   magSum+=m/cnt; cohSum+=c/cnt; phaseX+=px/cnt; phaseY+=py/cnt; ++bands; }
  if(bands){r.magnitudeDb=magSum/bands;r.phaseDeg=std::atan2(phaseY,phaseX)*180/juce::MathConstants<double>::pi;
+  if(r.phaseDeg<=-180.0)r.phaseDeg+=360.0; // (-180,180]
   r.coherence=100*cohSum/bands;r.valid=true;
   bool pass=std::abs(r.magnitudeDb)<=1&&std::abs(r.phaseDeg)<=5&&r.coherence>=95&&r.dropped==0;
   r.summary=juce::String(pass?juce::String::fromUTF8("ĐẠT ngưỡng loopback: "):juce::String::fromUTF8("CHƯA ĐẠT ngưỡng loopback: "))

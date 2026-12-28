@@ -101,7 +101,8 @@ public:
      for(int rate:{44100,48000,96000}){
       bool ok=false;
       if(exclusive){
-       for(int ch:{2,mixCh}) for(auto cand:{std::pair<int,bool>{32,true},{32,false},{16,false}})
+       // Mono mix=1 khong probe stereo nhan doi de khai rate gia.
+       for(int ch:{1,2,mixCh}) for(auto cand:{std::pair<int,bool>{32,true},{32,false},{16,false}})
         if(probeFormat(client.p,true,rate,ch,cand.first,cand.second)) ok=true;
       }else{
        // Shared: probe THAT bang Initialize AUTOCONVERTPCM+SRC tren
@@ -132,15 +133,15 @@ public:
   return out;
  }
  juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
-  close(); config=cfg; callback=std::move(cb); lost=false; lostHr=0; xruns_=0;
+  close(); config=cfg; callback=std::move(cb); lost=false; lostHr=0; xruns_=0; framesDone=0;
   auto result=initEndpoint(cfg.input.id,true); if(result.failed()) return result;
   result=initEndpoint(cfg.output.id,false); if(result.failed()){close();return result;}
-  statusText=backendName(kind())+juce::String::fromUTF8(" đã mở ")+cfg.input.name+" "+juce::String(cfg.sampleRate)+juce::String::fromUTF8(" Hz thu ")+(captureFloat?"float32":juce::String(captureBytes*8)+"-bit")+juce::String::fromUTF8("/phát ")+(renderFloat?"float32":juce::String(renderBytes*8)+"-bit"); return juce::Result::ok();
+  statusText=backendName(kind())+juce::String::fromUTF8(" đã mở ")+cfg.input.name+" "+juce::String(cfg.sampleRate)+juce::String::fromUTF8(" Hz thu ")+juce::String(captureChannels)+juce::String::fromUTF8(" kênh ")+(captureFloat?"float32":juce::String(captureBytes*8)+"-bit")+juce::String::fromUTF8("/phát ")+juce::String(renderChannels)+juce::String::fromUTF8(" kênh ")+(renderFloat?"float32":juce::String(renderBytes*8)+"-bit"); return juce::Result::ok();
  }
  juce::Result start() override{
   if(!captureClient.p||!renderClient.p) return juce::Result::fail(juce::String::fromUTF8("WASAPI chưa mở"));
   if(running.load()) return juce::Result::ok();
-  lost=false; lostHr=0;
+  lost=false; lostHr=0; framesDone=0;
   {BYTE* dst=nullptr; if(SUCCEEDED(renderService->GetBuffer(renderFrames,&dst))&&dst)
     renderService->ReleaseBuffer(renderFrames,AUDCLNT_BUFFERFLAGS_SILENT);} // prefill im lang
   running=true; thread=std::thread([this]{runLoop();});
@@ -178,11 +179,20 @@ private:
   auto& client=capture?captureClient:renderClient;
   if(FAILED(device->Activate(__uuidof(IAudioClient),CLSCTX_ALL,nullptr,(void**)client.put())))
    return juce::Result::fail(juce::String::fromUTF8("Không kích hoạt được WASAPI client"));
-  // Thu dinh dang that: float32 -> int32 -> int24(trong 32) -> int16,
-  // 2 kenh truoc roi so kenh mix that (Exclusive nhieu card bat dung
-  // so kenh driver; lay 2 kenh dau Mea/Ref, cac kenh thua de im).
-  int mixChannels=2; {WAVEFORMATEX* mix=nullptr;
-   if(SUCCEEDED(client->GetMixFormat(&mix))&&mix){mixChannels=juce::jmax(1,(int)mix->nChannels);CoTaskMemFree(mix);}}
+  // Thu dinh dang that: float32 -> int32 -> int24(trong 32) -> int16.
+  // So kenh mo bi kep boi KHAI cfg VA mix that: mono khai/mix 1 kenh
+  // khong mo stereo nhan doi (Shared autoconvert se nhan doi L thanh
+  // Ref gia). Exclusive card nhieu kenh bat dung so kenh driver thi
+  // moi fallback mixChannels (>2), lay 2 kenh dau, thua de im.
+  int declared=capture?config.input.inputChannels
+                       :config.output.outputChannels;
+  int mixChannels=2; bool mixKnown=false; {WAVEFORMATEX* mix=nullptr;
+   if(SUCCEEDED(client->GetMixFormat(&mix))&&mix){mixChannels=juce::jmax(1,(int)mix->nChannels);mixKnown=true;CoTaskMemFree(mix);}}
+  // Mix Windows khong phai su that phan cung: khai mono/mix stereo
+  // van mo duoc Spectrum (stereoIn gate theo khai, R khong nhan doi
+  // lam Ref); khai stereo/mix mono mo mono that; mix>2 lay 2 kenh dau.
+  (void)mixKnown;
+  int preferred=juce::jlimit(1,2,juce::jmin(declared,mixChannels));
   struct Cand{int bits;int valid;bool isFloat;};
   Cand cands[]={{32,32,true},{32,32,false},{32,24,false},{16,16,false}};
   WAVEFORMATEXTENSIBLE fmt{}; bool fmtOk=false; int chosenBytes=4,chosenChannels=2; bool chosenFloat=true;
@@ -193,7 +203,9 @@ private:
    f.Samples.wValidBitsPerSample=(WORD)c.valid;
    f.dwChannelMask=channelMaskFor(channels);
    f.SubFormat=c.isFloat?KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:KSDATAFORMAT_SUBTYPE_PCM;return f;};
-  for(int channels:{2,mixChannels}){ if(fmtOk)break;
+  for(int channels:{preferred,mixChannels}){
+   if(fmtOk)break;
+   if(channels!=preferred&&channels<=2) continue; // khong vuot khai/mix <=2
    for(auto c:cands){auto f=buildFmt(c,channels);WAVEFORMATEX* closest=nullptr;
     HRESULT hr=client->IsFormatSupported(exclusive?AUDCLNT_SHAREMODE_EXCLUSIVE:AUDCLNT_SHAREMODE_SHARED,
                                          &f.Format,exclusive?nullptr:&closest);
@@ -219,11 +231,11 @@ private:
   HRESULT hr=E_FAIL;
   if(fmtOk) hr=tryInitialize(fmt);
   if(FAILED(hr)&&!exclusive){
-   // Shared autoconvert phai phat huy that: mix rate/kenh khac van
-   // Initialize dinh dang yeu cau (48k/2kenh) voi AUTOCONVERTPCM+SRC,
-   // khong doi nguoi dung doi rate trong Windows truoc.
-   for(auto c:cands){auto f=buildFmt(c,2); hr=tryInitialize(f);
-    if(SUCCEEDED(hr)){fmt=f;fmtOk=true;chosenBytes=c.bits/8;chosenFloat=c.isFloat;chosenChannels=2;break;}}}
+   // Shared autoconvert phai phat huy that: mix rate khac van
+   // Initialize dinh dang yeu cau voi AUTOCONVERTPCM+SRC, nhung so
+   // kenh van kep preferred (mono khong thanh stereo nhan doi).
+   for(auto c:cands){auto f=buildFmt(c,preferred); hr=tryInitialize(f);
+    if(SUCCEEDED(hr)){fmt=f;fmtOk=true;chosenBytes=c.bits/8;chosenFloat=c.isFloat;chosenChannels=preferred;break;}}}
   if(!fmtOk||FAILED(hr)) return juce::Result::fail(juce::String::fromUTF8("WASAPI ")+(exclusive?"Exclusive":"Shared")
    +juce::String::fromUTF8(" không hỗ trợ ")+juce::String(config.sampleRate)
    +juce::String::fromUTF8(" Hz trên ")+(capture?config.input.name:config.output.name)
@@ -248,12 +260,12 @@ private:
   std::vector<float> inL(8192),inR(8192),outL(8192),outR(8192);
   auto readSample=[this](const BYTE* data,size_t frame,int ch)->float{
    const BYTE* q=data+(frame*(size_t)captureChannels+(size_t)ch)*(size_t)captureBytes;
-   if(captureFloat){float v;memcpy(&v,q,4);return v;}
+   if(captureFloat){float v;memcpy(&v,q,4);return sanitizeSample(v);}
    if(captureBytes==2){int16_t v;memcpy(&v,q,2);return v/32768.0f;}
    int32_t v;memcpy(&v,q,4);return (float)(v/2147483648.0);};
   auto writeSample=[this](BYTE* data,size_t frame,int ch,float v){
    BYTE* q=data+(frame*(size_t)renderChannels+(size_t)ch)*(size_t)renderBytes;
-   v=juce::jlimit(-1.0f,1.0f,v);
+   v=limitSample(v); // NaN/inf -> 0 truoc convert int (UB neu de NaN)
    if(renderFloat){memcpy(q,&v,4);return;}
    if(renderBytes==2){int16_t x=(int16_t)(v*32767.0f);memcpy(q,&x,2);return;}
    int32_t x=(int32_t)((double)v*2147483647.0);memcpy(q,&x,4);};
@@ -263,9 +275,12 @@ private:
    if(FAILED(phr)){lost=true;lostHr.store((int)phr);break;} // rut USB / endpoint mat
    while(packet>0&&running.load()){
     BYTE* data=nullptr; UINT32 frames=0; DWORD flags=0;
-    HRESULT gh=captureService->GetBuffer(&data,&frames,&flags,nullptr,nullptr);
+    UINT64 devPos=0,qpcPos=0;
+    HRESULT gh=captureService->GetBuffer(&data,&frames,&flags,&devPos,&qpcPos);
     if(FAILED(gh)){lost=true;lostHr.store((int)gh);break;}
-    if(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)xruns_.fetch_add(1);
+    bool disc=(flags&(AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY
+                      |AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR))!=0;
+    if(disc)xruns_.fetch_add(1);
     {
      // Packet lon hon scratch thi chia chunk, khong bo ca packet
      // (bo packet = dap tieng tung doan). Render ghi theo tung chunk.
@@ -275,19 +290,27 @@ private:
       UINT32 n=juce::jmin<UINT32>(8192,frames-off);
       std::fill(outL.begin(),outL.begin()+n,0.0f);
       std::fill(outR.begin(),outR.begin()+n,0.0f);
+      // Stereo that = mo >=2 VA khai >=2; khai mono thi R=0 du
+      // endpoint mo nhieu kenh (khong nhan doi lam Ref gia).
+      bool stereoIn=captureChannels>1&&config.input.inputChannels>1;
       for(UINT32 i=0;i<n;++i){inL[i]=silent?0:readSample(data,off+i,0);
-       inR[i]=silent?0:(captureChannels>1?readSample(data,off+i,1):inL[i]);}
-      if(callback) callback(inL.data(),inR.data(),outL.data(),outR.data(),(int)n,0);
+       inR[i]=(silent||!stereoIn)?0:readSample(data,off+i,1);}
+      if(callback){double ts=config.sampleRate>0
+         ?(double)(devPos+off)/config.sampleRate:0; // device position that
+       callback(inL.data(),inR.data(),outL.data(),outR.data(),(int)n,ts,
+                stereoIn?2:1,(disc||pendingDisc)&&off==0);}
+      pendingDisc=false; framesDone+=(uint64_t)n;
       UINT32 padding=0; HRESULT padHr=renderClient->GetCurrentPadding(&padding);
       if(FAILED(padHr)){lost=true;lostHr.store((int)padHr);renderFailed=true;break;}
       UINT32 available=renderFrames>padding?renderFrames-padding:0;
       UINT32 toWrite=juce::jmin(n,available);
-      if(toWrite<n)xruns_.fetch_add(1); // render day: mat mau phat, dem xrun
+      if(toWrite<n){xruns_.fetch_add(1);pendingDisc=true;} // render ghi thieu: block sau discontinuity
       if(toWrite>0){ BYTE* dstBytes=nullptr;
        HRESULT rh=renderService->GetBuffer(toWrite,&dstBytes);
        if(FAILED(rh)){lost=true;lostHr.store((int)rh);renderFailed=true;break;}
        memset(dstBytes,0,(size_t)toWrite*(size_t)renderChannels*(size_t)renderBytes);
-       for(UINT32 i=0;i<toWrite;++i){writeSample(dstBytes,i,0,outL[i]);if(renderChannels>1)writeSample(dstBytes,i,1,outR[i]);}
+       for(UINT32 i=0;i<toWrite;++i){writeSample(dstBytes,i,0,outL[i]);
+        if(renderChannels>1&&config.output.outputChannels>1)writeSample(dstBytes,i,1,outR[i]);}
        renderService->ReleaseBuffer(toWrite,0);} }
      captureService->ReleaseBuffer(frames); didWork=true;
      if(renderFailed)break;
@@ -302,7 +325,7 @@ private:
   if(task) AvRevertMmThreadCharacteristics(task);
  }
  bool exclusive; StreamConfig config; AudioCallback callback; std::atomic<bool> running{false};
- std::thread thread; UINT32 captureFrames=0,renderFrames=0; int captureBytes=4,renderBytes=4,captureChannels=2,renderChannels=2; bool captureFloat=true,renderFloat=true; int captureLatency=0,renderLatency=0; HANDLE captureEvent=nullptr,renderEvent=nullptr; std::atomic<uint64_t> xruns_{0}; std::atomic<bool> lost{false}; std::atomic<int> lostHr{0}; juce::String statusText{juce::String::fromUTF8("WASAPI chưa mở")};
+ std::thread thread; UINT32 captureFrames=0,renderFrames=0; int captureBytes=4,renderBytes=4,captureChannels=2,renderChannels=2; bool captureFloat=true,renderFloat=true; int captureLatency=0,renderLatency=0; HANDLE captureEvent=nullptr,renderEvent=nullptr; std::atomic<uint64_t> xruns_{0}; uint64_t framesDone=0; bool pendingDisc=false; std::atomic<bool> lost{false}; std::atomic<int> lostHr{0}; juce::String statusText{juce::String::fromUTF8("WASAPI chưa mở")};
  ComPtr<IMMDevice> captureDevice,renderDevice; ComPtr<IAudioClient> captureClient,renderClient;
  ComPtr<IAudioCaptureClient> captureService; ComPtr<IAudioRenderClient> renderService;
 };

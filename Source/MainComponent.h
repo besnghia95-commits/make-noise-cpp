@@ -10,6 +10,31 @@
 #include "Stage8.h"
 #include "Stage9.h"
 #include <atomic>
+// So delay tren the TF: ms luon hien, met (343 m/s nhu LiveIR) chi
+// khi du rong; trang thai yeu/chua chay ghi ro, khong khoa gia.
+// status: 0 chua khoa, 1 da khoa that, 2 coh yeu, 3 chua chay/dung,
+// 4 du lieu mau CI (khong bao gio la khoa that, khong luu settings).
+inline int tfDelayCardStatus(int status,bool running,bool demo){
+ if(demo)return 4;
+ if(!running)return 3; // dung/rut USB: khong giu xanh khoa cu
+ return status==4?3:status;}
+inline juce::String tfDelayCardText(double delayMs,int status,int width){
+ // Trang thai yeu/chua chay hien chu o MOI be rong the, khong roi
+ // xuong so ms (the hep tung hien ms nhu da khoa); NaN/Inf khong
+ // thanh 0.00 ms gia.
+ if(status==3)return width>=64?juce::String::fromUTF8("Chưa chạy")
+                               :juce::String::fromUTF8("Chờ");
+ if(status==2)return width>=64?juce::String::fromUTF8("Coh yếu")
+                               :juce::String::fromUTF8("Yếu");
+ if(!std::isfinite(delayMs))return juce::String::fromUTF8("— ms");
+ if(status==4)return width>=92?juce::String::fromUTF8("MẪU ")+juce::String(delayMs,2)+" ms"
+                               :juce::String::fromUTF8("Mẫu ")+juce::String(delayMs,2);
+ juce::String ms=juce::String(delayMs,2)+" ms";
+ if(width>=92)return ms+" / "+juce::String(delayMs*0.343,2)+" m";
+ if(width>=70)return juce::String(delayMs,2)+"ms "+juce::String(delayMs*0.343,2)+"m";
+ return ms;}
+inline int tfDelayCardHeight(bool compact){return compact?70:78;}
+bool tfDelayCardSelfTest(juce::String& log);
 // The engine o Ctrl Bar nhu anh Suite: cham mau, ten, nut chay, vach muc, vien do khi chon.
 struct EngineCard final:juce::Component{
  juce::String name; juce::Colour colour{0xff39ff14};
@@ -17,7 +42,14 @@ struct EngineCard final:juce::Component{
  // TF Engine: 2 dong den muc rieng Mea/Ref theo kenh do/tham chieu
  // cua tung engine (Nguyen chot 2026-12-27). Spectrum giu 1 vach.
  bool dualMeter=false; float levelMea=0.0f,levelRef=0.0f; int meaCh=0,refCh=1;
- std::function<void()> onSelect,onPlay,onMenu;
+ // The TF: nut Find Delay + so delay cua dung engine nay.
+ // delayStatus: 0 chua khoa, 1 da khoa, 2 coherence yeu, 3 chua chay.
+ double delayMs=0; int delayStatus=0;
+ std::function<void()> onSelect,onPlay,onMenu,onFindDelay;
+ juce::Rectangle<int> findDelayBounds() const{
+  if(!dualMeter)return {};
+  auto r=getLocalBounds().reduced(6,3).removeFromBottom(20);
+  return r.removeFromLeft(juce::jlimit(62,76,getWidth()*42/100));}
  void paint(juce::Graphics&g)override{
   auto a=getLocalBounds();
   g.setColour(juce::Colour(0xff2a2e33));g.fillRoundedRectangle(a.toFloat(),4.0f);
@@ -35,7 +67,7 @@ struct EngineCard final:juce::Component{
   if(dualMeter){
    // Hai dong den: nhan Mea/Ref + kenh, vach muc thang dB -60..0,
    // xanh < -12 dB, vang -12..-3, do > -3 (bao clip).
-   auto rows=getLocalBounds().reduced(6,2).withTrimmedTop(20);
+   auto rows=getLocalBounds().reduced(6,2).withTrimmedTop(20).withTrimmedBottom(22);
    const float lv[2]={levelMea,levelRef};
    const juce::String lab[2]={"Mea"+juce::String(meaCh+1),"Ref"+juce::String(refCh+1)};
    for(int r=0;r<2;++r){
@@ -58,13 +90,30 @@ struct EngineCard final:juce::Component{
     seg(-60.0f,-12.0f,juce::Colour(0xff39ff14));
     seg(-12.0f,-3.0f,juce::Colour(0xffffd600));
     seg(-3.0f,0.0f,juce::Colour(0xffff1744));}
+   // Hang duoi: nut Find Delay bam that + so ms (met neu du rong).
+   auto dr=getLocalBounds().reduced(6,3).removeFromBottom(20);
+   auto btn=findDelayBounds();
+   g.setColour(delayStatus==1?juce::Colour(0xff1b7a2e):juce::Colour(0xff3a4149));
+   g.fillRoundedRectangle(btn.toFloat(),3.0f);
+   g.setColour(juce::Colours::white);
+   g.setFont(juce::FontOptions("Segoe UI",11.0f,juce::Font::bold));
+   g.drawText("Find Delay",btn,juce::Justification::centred,false);
+   dr.removeFromLeft(btn.getWidth()+4);
+   g.setColour(delayStatus==1?juce::Colour(0xff39ff14)
+     :(delayStatus==2||delayStatus==4?juce::Colour(0xffffd600)
+                                      :juce::Colour(0xffc8d2da)));
+   g.setFont(juce::FontOptions("Segoe UI",11.5f,juce::Font::bold));
+   g.drawText(tfDelayCardText(delayMs,delayStatus,dr.getWidth()),dr,
+              juce::Justification::centredRight,false);
    return;}
   auto bar=getLocalBounds().reduced(6,3).removeFromBottom(5);
   g.setColour(juce::Colours::black);g.fillRect(bar);
   g.setColour(colour);g.fillRect(bar.withWidth((int)(bar.getWidth()*juce::jlimit(0.0f,1.0f,level))));}
  void mouseDown(const juce::MouseEvent&e)override{
   if(e.mods.isPopupMenu()){if(onMenu)onMenu();}
-  else if(e.x>getWidth()-30){if(onPlay)onPlay();}
+  else if(dualMeter&&findDelayBounds().contains(e.getPosition())){
+   if(onFindDelay)onFindDelay();}
+  else if(e.x>getWidth()-30&&e.y<24){if(onPlay)onPlay();}
   else if(onSelect)onSelect();}
 };
 // The engine chi hien sau khi khai cong (+ Spectrum/+ TF Engine):
@@ -99,7 +148,7 @@ public:
  void showMenu(int); void handleMenuId(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
- void timerCallback() override; void saveSettings(); void loadSettings(); void refreshDevices(); juce::Result openSelected(); void deleteEngine(int idx,bool isTf); void updateButtons();
+ void timerCallback() override; bool saveSettings(); void loadSettings(); void refreshDevices(); juce::Result openSelected(); void deleteEngine(int idx,bool isTf); void updateButtons();
  mn::AudioEngine engine; std::vector<mn::DeviceInfo> devices;
  juce::Label title,status,result;
  juce::ComboBox backendBox,inputBox,outputBox,rateBox,bufferBox,octBox;
@@ -186,18 +235,21 @@ private:
  void showNewSpectrum(bool avg); void showNewTf(bool avg);
  void createSpectrumEngine(const juce::String& name,int deviceIdx,int ch,bool avg);
  void createTfEngine(const juce::String& name,int deviceIdx,int mea,int ref,bool avg);
- void refreshEngineCards(); void syncEngineCount();
+ void refreshEngineCards(); void syncEngineCount(); void findDelayForEngine(int i);
  void showManageConfigurations(); void showMeasurementConfig();
  juce::var captureConfigSnapshot(); bool applyConfigSnapshot(const juce::var& snap,juce::String& note);
  void showSplConfig(); void showCommandBarConfig(); void showAmplitudeCalibration();
  EngineCard specCards[4],tfCards[4];
  int specEngineCount=0,tfEngineCount=0; juce::Label engineEmptyHint;
  bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
- bool ioInTicked=false,ioOutTicked=false; // da tick o tab Input/Output: moi hien cong duoi
+ bool backendChoiceLocked=false; // chon tay/settings/snapshot/I-O hop le: uu tien ASIO khong ghi de
+ bool ioInTicked=false,ioOutTicked=false; juce::String persistedInputId,persistedOutputId; // da tick o tab Input/Output: moi hien cong duoi
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
+ int tfDelayStatus[4]{0,0,0,0}; // 0 chua khoa 1 da khoa 2 coh yeu 3 chua chay 4 mau CI
+ void invalidateTfDelayLocks(int status=3);
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[2]{"Left","Right"},outChanName[2]{"Left","Right"};
- double calOffsetCh[2]{0,0}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[2]{true,true},outChanUse[2]{true,true};
+ double calOffsetCh[2]{0,0}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[2]{true,true},outChanUse[2]{true,true}; uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
  juce::String outputPresetNames[9]; int activeOutputPreset=0;
  juce::String configNames[9]; bool configValid[9]{}; int configMode[9]{}; bool configTf[9]{};
  juce::String tfCursorText(double hz);

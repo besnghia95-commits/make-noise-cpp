@@ -28,13 +28,16 @@ void applyMicCorrection(TFFrame& frame, const Curve& curve);
 // House tuy bien: +houseDb duoi cornerHz, tap log ve 0 o cornerHz*4
 // (2 octave), tren do 0. houseDb co the am (House tram thap).
 double houseTargetDb(double hz, double houseDb, double cornerHz);
-// Phase unwrap: bo nhay +-360, giu diem dau nguyen.
+// Phase unwrap modulo: bo nhay +-360, diem NaN/Inf la khoang trong.
 std::vector<double> unwrapPhaseDeg(const TFFrame& frame);
 // Group Delay ms = -d(phi)/d(omega), phi unwrap, sai phan trung tam
-// theo truc Hz that (khong gia dinh luoi deu), kep +-100ms.
+// theo truc Hz that, kep +-100ms; thieu/NaN -> NaN (khoang trong).
 std::vector<double> groupDelayMs(const TFFrame& frame);
-// Mat na blanking: true = diem bi an vi Coherence < nguong.
-std::vector<bool> coherenceBlankMask(const TFFrame& frame, double threshold);
+// Mat na blanking theo KENH: channel 0=Mag (xet Hz/Mag), 1=Phase/
+// GroupDelay (xet Hz/Phase); o trong kenh nay khong an kenh kia.
+// Coherence < nguong/thieu/NaN chi blank khi threshold>0.
+std::vector<bool> coherenceBlankMask(const TFFrame& frame, double threshold,
+                                     int channel = 0);
 // MTW (time window): cua so [startMs, startMs+lenMs] quanh IR, mep
 // raised-cosine 10% moi ben, DFT truc tiep tai dai 1/6 oct 25Hz..16kHz.
 // zeroIndex = chi so mau t=0 trong ir. Delta bien do 1 tai t=0 -> 0dB.
@@ -63,8 +66,9 @@ struct DelayTracker {
 private:
     double prevEst_ = 0;
 };
-// Resample WAV ve rate thiet bi: noi suy tuyen tinh, ha rate thi loc
-// trung binh truoc (chong alias co ban, khong phai sinc chat luong cao).
+// Resample WAV ve rate thiet bi: windowed-sinc Blackman cat
+// 0,95*min(Nyquist nguon,dich) (chong alias khi ha rate). Rate/mau
+// khong huu han hoac ty le >16x -> rong; mau NaN/Inf thay 0.
 std::vector<float> resampleAudio(const std::vector<float>& in,
                                  double srcRate, double dstRate);
 // Hinh hoc logo MAKE NOISE V song bien, toa do chuan hoa 0..1:

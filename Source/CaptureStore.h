@@ -32,7 +32,9 @@ public:
     bool hasCapture = false;
 
     // colourIndex < 0: tu chon mau ke tiep chua dung nhieu nhat.
-    void addToHistory(const TFFrame& frame, const juce::String& frameMeta,
+    // false: frame toan NaN/Hz hong bi chan, khong vao lich su.
+    // Inf trong Mag/Phase/Coh bi doi thanh NaN (khoang trong).
+    bool addToHistory(const TFFrame& frame, const juce::String& frameMeta,
                       int kind = kindTF, int colourIndex = -1);
     void eraseHistory(int index);
     // Logic chon/an-hien trace tach khoi UI de selftest duoc khong can cua so.

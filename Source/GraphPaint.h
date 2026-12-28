@@ -30,6 +30,7 @@ struct GraphPaintState {
     const TFFrame* lastTFs = nullptr;            // mang 4
     const CaptureStore* capture = nullptr;
     const std::vector<std::vector<double>>* spectroHistory = nullptr;
+    const std::vector<double>* spectroCenterHz = nullptr; // tam dai cua hang spectro (metadata); thieu thi dung lastFrame neu khop kich thuoc, khong khop thi khong ve hang
     const std::vector<double>* irCache = nullptr;
     const AudioEngine::TFSettings* tfSettings = nullptr; // mang 4
     double traceDbOffset[4]{0, 0, 0, 0};
@@ -76,9 +77,13 @@ inline juce::Rectangle<int> spectroPlotArea(juce::Rectangle<int> frame) {
     return frame.withTrimmedLeft(54).withTrimmedBottom(34).withTrimmedTop(2).withTrimmedRight(2);
 }
 inline double spectrumHzToFrac(double hz, double fMin, double fMax) {
-    return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / fMin) / std::log(fMax / fMin));
+    if (!std::isfinite(hz) || !std::isfinite(fMin) || !std::isfinite(fMax)
+        || hz <= 0 || fMin <= 0 || fMax <= fMin) return 0.0;
+    return juce::jlimit(0.0, 1.0, std::log(hz / fMin) / std::log(fMax / fMin));
 }
 inline double spectrumFracToHz(double frac, double fMin, double fMax) {
+    if (!std::isfinite(frac) || !std::isfinite(fMin) || !std::isfinite(fMax)
+        || fMin <= 0 || fMax <= fMin) return 0.0;
     return fMin * std::pow(fMax / fMin, juce::jlimit(0.0, 1.0, frac));
 }
 // TF View chuan Suite (anh Nguyen 2026-12-26): 3 khung rieng
@@ -117,7 +122,8 @@ inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame
                 .withTrimmedTop(2).withTrimmedRight(34);
 }
 inline double tfHzToFrac(double hz) {
-    return juce::jlimit(0.0, 1.0, std::log(juce::jmax(1.0, hz) / 20.0) / std::log(1000.0));
+    if (!std::isfinite(hz) || hz <= 0) return 0.0;
+    return juce::jlimit(0.0, 1.0, std::log(hz / 20.0) / std::log(1000.0));
 }
 // Layout co gian that (sua run134): cua so logic nho o DPI150
 // (674x485 tren man 1024x768) van giu do thi >=340px, Data thu gon
@@ -156,11 +162,90 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
 }
 // Moc truc khung tren TF: buoc ms theo be rong de nhan khong chong
 // o DPI100/125/150 (khung logic hep khi DPI cao), moc dB theo chieu cao.
-inline double tfTopTickStepMs(int plotWidth){return plotWidth<360?10.0:5.0;}
+inline double tfTopTickStepMs(int plotWidth){return plotWidth<360?10.0:5.0;} // plotWidth<=0 -> 10
 inline std::vector<double> tfTopDbTicks(int plotHeight){
  if(plotHeight<70)return {0,-30,-60};
  if(plotHeight<110)return {0,-15,-30,-45,-60};
  return {0,-12,-24,-36,-48,-60};}
+// Nguyen 2026-12-28: net song TF day hon mot chut (px logic, JUCE
+// nhan theo DPI). Live 1.8->2.5, Capture 1.8->2.3 (van mong hon live
+// de phan biet), Coherence 1.2->1.5 / capture 1.1->1.35 khong lan at.
+inline constexpr float kTfLiveStrokePx=2.5f;
+inline constexpr float kTfCaptureStrokePx=2.3f;
+inline constexpr float kTfCoherenceStrokePx=1.5f;
+inline constexpr float kTfCaptureCoherenceStrokePx=1.35f;
+inline constexpr float kTfGroupDelayStrokePx=2.1f;
+inline constexpr float kTfMtwStrokePx=2.3f;
+// Nguyen 2026-12-28: song do Coherence hoi mo hon Magnitude.
+// Magnitude live/capture giu alpha 1.0 (dam nhat); Coherence live
+// 0.55->0.40, capture 0.35->0.26, van du thay dang song + thang %
+// (nhan % giu nguyen do dam de doc). Chi alpha, khong doi mau goc.
+inline constexpr float kTfMagnitudeAlpha=1.0f;
+inline constexpr float kTfCoherenceAlpha=0.40f;
+inline constexpr float kTfCaptureCoherenceAlpha=0.26f;
+// Nguyen 2026-12-28: song Phase live giong anh ONE LIVE (wrapped
+// phase rang cua/vet doc day khi delay chua bu) nhung mau XANH LUC
+// ro, thay cyan cu. Xanh luc sang 00e65c phan biet Magnitude
+// limegreen (32cd32, vang-luc dam hon) va Coherence do mo; Capture
+// Phase giu mau capture rieng tung ban. Chi mau + cach noi diem
+// wrapped, khong doi phep do/delay/blanking/Oct Phase.
+inline juce::Colour tfPhaseLiveColour(){return juce::Colour(0xff00e65c);}
+// Goi pha ve khung (-180,180] cho che do wrapped: 270->-90,
+// -270->90, 180 giu 180. Che do unwrap khong qua ham nay.
+inline double tfWrapPhaseDegDisplay(double v){
+ if(!std::isfinite(v))return v;
+ double w=std::fmod(v+180.0,360.0);
+ if(w<=0.0)w+=360.0;
+ return w-180.0;}
+// Hai diem lien tiep nhay qua bien +180/-180 (chenh >180 do) o che
+// do wrapped thi NOI thang thanh vet doc day nhu anh mau; diem bi
+// coherence blanking/NaN van ngat doan o cho ve (khong bia du lieu).
+inline bool tfPhaseWrapConnect(double prevDeg,double curDeg,bool showUnwrap){
+ return !showUnwrap&&std::isfinite(prevDeg)&&std::isfinite(curDeg)
+     &&std::abs(curDeg-prevDeg)>180.0;}
+// Vi tri cat bien +-180 giua hai diem wrapped (0..1 theo truc Hz),
+// -1 neu khong qua bien. Dung delta da goi (vd 179 -> -179 la +2 do,
+// cat +180 o giua) de vet doc nam dung x cat bien, khong keo cheo
+// tu diem truoc sang diem sau. Chi hien thi, khong doi so do.
+inline double tfPhaseWrapCrossFrac(double prevDeg,double curDeg,bool showUnwrap){
+ if(!tfPhaseWrapConnect(prevDeg,curDeg,showUnwrap))return -1.0;
+ double delta=curDeg-prevDeg;
+ if(delta>180.0)delta-=360.0;
+ else if(delta<-180.0)delta+=360.0;
+ if(delta==0.0||!std::isfinite(delta))return -1.0;
+ const double boundary=delta>0.0?180.0:-180.0;
+ const double frac=(boundary-prevDeg)/delta;
+ return (frac>=0.0&&frac<=1.0&&std::isfinite(frac))?frac:-1.0;}
+// Nguyen 2026-12-28: vach ngang 0 dB Magnitude day hon ro de de nhin
+// (luoi thuong drawHorizontalLine ~1px -> 2.4px logic, JUCE nhan DPI),
+// chi vach 0, cac vach khac giu nguyen. Tam vach trung tam nhan "0".
+inline constexpr float kTfGridStrokePx=1.0f;
+inline constexpr float kTfMagZeroDbStrokePx=2.4f;
+// Electro bac 2026-12-28 vong 2: tfFrameShell fill DEN ca 2 skin
+// (khung do thi TF giu den nhu Suite), nen mau toi theo skin Sang
+// (46525e/24313c) chim tren nen den that. Vach + nhan 0 dung mau
+// SANG ca 2 skin; nguon su that duy nhat cua nen la tfFrameFillColour
+// dung chung cho fill tfFrameShell va selftest tuong phan. Chi mau,
+// giu nguyen 2.4px, vi tri tfMagZeroDbY va tam nhan trung tam vach.
+inline juce::Colour tfFrameFillColour(){return juce::Colours::black;}
+inline juce::Colour tfMagZeroDbLineColour(){
+ return juce::Colour(0xff9aa7b1);}
+inline juce::Colour tfMagZeroDbLabelColour(){
+ return juce::Colour(0xffc8d2da);}
+// Tuong phan WCAG (luminance tuong doi sRGB) de selftest 2 skin.
+inline double tfColourContrastRatio(juce::Colour a,juce::Colour b){
+ auto lum=[](juce::Colour c){
+  auto lin=[](double v){v/=255.0;
+   return v<=0.04045?v/12.92:std::pow((v+0.055)/1.055,2.4);};
+  return 0.2126*lin(c.getRed())+0.7152*lin(c.getGreen())
+        +0.0722*lin(c.getBlue());};
+ const double la=lum(a),lb=lum(b);
+ return (juce::jmax(la,lb)+0.05)/(juce::jmin(la,lb)+0.05);}
+// Y cua vach 0 dB theo thang Magnitude hien tai; -1 neu 0 nam ngoai
+// thang (khong ve ngoai khung). Dung chung ve + selftest can truc.
+inline int tfMagZeroDbY(double magTop,double magBottom,int plotY,int plotH){
+ if(!(magTop>magBottom)||plotH<=0||magTop<0.0||magBottom>0.0)return -1;
+ return plotY+(int)std::lround((magTop-0.0)/(magTop-magBottom)*plotH);}
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
 // Selftest hieu nang ve that: paintGraphs vao juce::Image offscreen
 // 1000x720 (du lieu tong hop ghi ro), do ms/FPS paint, tai CPU compute lap
