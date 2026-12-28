@@ -257,7 +257,7 @@ struct AutoPeqDialog final:juce::Component{
   for(int i=0;i<8;++i){
    auto r=a.removeFromTop(pr);
    layoutRow(r,{{&pointEnable[i],2},{&hzEd[i],3},{&gainEd[i],3},{&qEd[i],3}});}
-  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?11.5f:15.0f,juce::Font::plain));info.setJustificationType(juce::Justification::topLeft);
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
   info.setBounds(a);
  }
 };
@@ -1556,11 +1556,11 @@ struct GiaoThoaDialog final:juce::Component{
   // do thi/info xuong duoi day hop. Nay chừa truoc the A/B + do thi +
   // info roi moi chia hang nut; hop thap thi hang nut gon lai truoc.
   const int controlRows=narrow?13:6;
-  int cardH=narrow?36:36;
-  int smartH=narrow?52:72;
-  int infoH=narrow?56:44;
+  int cardH=narrow?44:36;
+  int smartH=narrow?84:72;
+  int infoH=44;
   int graphMinH=120;
-  int rh=juce::jlimit(narrow?14:16,30,
+  int rh=juce::jlimit(16,30,
    (a.getHeight()-cardH-smartH-infoH-graphMinH)/controlRows);
   int restH=a.getHeight()-rh*controlRows;
   if(restH<cardH+smartH+graphMinH+infoH){
@@ -1575,7 +1575,7 @@ struct GiaoThoaDialog final:juce::Component{
     cardH=juce::jmax(24,cardH-(cardH+smartH+graphMinH+infoH-restH));
     restH=a.getHeight()-rh*controlRows;}
    if(restH<cardH+smartH+graphMinH+infoH)
-    infoH=juce::jmax(56,infoH-(cardH+smartH+graphMinH+infoH-restH));}
+    infoH=juce::jmax(24,infoH-(cardH+smartH+graphMinH+infoH-restH));}
   if(narrow){
    layoutRow(a.removeFromTop(rh),{{&posBox,2},{&tempLab,2},{&tempEd,1},{&slopeBox,2},{&closeBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&modeBox,3},{&analyzeBtn,2}});
@@ -1610,7 +1610,7 @@ struct GiaoThoaDialog final:juce::Component{
    layoutRow(a.removeFromTop(smartH),{{&smartLab,1}});}
   int graphH=juce::jlimit(graphMinH,250,a.getHeight()-infoH);
   graph.setBounds(a.removeFromTop(graphH));
-  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?11.5f:15.0f,juce::Font::plain));info.setJustificationType(juce::Justification::topLeft);
+  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
   info.setBounds(a);}
 };
 
@@ -2897,13 +2897,16 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&tfCards[i]),[this,i](int id){
      if(id==1)tfNameEditor.grabKeyboardFocus();
      else if(id==2)deleteEngine(i,true);});};
-   specCards[i].onPlay=[this,i]{specCardRunning[i]=!specCardRunning[i];
-    if(specCardRunning[i]&&!engine.meters().running.load())startButton.triggerClick();
+   specCards[i].onPlay=[this,i]{
+    // Engine moi tao dat cardRunning=true nhung chua chay: bam Play lan
+    // dau phai Chay ngay, khong toggle tat. Chi toggle khi dang chay that.
+    if(!engine.meters().running.load()){specCardRunning[i]=true;startButton.triggerClick();}
+    else specCardRunning[i]=!specCardRunning[i];
     refreshEngineCards();};
    tfCards[i].onFindDelay=[this,i]{tfSelBox.setSelectedId(i+1);findDelayForEngine(i);};
-   tfCards[i].onPlay=[this,i]{tfCardRunning[i]=!tfCardRunning[i];
-    engine.tfSettings[i].enabled=tfCardRunning[i];
-    if(tfCardRunning[i]&&!engine.meters().running.load())startButton.triggerClick();
+   tfCards[i].onPlay=[this,i]{
+    if(!engine.meters().running.load()){tfCardRunning[i]=true;engine.tfSettings[i].enabled=true;startButton.triggerClick();}
+    else{tfCardRunning[i]=!tfCardRunning[i];engine.tfSettings[i].enabled=tfCardRunning[i];}
     refreshEngineCards();saveSettings();};
    ctrlContent.addAndMakeVisible(specCards[i]);
    ctrlContent.addAndMakeVisible(tfCards[i]);}
@@ -4627,6 +4630,9 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
   default:return false;}
 }
 void MainComponent::refreshDevices(){
+ // Dang chay thi khong liet ke lai: listAllDevices probe tung driver
+ // ASIO, co the da driver dang mo (UMC). Giu danh sach hien tai den khi Dung.
+ if(engine.meters().running.load())return;
  // Giu lua chon theo id qua lam moi/rut-cam; khong nhay sang thiet bi khac.
  juce::String prevInId,prevOutId,prevInName,prevOutName; int prevBackend=-1;
  {int pi=inputBox.getSelectedId()-1,po=outputBox.getSelectedId()-1;
