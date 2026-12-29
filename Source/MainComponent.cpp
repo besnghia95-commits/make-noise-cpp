@@ -354,6 +354,8 @@ struct SubMapCanvas final:juce::Component{
    g.setColour(juce::Colours::yellow);g.fillEllipse(pt.x-8,pt.y-8,16,16);
    g.setColour(juce::Colours::black);
    g.drawText(juce::String((int)i+1),(int)pt.x-8,(int)pt.y-8,16,16,juce::Justification::centred);}
+  {auto mp=toPx(cfg->micX,cfg->audDist,x0,x1,y0,y1);mp.x=juce::jlimit(a.getX()+7,a.getRight()-7,mp.x);mp.y=juce::jlimit(a.getY()+7,a.getBottom()-7,mp.y);g.setColour(juce::Colours::magenta);
+   g.drawEllipse(mp.x-7,mp.y-7,14,14,2.0f);g.drawText("Mic",(int)juce::jlimit(a.getX(),a.getRight()-32,mp.x+8),(int)juce::jlimit(a.getY(),a.getBottom()-14,mp.y-7),32,14,juce::Justification::centredLeft);}
   // run136b: chu thich Heatmap dai duoi 36px, xuong dong, khong cat
   g.setColour(juce::Colours::black.withAlpha(0.78f));
   g.fillRect(getLocalBounds().removeFromBottom(44));
@@ -434,8 +436,10 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   for(auto*t:{&lrTgl,&animTgl,&wallTgl})addAndMakeVisible(t);
   ed(micXEd,"Mic X (m)");ed(fcEd,"Fc (Hz)");ed(wallDistEd,U("Tường cách (m)"));
   addAndMakeVisible(totalLab);
-  lrTgl.onClick=[this]{refreshRows();resized();};
-  wallTgl.onClick=[this]{wallDistEd.setEnabled(wallTgl.getToggleState());};
+  lrTgl.onClick=[this]{updateTotalLab();resized();};
+  countBox.onChange=[this]{updateTotalLab();};layoutBox.onChange=[this]{updateTotalLab();};
+  wallTgl.onClick=[this]{cfg.wallOn=wallTgl.getToggleState();cfg.wallDist=juce::jlimit(0.5,10.0,wallDistEd.getText().getDoubleValue());wallDistEd.setEnabled(cfg.wallOn);refreshInfo();canvas.repaint();};
+  animTgl.onClick=[this]{cfg.anim=animTgl.getToggleState();};
   for(int i=0;i<16;++i){
    for(auto*e:{&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]})addAndMakeVisible(e);
    xEd[i].setTextToShowWhenEmpty(U("Ngang x (m)"),juce::Colours::grey);
@@ -465,8 +469,8 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    for(int i=0;i<8;++i){numLabel(topHead[i],U(th[i]));
     topHead[i].setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
     topHead[i].setMinimumHorizontalScale(0.55f);addAndMakeVisible(topHead[i]);}}
-  layoutBtn.onClick=[this]{readGlobals();
-   mn::applySubLayout(cfg,layoutBox.getSelectedId()-1,countBox.getSelectedId()*(lrTgl.getToggleState()?2:1),
+  layoutBtn.onClick=[this]{readGlobals();int lay=layoutBox.getSelectedId()-1;
+   mn::applySubLayout(cfg,lay,lay==4?(int)cfg.subs.size():countBox.getSelectedId()*(lrTgl.getToggleState()?2:1),
                       spacingEd.getText().getDoubleValue());
    refreshRows();refreshInfo();resized();canvas.repaint();};
   arcBtn.onClick=[this]{applyEditors();mn::applyArcDelay(cfg);
@@ -486,8 +490,9 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    auto f=juce::File::getCurrentWorkingDirectory().getChildFile("submap-preset.txt");
    mn::SubMapConfig loaded;
    if(f.existsAsFile()&&mn::subMapParse(f.loadFileAsString(),loaded)){
-    cfg=loaded;countBox.setSelectedId((int)cfg.subs.size(),juce::dontSendNotification);
-    layoutBox.setSelectedId(cfg.layout+1,juce::dontSendNotification);
+    cfg=loaded;{int n=(int)cfg.subs.size();bool lr=n>8;lrTgl.setToggleState(lr,juce::dontSendNotification);
+     countBox.setSelectedId(lr?(n+1)/2:n,juce::dontSendNotification);}
+    layoutBox.setSelectedId((cfg.subs.size()>8&&cfg.subs.size()%2==1)?5:cfg.layout+1,juce::dontSendNotification);
     refreshRows();refreshInfo();canvas.repaint();}
    else info.setText(juce::String::fromUTF8("Chưa có preset hợp lệ submap-preset.txt"),
     juce::dontSendNotification);};
@@ -532,6 +537,8 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    cfg.stack[i].gainDb=juce::jlimit(-12.0,6.0,stackGainEd[i].getText().getDoubleValue());
    cfg.stack[i].polarity=stackPolTgl[i].getToggleState()?-1:1;}
   metrics=mn::subAudienceMetrics(cfg);}
+ void updateTotalLab(){int lay=layoutBox.getSelectedId()-1;int ap=lay==4?(int)cfg.subs.size():countBox.getSelectedId()*(lrTgl.getToggleState()?2:1);
+  totalLab.setText(juce::String::fromUTF8("Hiện ")+juce::String((int)cfg.subs.size())+juce::String::fromUTF8(" sub; Áp: ")+juce::String(ap)+" sub",juce::dontSendNotification);}
  void refreshRows(){
   spacingEd.setText(juce::String(cfg.spacing,2),juce::dontSendNotification);
   freqEd.setText(juce::String(cfg.freq,0),juce::dontSendNotification);
@@ -545,7 +552,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   wallTgl.setToggleState(cfg.wallOn,juce::dontSendNotification);
   wallDistEd.setText(juce::String(cfg.wallDist,2),juce::dontSendNotification);
   wallDistEd.setEnabled(cfg.wallOn);
-  totalLab.setText(juce::String::fromUTF8("Tổng ")+juce::String(countBox.getSelectedId()*(lrTgl.getToggleState()?2:1))+" sub",juce::dontSendNotification);
+  updateTotalLab();
   for(int i=0;i<16;++i){
    bool has=i<(int)cfg.subs.size();
    juce::TextEditor* eds[5]={&xEd[i],&yEd[i],&zEd[i],&delayEd[i],&gainEd[i]};for(auto*e:eds)e->setEnabled(has);
@@ -568,7 +575,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    +"% | "+juce::String::fromUTF8("lệch chuẩn ")+juce::String(metrics.stdDb,2)
    +juce::String::fromUTF8("dB | sau sân khấu ")+juce::String(metrics.rearDb,1)
    +juce::String::fromUTF8("dB | đồng pha tâm ")+juce::String(metrics.coherenceCenter,2)
-   +" | c="+juce::String(mn::speedOfSound(cfg.tempC),1)+"m/s\n";
+   +juce::String::fromUTF8(" | mic ")+juce::String(metrics.micDb,1)+juce::String::fromUTF8("dB tại MicX/MicFront=audDist")+" | c="+juce::String(mn::speedOfSound(cfg.tempC),1)+"m/s\n";
   if(compare&&hasA)
    s+=juce::String::fromUTF8("So A: ±3dB ")+juce::String(metricsA.pctWithin3,1)
      +"->"+juce::String(metrics.pctWithin3,1)+"% | std "
@@ -2108,12 +2115,12 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    else rebuild();};
   inChan.onEdit=[this](int r,int c,juce::String t){
    if(r<0||r>=8){rebuild();return;}
-   if(c==3)st.inChanName[r]=t;else if(c==4)st.cal[r]=juce::jlimit(-50.0,150.0,t.getDoubleValue());
+   if(c==3&&t.length()<=64)st.inChanName[r]=t;else if(c==4)st.cal[r]=juce::jlimit(-50.0,150.0,t.getDoubleValue());
    else if(c==5){if(onMicCorrToggle)onMicCorrToggle();st.micCorrOn=!st.micCorrOn;}
    apply();rebuild();};
   outChan.onEdit=[this](int r,int c,juce::String t){
    if(r<0||r>=2){rebuild();return;}
-   if(c==3)st.outChanName[r]=t;else if(c==4)st.trim[r]=juce::jlimit(-24.0,24.0,t.getDoubleValue());
+   if(c==3&&t.length()<=64)st.outChanName[r]=t;else if(c==4)st.trim[r]=juce::jlimit(-60.0,12.0,t.getDoubleValue());
    apply();rebuild();};
   presetTable.onSelect=[this](int r){selPreset=r;};
   presetTable.onEdit=[this](int r,int c,juce::String t){if(c==1){st.presetNames[r]=t;apply();rebuild();}};
@@ -2308,7 +2315,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   captureLastButton.setButtonText(U("Xóa trace"));captureLastButton.setTooltip(U("Xóa trace đang chọn"));
   captureHideButton.setButtonText(U("Ẩn/Hiện trace"));
   tfEnableButton.setButtonText(U("TF bật/tắt"));
-  giaoThoaButton.setButtonText(U("Giao Thoa / Chống hú (Alt+X)"));
+  giaoThoaButton.setButtonText(U("Giao Thoa"));giaoThoaButton.setTooltip(U("Giao Thoa / Chống hú (Alt+X)"));
   subMapButton.setButtonText(U("SubMap tính delay"));
   polarityButton.setButtonText(U("Kiểm tra cực tính"));
   captureAllButton.setButtonText(U("Chụp tất cả TF"));
@@ -2610,7 +2617,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   opts.resizable=true;
   opts.componentToCentreAround=this;opts.launchAsync();};
  for(int n=2;n<=8;++n)subBox.addItem(juce::String(n)+" sub",n); subBox.setSelectedId(4);
- subMapButton.setButtonText(juce::String::fromUTF8("SubMap 2D/3D (Alt+M)"));
+ subMapButton.setButtonText(juce::String::fromUTF8("SubMap"));subMapButton.setTooltip(juce::String::fromUTF8("SubMap 2D/3D (Alt+M)"));
  subMapButton.onClick=[this]{
   juce::DialogWindow::LaunchOptions opts;
   opts.content.setOwned(new SubMapDialog(subBox.getSelectedId()));
@@ -2620,7 +2627,11 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   opts.useNativeTitleBar=true;
   opts.resizable=true;
   opts.componentToCentreAround=this;opts.launchAsync();};
- autoPeqButton.setButtonText(juce::String::fromUTF8("Auto PEQ (Alt+P)"));
+ xover3TopButton.setButtonText(juce::String::fromUTF8("X-over 3-way"));xover3TopButton.onClick=[this]{giaoThoaButton.triggerClick();};
+  autoXoverTopButton.setButtonText(juce::String::fromUTF8("Auto X-over"));autoXoverTopButton.onClick=[this]{giaoThoaButton.triggerClick();};
+  chongHuTopButton.setButtonText(juce::String::fromUTF8("Chống hú"));chongHuTopButton.onClick=[this]{giaoThoaButton.triggerClick();};
+  for(auto*b:{&autoPeqButton,&subMapButton,&autoXoverTopButton,&giaoThoaButton,&chongHuTopButton,&xover3TopButton}){addAndMakeVisible(b);b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff202326));b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
+  autoPeqButton.setButtonText(juce::String::fromUTF8("Auto PEQ"));autoPeqButton.setTooltip(juce::String::fromUTF8("Auto PEQ (Alt+P)"));
  autoPeqButton.onClick=[this]{
   if(capture.countKind(mn::CaptureStore::kindTF)==0)
    result.setText(juce::String::fromUTF8("Auto PEQ: chưa có Capture TF. Chụp TF ở 1-8 vị trí mic trước (không dùng TF live, không dùng Capture Spectrum)"),
@@ -2782,7 +2793,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   vp->getVerticalScrollBar().setColour(juce::ScrollBar::trackColourId,juce::Colour(0xff3a4147));} // run136: thanh cuon doc ro, khong cuon ngang
  dataTitle.setText("Data",juce::dontSendNotification);ctrlTitle.setText("Ctrl",juce::dontSendNotification);
  for(auto*c:{(juce::Component*)&dataTitle,(juce::Component*)&captureIdxBox,(juce::Component*)&captureHideButton,(juce::Component*)&captureLastButton,(juce::Component*)&captureClearButton,(juce::Component*)&status})dataContent.addAndMakeVisible(c);
- for(auto*c:{(juce::Component*)&ctrlTitle,(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,(juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&captureAllButton,(juce::Component*)&engineBox,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox,(juce::Component*)&genBox,(juce::Component*)&genFreqEditor,(juce::Component*)&genLevelEditor,(juce::Component*)&genTrimEditor,(juce::Component*)&genPlayButton,(juce::Component*)&genWavButton,(juce::Component*)&genLabel,(juce::Component*)&polarityButton,(juce::Component*)&autoPeqButton,(juce::Component*)&subBox,(juce::Component*)&subMapButton,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfLabel,(juce::Component*)&splLabel})ctrlContent.addAndMakeVisible(c);
+ for(auto*c:{(juce::Component*)&ctrlTitle,(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,(juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&captureAllButton,(juce::Component*)&engineBox,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox,(juce::Component*)&genBox,(juce::Component*)&genFreqEditor,(juce::Component*)&genLevelEditor,(juce::Component*)&genTrimEditor,(juce::Component*)&genPlayButton,(juce::Component*)&genWavButton,(juce::Component*)&genLabel,(juce::Component*)&polarityButton,(juce::Component*)&subBox,(juce::Component*)&tfLabel,(juce::Component*)&splLabel})ctrlContent.addAndMakeVisible(c);
  for(auto*parent:{&dataContent,&ctrlContent})for(int i=0;i<parent->getNumChildComponents();++i){auto*c=parent->getChildComponent(i);
   if(auto*b=dynamic_cast<juce::TextButton*>(c)){b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
   if(auto*l=dynamic_cast<juce::Label*>(c)){l->setColour(juce::Label::textColourId,juce::Colours::white);l->setJustificationType(juce::Justification::centredLeft);l->setMinimumHorizontalScale(0.6f);}
@@ -3385,6 +3396,7 @@ void MainComponent::paintOverChildren(juce::Graphics&g){
    g.drawLine((float)tb.x+24,(float)y,(float)tb.x+6,(float)y+18,2.5f);}}
  g.restoreState();}
 void MainComponent::mouseDrag(const juce::MouseEvent&e){
+ auto pos=e.getEventRelativeTo(this).getPosition();if(pos==lastMousePos)return;lastMousePos=pos;
  if(draggingSel&&!tfView&&!rtaArea.isEmpty()){
   double frac=(double)(e.x-rtaArea.getX()-54)/juce::jmax(1,rtaArea.getWidth()-54);
   double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
@@ -3512,11 +3524,11 @@ void MainComponent::computeSpectrumRegionStats(){
  double houseRms=0;int houseIn3=0;double tgtShift=avg-tgtMean;for(size_t i=0;i<mags.size();++i){double d=mags[i]-(tgts[i]+tgtShift);houseRms+=d*d;if(std::abs(d)<=3)++houseIn3;}houseRms=std::sqrt(houseRms/mags.size());
  int pkIx=0;for(int i=0;i<(int)mags.size();++i)if(mags[(size_t)i]>=peakDb)pkIx=i;int loIx=pkIx,hiIx=pkIx;while(loIx>0&&mags[(size_t)loIx-1]>=peakDb-3)--loIx;while(hiIx+1<(int)mags.size()&&mags[(size_t)hiIx+1]>=peakDb-3)++hiIx;double bwHz=hiIx>loIx?hzList[(size_t)hiIx]-hzList[(size_t)loIx]:0;double qVal=bwHz>0?peakHz/bwHz:0;
  cursorLabel.setText(src+" | "+juce::String(selHzLo,0)+"-"+juce::String(selHzHi,0)+" Hz, "+juce::String((int)mags.size())+juce::String::fromUTF8(" điểm, Mag TB ")+juce::String(avg,2)+juce::String::fromUTF8("±")+juce::String(dev,2)+juce::String::fromUTF8(" dB, đỉnh ")+juce::String(peakHz,0)+"Hz "+juce::String(peakDb,1)+juce::String::fromUTF8("dB nhô ")+juce::String(peakDb-avg,1)+juce::String::fromUTF8("dB, dốc ")+juce::String(slope,1)+juce::String::fromUTF8("dB/oct, RMS lệch Flat ")+juce::String(dev,2)+juce::String::fromUTF8("dB, trong ±3dB ")+juce::String((int)std::round(100.0*in3/mags.size()))+juce::String::fromUTF8("%, RMS lệch House ")+juce::String(houseRms,2)+juce::String::fromUTF8("dB trong ±3dB ")+juce::String((int)std::round(100.0*houseIn3/mags.size()))+"%"+(bwHz>0?juce::String::fromUTF8(", cộng hưởng rộng -3dB ")+juce::String(bwHz,0)+"Hz Q "+juce::String(qVal,1):juce::String()),juce::dontSendNotification);repaint();}
-void MainComponent::mouseUp(const juce::MouseEvent&){
+void MainComponent::mouseUp(const juce::MouseEvent&){lastMousePos={-10000,-10000};
  if(draggingDbScale||draggingTfMag)saveSettings();
  draggingDbScale=false;draggingTfMag=false;
  if(draggingSel){draggingSel=false;if(tfView)computeRegionStats();else computeSpectrumRegionStats();}}
-void MainComponent::mouseDown(const juce::MouseEvent&e){
+void MainComponent::mouseDown(const juce::MouseEvent&e){lastMousePos={-10000,-10000};
  draggingDbScale=false;draggingTfMag=false;
  if(e.mods.isRightButtonDown()
     &&(e.eventComponent==&captureIdxBox||e.eventComponent==&traceTreeLabel
@@ -5171,12 +5183,11 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
 void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; static bool lastTfView=false;
  if(lastHist!=capture.history.size()||lastTfView!=tfView){
   lastHist=capture.history.size();lastTfView=tfView;rebuildTraceList();}
- captureTFButton.setButtonText(tfView?juce::String::fromUTF8("Chụp TF")
-                                     :juce::String::fromUTF8("Chụp Spectrum"));
- captureAllButton.setButtonText(tfView?juce::String::fromUTF8("Chụp tất cả TF")
-                                      :juce::String::fromUTF8("Chụp tất cả Spectrum"));
- pinkButton.setButtonText(engine.pinkEnabled()?juce::String::fromUTF8("Dừng phát")
-  :juce::String::fromUTF8("Phát")); // dung loai/muc/tan so Generator, canh bao muc cao
+ static int lastBtnState=-1;int btnState=(tfView?1:0)|(engine.pinkEnabled()?2:0);
+ if(btnState!=lastBtnState){lastBtnState=btnState;
+  captureTFButton.setButtonText(tfView?juce::String::fromUTF8("Chụp TF"):juce::String::fromUTF8("Chụp Spectrum"));
+  captureAllButton.setButtonText(tfView?juce::String::fromUTF8("Chụp tất cả TF"):juce::String::fromUTF8("Chụp tất cả Spectrum"));
+  pinkButton.setButtonText(engine.pinkEnabled()?juce::String::fromUTF8("Dừng phát"):juce::String::fromUTF8("Phát"));}
  pinkButton.setToggleState(engine.pinkEnabled(),juce::dontSendNotification);
  bool running=engine.meters().running.load();
  for(auto*c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton})c->setEnabled(!running);
@@ -5193,7 +5204,7 @@ void MainComponent::timerCallback(){
   // tick nay de khong con bong chu dropdown tren nut duoi.
   if(comboPopupWasActive&&!popup)repaintPanels();
   comboPopupWasActive=popup;}
- if(engine.isOpen()&&engine.deviceLost()){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};
+ if(engine.isOpen()&&engine.deviceLost()){if(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};}
   invalidateGenPending(); // mat thiet bi: hop canh bao/Play cu khong ap phien sau
   engine.close(); invalidateTfDelayLocks(3); updateButtons();
   status.setText(juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại USB, bấm Làm mới thiết bị, Mở thiết bị, Chạy"),juce::dontSendNotification);
@@ -5201,9 +5212,8 @@ void MainComponent::timerCallback(){
  engine.setActiveEngineCounts(juce::jmax(1,specEngineCount),tfEngineCount);
  updateButtons();refreshEngineCards();
  if(showTimer){timerElapsedSec=juce::Time::getMillisecondCounterHiRes()/1000.0-timerStartSec;
-  int sec=(int)timerElapsedSec;
-  timerLabel.setText(juce::String(sec/60).paddedLeft('0',2)+":"+juce::String(sec%60).paddedLeft('0',2),
-   juce::dontSendNotification);}
+  int sec=(int)timerElapsedSec;static int lastSec=-1;
+  if(sec!=lastSec){lastSec=sec;timerLabel.setText(juce::String(sec/60).paddedLeft('0',2)+":"+juce::String(sec%60).paddedLeft('0',2),juce::dontSendNotification);}}
  if(displayPaused){repaint();return;}
  if(feedbackDemo||irDemo||captureDemo){repaint();return;} // anh CI mau: giu khung mau, khong de timer xoa
  static int tickEngine=0; int sel=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1);
@@ -5254,8 +5264,8 @@ void MainComponent::timerCallback(){
     +juce::String::fromUTF8("ms, trôi ")+juce::String(irTracker.driftMsPerMin,2)
     +juce::String::fromUTF8("ms/phút, Coh ")
     +juce::String(liveIr.coherence*100,0)+"%",juce::dontSendNotification);}}
- if(lastFrame.valid){spectroHistory.push_back(lastFrame.bandDb);
-  if(spectroHistory.size()>120) spectroHistory.erase(spectroHistory.begin());}
+ if(lastFrame.valid){if(spectroHistory.size()<120)spectroHistory.push_back(lastFrame.bandDb);
+  else{std::rotate(spectroHistory.begin(),spectroHistory.begin()+1,spectroHistory.end());spectroHistory.back()=lastFrame.bandDb;}}
  // Chong hu tu chay khi RTA nhay (v0629): khong can bat/tat/mo hop,
  // chi danh dau Hz + notch de xuat, khong tu cat audio/ghi DSP.
  // Pham vi tu dong: chi View Spectrum/Spectrograph (mode 0, khong TF),
@@ -5269,14 +5279,11 @@ void MainComponent::timerCallback(){
  const bool feedbackRunning=engine.isOpen()&&!engine.deviceLost()
   &&engine.meters().running.load();
  const auto& foc=engine.openConfig();
- const juce::String feedbackDevice=foc.input.id+"|"+foc.output.id+"|"
-  +juce::String((int)foc.input.backend)+"/"+juce::String((int)foc.output.backend)+"|"
-  +juce::String(foc.sampleRate)+"|"+juce::String(foc.bufferFrames)+"|"
-  +juce::String(foc.input.inputChannels)+"/"+juce::String(foc.output.outputChannels)+"|"
-  +juce::String((juce::int64)engine.streamGeneration());
+ static juce::String fbIn,fbOut;static int fbInB=-1,fbOutB=-1,fbBuf=-1,fbInCh=-1,fbOutCh=-1;static double fbSr=-1;static uint64_t fbGen=0;
+ const bool feedbackDeviceChanged=fbIn!=foc.input.id||fbOut!=foc.output.id||fbInB!=(int)foc.input.backend||fbOutB!=(int)foc.output.backend||fbSr!=foc.sampleRate||fbBuf!=foc.bufferFrames||fbInCh!=foc.input.inputChannels||fbOutCh!=foc.output.outputChannels||fbGen!=engine.streamGeneration();
  if(sel!=lastFeedbackSel
     ||engine.tfSettings[sel].specChan!=lastFeedbackChan
-    ||feedbackDevice!=lastFeedbackDevice
+    ||feedbackDeviceChanged
     ||(lastFeedbackRunning&&!feedbackRunning)){
   const bool hadFeedback=lastFeedbackCount>0||lastFeedbackSig.isNotEmpty();
   feedbackDetector.reset();lastFeedbackCount=0;lastFeedbackSig.clear();
@@ -5284,7 +5291,7 @@ void MainComponent::timerCallback(){
    "Chống hú: đã xoá dấu cũ do đổi engine/kênh/thiết bị hoặc mất thiết bị; chờ đỉnh hẹp bền mới"),
    juce::dontSendNotification);
   lastFeedbackSel=sel;lastFeedbackChan=engine.tfSettings[sel].specChan;
-  lastFeedbackDevice=feedbackDevice;}
+  fbIn=foc.input.id;fbOut=foc.output.id;fbInB=(int)foc.input.backend;fbOutB=(int)foc.output.backend;fbSr=foc.sampleRate;fbBuf=foc.bufferFrames;fbInCh=foc.input.inputChannels;fbOutCh=foc.output.outputChannels;fbGen=engine.streamGeneration();}
  lastFeedbackRunning=feedbackRunning;
  if(mode==0&&!tfView&&feedbackRunning&&feedbackFrame.valid)
   feedbackDetector.update(feedbackFrame,feedbackDt);
@@ -5329,14 +5336,14 @@ void MainComponent::timerCallback(){
     int sw=engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].specWeight;
     double have=sw==1?mn::SpectrumEngine::aWeightDb(f):(sw==2?mn::SpectrumEngine::cWeightDb(f):0.0);
     return want-have;});}
- splLabel.setText(splMeter.summary()+splCalLabel(),juce::dontSendNotification);
+ {juce::String t=splMeter.summary()+splCalLabel();if(t!=splLabel.getText())splLabel.setText(t,juce::dontSendNotification);}
  bool sweepDone=engine.sweepFinished();
  {int gt=engine.generatorType();bool sweeping=engine.pinkEnabled()&&(gt==4||gt==6);
   if(sweeping&&!sweepAccumActive){sweepAccum=mn::TFFrame{};sweepAccumActive=true;
    sweepEngine=sweepEngine>=0?sweepEngine:juce::jlimit(0,3,tfSelBox.getSelectedId()-1);}
   if(sweeping&&sweepEngine>=0&&lastTFs[sweepEngine].valid)
    sweepAccum=mn::mergeSweepCapture(sweepAccum,lastTFs[sweepEngine]);
-  if(!sweeping&&!sweepDone){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};}}
+  if(!sweeping&&!sweepDone&&(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0)){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};}}
  if(sweepDone){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());
   int sweepSel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
   (void)sweepSel; sweepAccumActive=false; // dung accum cong don tung tick, khong gan lai frame cuoi
@@ -5357,10 +5364,11 @@ void MainComponent::timerCallback(){
    +juce::String(finiteMag[2])+"/"+juce::String(finitePhase[2])+"/"+juce::String(finiteCoh[2]),juce::dontSendNotification);
   updateButtons();}
  if(lastFrame.valid)readoutPeakMax=juce::jmax(readoutPeakMax,lastFrame.peakDbfs);
- if(!tfView&&mode==0){
-  ctrlReadout.setText(lastFrame.valid?juce::String(lastFrame.peakDbfs,1):"0.0",juce::dontSendNotification);
-  readoutMax.setText("Max "+juce::String(readoutPeakMax,1),juce::dontSendNotification);}
- else ctrlReadout.setText(lastFrame.valid?juce::String(lastFrame.peakDbfs,1)+" dBFS Peak\n"+juce::String(lastFrame.rmsDbfs,1)+" dBFS RMS":juce::String::fromUTF8("-- dBFS\nchưa chạy đo"),juce::dontSendNotification);
+ {juce::String t=(!tfView&&mode==0)?(lastFrame.valid?juce::String(lastFrame.peakDbfs,1):juce::String("0.0"))
+   :(lastFrame.valid?juce::String(lastFrame.peakDbfs,1)+" dBFS Peak\n"+juce::String(lastFrame.rmsDbfs,1)+" dBFS RMS":juce::String::fromUTF8("-- dBFS\nchưa chạy đo"));
+  if(t!=ctrlReadout.getText())ctrlReadout.setText(t,juce::dontSendNotification);
+  juce::String mx="Max "+juce::String(readoutPeakMax,1);
+  if(mx!=readoutMax.getText())readoutMax.setText(mx,juce::dontSendNotification);}
  if(readoutSpl)cursorLabel.setText(splLabel.getText(),juce::dontSendNotification);
  if(engine.meters().running.load()&&rawDisplayFrame.valid&&std::isfinite(splMeter.current)){
   double rel=splMeter.current-splMeter.calOffset;
@@ -5400,6 +5408,7 @@ juce::String MainComponent::tfCursorText(double hz){
   +juce::String(engine.tfSettings[i].delayMs,2)+"ms";
 }
 void MainComponent::mouseMove(const juce::MouseEvent& e){
+ auto pos=e.getEventRelativeTo(this).getPosition();if(pos==lastMousePos)return;lastMousePos=pos;
  // Giai doan 9: cursor TF day du Hz/Mag/Phase/unwrap/Coh/GD.
  if(tfArea.contains(e.getPosition())){
   auto fr=mn::ui::tfSlotAreas(tfArea,tfSlotVisible);
@@ -5448,7 +5457,7 @@ void MainComponent::mouseMove(const juce::MouseEvent& e){
  if(!readoutSpl)cursorLabel.setText(engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].specName+juce::String::fromUTF8(" con trỏ: ")+juce::String(lastFrame.centerHz[best]>=1000?lastFrame.centerHz[best]/1000.0:lastFrame.centerHz[best],lastFrame.centerHz[best]>=1000?2:0)+(lastFrame.centerHz[best]>=1000?" kHz  ":" Hz  ")+juce::String(lastFrame.bandDb[best],1)+" dBFS  Peak "+juce::String(lastFrame.peakDb[best],1)+" dBFS",juce::dontSendNotification);
  repaint();
 }
-void MainComponent::mouseExit(const juce::MouseEvent&){
+void MainComponent::mouseExit(const juce::MouseEvent&){lastMousePos={-10000,-10000};
  if(cursorInSpectrum){cursorInSpectrum=false;
   if(!readoutSpl)cursorLabel.setText("",juce::dontSendNotification);
   repaint();}}
@@ -5463,6 +5472,10 @@ void MainComponent::resized(){
  tabButton.setBounds(tabArea.getX()+2,tabArea.getY()+2,92,tabArea.getHeight()-4);
  addTabButton.setBounds(tabArea.getX()+96,tabArea.getY()+2,24,tabArea.getHeight()-4);
  tabBox.setBounds(tabArea.getX()+122,tabArea.getY()+2,10,10);
+ {juce::TextButton* topBtns[6]={&autoPeqButton,&subMapButton,&autoXoverTopButton,&giaoThoaButton,&chongHuTopButton,&xover3TopButton};
+  int tw[6]={92,92,96,110,92,104};int total=586+10;bool fits=showTab&&tabArea.getWidth()>=140+total;
+  int bx=tabArea.getRight()-total;
+  for(int i=0;i<6;++i){topBtns[i]->setVisible(fits);topBtns[i]->setBounds(bx,tabArea.getY()+2,tw[i],tabArea.getHeight()-4);bx+=tw[i]+2;}}
  title.setBounds(tabArea.withTrimmedRight(48).reduced(8,2));
  if(activeTab>=0&&activeTab<(int)tabs.size())tabButton.setButtonText(tabs[(size_t)activeTab].name);
  commandBar.setBounds(commandArea); commandBar.setVisible(showCommand&&mode!=2);
@@ -5622,7 +5635,7 @@ void MainComponent::resized(){
  stack(ctrlContent,ctrlW,{{&ctrlTitle,30},{&groupLabels[1],26},{&modeButtons[0],38},{&ctrlReadout,68},{&specAvgBox,38},{&startButton,ctrlW<216?86:40},{&tfChanBox,38},{&engineBox,38},{&genBox,38},{&genFreqEditor,38},{&genLevelEditor,38},{&genTrimEditor,38},{&genPlayButton,40},{&peakHoldButton,38},
  {&groupLabels[2],26},{&backendBox,38},{&inputBox,48},{&outputBox,48},{&rateBox,38},{&bufferBox,38},{&refreshButton,42},{&openButton,40},
  {&groupLabels[3],26},{&pinkButton,46},{&pink24Button,56},{&analyzeButton,46},{&goldenButton,42},{&genWavButton,40},{&genLabel,62},{&polarityButton,46},
- {&groupLabels[4],26},{&autoPeqButton,40},{&subBox,38},{&subMapButton,46},{&giaoThoaButton,52},
+ {&groupLabels[4],26},{&subBox,38},
  {&groupLabels[5],26},{&captureTFButton,40},{&captureAllButton,42},{&tfSelBox,38},{&tfAvgBox,38},{&tfEnableButton,40},{&tfDelayBox,38},{&tfDelaySlider,38},{&tfNameEditor,38},{&specNameEditor,38},{&tfColorBox,38},{&tfDeviceBox,38},{&specWeightBox,38},{&fftBox,38},{&tfLabel,80},
  {&groupLabels[6],26},{&splWeightBox,38},{&splSpeedBox,38},{&calOffsetEditor,38},{&splResetButton,40},{&splExportButton,40},{&scopeButton,40},{&scopeTimeBox,38},{&scopeVoltBox,38},{&scopeTrigEditor,38},{&scopeFreezeButton,40},{&splLabel,100},
  {&groupLabels[7],26},{&micCorrButton,44},{&micCorrClearButton,40},{&importCsvButton,44},{&cohBlankBox,38},{&gdButton,40},{&unwrapButton,40},{&delayTrackButton,40},{&applyIrButton,40},{&mtwStartEditor,38},{&mtwLenEditor,38},{&mtwButton,44}});
@@ -5792,8 +5805,8 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
   st.specName=st.specName.substring(0,64);}
  friendlyInName=friendlyInName.substring(0,256);
  friendlyOutName=friendlyOutName.substring(0,256);
- for(int i=0;i<2;++i){inChanName[i]=inChanName[i].substring(0,256);
-  outChanName[i]=outChanName[i].substring(0,256);}
+ for(int i=0;i<8;++i)if(inChanName[i].length()>64)inChanName[i]="In"+juce::String(i+1);
+ for(int i=0;i<2;++i)if(outChanName[i].length()>64)outChanName[i]=i==0?"Left":"Right";
  if((int)tabs.size()>9)tabs.resize(9);
  activeTab=juce::jlimit(0,juce::jmax(0,(int)tabs.size()-1),activeTab);
  auto* obj=new juce::DynamicObject();
@@ -6052,8 +6065,8 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
  friendlyOutName=v.getProperty("friendlyOut","").toString();
  engine.setLoopbackEnabled((bool)v.getProperty("loopback",false));
  activeOutputPreset=juce::jlimit(0,8,(int)v.getProperty("activeOutputPreset",0));
- for(int i=0;i<8;++i){inChanName[i]=v.getProperty("inChanName"+juce::String(i),inChanName[i]).toString();
-  if(i<2)outChanName[i]=v.getProperty("outChanName"+juce::String(i),outChanName[i]).toString();
+ for(int i=0;i<8;++i){juce::String n=v.getProperty("inChanName"+juce::String(i),inChanName[i]).toString();if(n.length()<=64)inChanName[i]=n;
+  if(i<2){juce::String o=v.getProperty("outChanName"+juce::String(i),outChanName[i]).toString();if(o.length()<=64)outChanName[i]=o;}
   calOffsetCh[i]=(double)v.getProperty("calOffsetCh"+juce::String(i),0.0);
   if(i<2)engine.setOutputTrimDb(i,(double)v.getProperty("trimDb"+juce::String(i),0.0));
   inChanUse[i]=(bool)v.getProperty("inChanUse"+juce::String(i),true);

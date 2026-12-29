@@ -66,4 +66,11 @@ private:
 // Sweep capture giu full dai: gop bands da quet vao frame capture,
 // chi ghi de diem huu han, khong xoa phan thap da quet.
 TFFrame mergeSweepCapture(const TFFrame& captured,const TFFrame& swept);
+
+// Cong coherence Find Delay chuan v0638/v0651: Coh trung binh >=30%
+// moi tin delay; duoi nguong giu delay cu, khong bia so.
+inline bool tfCoherenceGatePass(double avgCoh01){
+ return avgCoh01>=0.30;
+}
+double tfAverageCoherence(const TFFrame& fr);
 }

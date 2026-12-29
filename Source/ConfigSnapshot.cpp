@@ -1,6 +1,5 @@
 #include "ConfigSnapshot.h"
 #include <cmath>
-#include <map>
 
 namespace mn {
 
@@ -84,23 +83,6 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         auto ui = snap.getProperty("ui", juce::var());
         auto gen = snap.getProperty("generator", juce::var());
         auto spl = snap.getProperty("spl", juce::var());
-        // ASIO/Driver v0630 tuy chon: cu chua co thi bo qua, co thi
-        // phai dung kieu/mien.
-        auto optStr = [&](const char* k, int maxLen) {
-            auto v = dev.getProperty(k, juce::var());
-            return v.isVoid()
-                || (v.isString() && v.toString().length() <= maxLen);
-        };
-        auto optPair = [&]() {
-            auto v = dev.getProperty("asioPair", juce::var());
-            if (v.isVoid()) return true;
-            const int pair = (int)v;
-            return intIn(dev, "asioPair", 0, 6)
-                && (pair == 0 || pair == 2 || pair == 4 || pair == 6);
-        };
-        if (!optStr("asioDriver", 512) || !optStr("asioClsid", 512)
-            || !optStr("legacyDriver", 64) || !optPair())
-            return bad("device asio");
         if (!intIn(dev, "backend", 1, 4) || !intIn(dev, "rate", 1, 3)
             || !intIn(dev, "buffer", 1, 4) || !strF(dev, "inputId")
             || !strF(dev, "outputId") || !boolF(dev, "ioIncomplete")
@@ -112,13 +94,12 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         bool missingId = dev.getProperty("inputId", "").toString().isEmpty()
                          || dev.getProperty("outputId", "").toString().isEmpty();
         if (missingId && !incomplete) return bad("device.ioIncomplete");
-        for (int c = 0; c < 2; ++c) {
-            juce::String cs(c);
-            if (!boolF(dev, "inChanUse" + cs) || !boolF(dev, "outChanUse" + cs)
-                || !numIn(dev, "calOffsetCh" + cs, -50, 150)
-                || !numIn(dev, "trimDb" + cs, -24, 24))
-                return bad("device channel");
-        }
+        for (int c = 0; c < 8; ++c) { juce::String cs(c);
+            if (!strF(dev, "inChanName" + cs, 64) || !boolF(dev, "inChanUse" + cs)
+                || !numIn(dev, "calOffsetCh" + cs, -50, 150)) return bad("device in channel"); }
+        for (int c = 0; c < 2; ++c) { juce::String cs(c);
+            if (!strF(dev, "outChanName" + cs, 64) || !boolF(dev, "outChanUse" + cs)
+                || !numIn(dev, "trimDb" + cs, -60, 12)) return bad("device out channel"); }
         if (!intIn(eng, "specCount", 0, 4) || !intIn(eng, "tfCount", 0, 4)
             || !intIn(eng, "selected", 0, 3))
             return bad("engines count");
@@ -133,26 +114,14 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         for (int e = 0; e < 4; ++e) {
             juce::String es(e);
             int fft = (int)eng.getProperty("specFft" + es, 0);
-            auto tfAvgOk = [&](const juce::String& k) {
-                const int v = (int)eng.getProperty(k, 0);
-                return intIn(eng, k, 0, 64)
-                    && (v == 0 || v == 1 || v == 2 || v == 4 || v == 6
-                        || v == 8 || v == 16 || v == 32 || v == 64);
-            };
-            auto specAvgOk = [&](const juce::String& k) {
-                const int v = (int)eng.getProperty(k, 0);
-                return intIn(eng, k, -1, 64)
-                    && (v == -1 || v == 1 || v == 2 || v == 4 || v == 8
-                        || v == 16 || v == 32 || v == 64);
-            };
             if (!numIn(eng, "delayMs" + es, -100, 100) || !octOk(eng, "bands" + es)
                 || !octOk(eng, "phaseBands" + es) || !octOk(eng, "specBands" + es)
-                || !tfAvgOk("avg" + es) || !specAvgOk("specAvg" + es)
+                || !intIn(eng, "avg" + es, 0, 64) || !intIn(eng, "specAvg" + es, -1, 64)
                 || !boolF(eng, "enabled" + es)
                 || !intIn(eng, "meaCh" + es, 0, 7) || !intIn(eng, "refCh" + es, 0, 7)
                 || !intIn(eng, "specChan" + es, 0, 7)
                 || !intIn(eng, "specColor" + es, 0, 3) || !intIn(eng, "tfColor" + es, 0, 3)
-                || !intIn(eng, "specWeight" + es, 0, 4) // Z/A/C/InvA/InvC
+                || !intIn(eng, "specWeight" + es, 0, 4)
                 || !(fft == 4096 || fft == 8192 || fft == 16384 || fft == 32768)
                 || !numIn(eng, "traceDbOffset" + es, -60, 60)
                 || !boolF(eng, "specRunning" + es) || !boolF(eng, "tfRunning" + es)
@@ -223,66 +192,6 @@ juce::String ConfigSnapshotStore::slotName(const juce::var& root, int slot) {
     return s.getProperty("name", "").toString();
 }
 
-
-bool ConfigSnapshotStore::importLegacyCfgV0630(
-        const juce::var& baseSnapshot, const juce::String& cfgText,
-        juce::var& outSnapshot, juce::String* error) {
-    // Kiem snapshot nen bang cach boc vao root 1 o roi validate.
-    auto wrap = [&](const juce::var& snap) {
-        auto root = emptyRoot();
-        auto* entry = new juce::DynamicObject();
-        entry->setProperty("name", "legacy-v0630");
-        entry->setProperty("snapshot", snap);
-        root.getProperty("slots", juce::var()).getArray()->set(0, juce::var(entry));
-        return root;
-    };
-    if (!validate(wrap(baseSnapshot), error)) return false;
-    outSnapshot = juce::JSON::parse(juce::JSON::toString(baseSnapshot));
-    auto* dev = outSnapshot.getProperty("device", juce::var())
-                    .getDynamicObject();
-    if (dev == nullptr) return false;
-    std::map<juce::String, juce::String> kv;
-    for (auto line : juce::StringArray::fromLines(cfgText)) {
-        const int eq = line.indexOfChar('=');
-        if (eq > 0) kv[line.substring(0, eq).trim()] = line.substring(eq + 1).trim();
-    }
-    auto putStr = [&](const char* from, const char* to, int maxLen) {
-        auto it = kv.find(from);
-        if (it != kv.end() && it->second.isNotEmpty())
-            dev->setProperty(to, it->second.substring(0, maxLen));
-    };
-    putStr("InWasapiId", "inputId", 256);
-    putStr("OutWasapiId", "outputId", 256);
-    putStr("Friendly", "friendlyIn", 256);
-    putStr("In", "friendlyIn", 256);
-    putStr("Out", "friendlyOut", 256);
-    putStr("AsioDriver", "asioDriver", 512);
-    putStr("AsioClsid", "asioClsid", 512);
-    putStr("Driver", "legacyDriver", 64);
-    auto itPair = kv.find("AsioPair");
-    if (itPair != kv.end()) {
-        const int pair = itPair->second.getIntValue();
-        if (pair == 0 || pair == 2 || pair == 4 || pair == 6)
-            dev->setProperty("asioPair", pair);
-    }
-    auto itCal = kv.find("Cal");
-    if (itCal != kv.end() && itCal->second.isNotEmpty()) {
-        const double cal = itCal->second.replace(",", ".").getDoubleValue();
-        if (std::isfinite(cal) && cal >= -50 && cal <= 150) {
-            dev->setProperty("calOffsetCh0", cal);
-            dev->setProperty("calOffsetCh1", cal);
-        }
-    }
-    // InWinMMIdx/OutWinMMIdx/Channel/Use/TfMea/TfRef: snapshot khong co
-    // truong tuong ung rieng (kenh TF nam o engines, Main ap khi nap),
-    // khong bia so. ioIncomplete cap nhat theo id sau khi de.
-    const bool missingId =
-        dev->getProperty("inputId").toString().isEmpty()
-        || dev->getProperty("outputId").toString().isEmpty();
-    dev->setProperty("ioIncomplete", missingId);
-    return validate(wrap(outSnapshot), error);
-}
-
 bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                                    const juce::var& snapshot,
                                    juce::String* error) const {
@@ -331,13 +240,13 @@ static juce::var sampleSnapshot(const juce::String& deviceId, int mode) {
     dev->setProperty("friendlyIn", "Mic"); dev->setProperty("friendlyOut", "Loa");
     dev->setProperty("loopback", true); dev->setProperty("activeOutputPreset", 2);
     dev->setProperty("ioIncomplete", false);
-    for (int c = 0; c < 2; ++c) { juce::String cs(c);
-        dev->setProperty("inChanName" + cs, "In" + cs);
-        dev->setProperty("outChanName" + cs, "Out" + cs);
-        dev->setProperty("inChanUse" + cs, c == 0);
-        dev->setProperty("outChanUse" + cs, true);
+    for (int c = 0; c < 8; ++c) { juce::String cs(c);
+        dev->setProperty("inChanName" + cs, c==0?juce::String::repeatedString("M",64):"In"+cs);
+        dev->setProperty("inChanUse" + cs, c < 3);
         dev->setProperty("calOffsetCh" + cs, 1.5 + c);
-        dev->setProperty("trimDb" + cs, -3.0 + c); }
+        if (c < 2) { dev->setProperty("outChanName" + cs, "Out" + cs);
+            dev->setProperty("outChanUse" + cs, true);
+            dev->setProperty("trimDb" + cs, c==0?-60.0:12.0); } }
     for (int i = 0; i < 9; ++i)
         dev->setProperty("outputPreset" + juce::String(i), "Preset" + juce::String(i));
     snap->setProperty("device", juce::var(dev));
@@ -345,15 +254,15 @@ static juce::var sampleSnapshot(const juce::String& deviceId, int mode) {
     eng->setProperty("specCount", 2); eng->setProperty("tfCount", 3);
     eng->setProperty("selected", 1);
     for (int e = 0; e < 4; ++e) { juce::String es(e);
-        eng->setProperty("delayMs" + es, 5.46 - e);
+        eng->setProperty("delayMs" + es, e==0?-42.5:5.46-e);
         eng->setProperty("bands" + es, 6); eng->setProperty("phaseBands" + es, 12);
-        eng->setProperty("avg" + es, 16); eng->setProperty("enabled" + es, e != 3);
-        eng->setProperty("meaCh" + es, 0); eng->setProperty("refCh" + es, 1);
+        eng->setProperty("avg" + es, e==0?0:16); eng->setProperty("enabled" + es, e != 3);
+        eng->setProperty("meaCh" + es, e==0?6:0); eng->setProperty("refCh" + es, e==0?7:1);
         eng->setProperty("specBands" + es, 48);
         eng->setProperty("deviceId" + es, deviceId);
         eng->setProperty("specName" + es, "Spec" + es);
-        eng->setProperty("specColor" + es, e); eng->setProperty("specChan" + es, 0);
-        eng->setProperty("specWeight" + es, 1); eng->setProperty("specAvg" + es, 4);
+        eng->setProperty("specColor" + es, e); eng->setProperty("specChan" + es, e==0?7:0);
+        eng->setProperty("specWeight" + es, e==0?4:1); eng->setProperty("specAvg" + es, e==0?-1:4);
         eng->setProperty("specFft" + es, 8192);
         eng->setProperty("tfName" + es, "TF" + es);
         eng->setProperty("tfColor" + es, e);
@@ -458,13 +367,14 @@ bool configSnapshotSelfTest(juce::String& log) {
     reject("generator freq ngoài miền bị từ chối", "generator", "freq", 5.0);
     reject("generator level ngoài miền bị từ chối", "generator", "levelDb", 0.1);
     reject("generator mask sai bị từ chối", "generator", "mask", 0);
+    reject("In8 cal sai miền bị từ chối", "device", "calOffsetCh7", 999.0);
+    reject("In3 use sai kiểu bị từ chối", "device", "inChanUse2", "x");
+    reject("trim ngoài -60..12 bị từ chối", "device", "trimDb0", -60.1);
+    reject("tên kênh quá 64 bị từ chối", "device", "inChanName0", juce::String::repeatedString("A",65));
     reject("tab active ngoài count bị từ chối", "tabs", "active", 5);
     reject("engine FFT sai bị từ chối", "engines", "specFft0", 12345);
     reject("engine selected ngoài count bị từ chối", "engines", "selected", 3);
     reject("ui dbTop<=dbBottom bị từ chối", "ui", "dbTop", -100.0);
-    reject("asioPair sai bị từ chối", "device", "asioPair", 3);
-    reject("asioDriver sai kiểu bị từ chối", "device", "asioDriver", 123);
-    reject("TF avg -1 bị từ chối", "engines", "avg0", -1);
     {   // Chua khai engine nao (0/0) la snapshot hop le: nap vao khong hien the.
         auto v = sampleSnapshot("x", 0);
         auto* e = v.getProperty("engines", juce::var()).getDynamicObject();
@@ -472,34 +382,6 @@ bool configSnapshotSelfTest(juce::String& log) {
         e->setProperty("selected", 0);
         check(juce::String::fromUTF8("snapshot 0 Spectrum/0 TF (chưa khai) hợp lệ"),
               store.saveSlot(5, "ChuaKhai", v, &error));
-    }
-    {   // Mo mien v0630: delay -50, specAvg 8, specChan In8, ASIO giu so.
-        auto v = sampleSnapshot("asio-in", 0);
-        auto* e = v.getProperty("engines", juce::var()).getDynamicObject();
-        e->setProperty("delayMs0", -50.5); e->setProperty("specAvg0", 8);
-        e->setProperty("specChan0", 7); e->setProperty("meaCh0", 6);
-        auto* d = v.getProperty("device", juce::var()).getDynamicObject();
-        d->setProperty("asioDriver", "UMC ASIO");
-        d->setProperty("asioClsid", "{clsid}"); d->setProperty("asioPair", 4);
-        d->setProperty("legacyDriver", "ASIO");
-        check(juce::String::fromUTF8("snapshot delay/avg/chan/ASIO v0630 hop le"),
-              store.saveSlot(6, "V0630", v, &error));
-        juce::var imported;
-        check(juce::String::fromUTF8("nap cfg txt v0630 de len snapshot nen"),
-              ConfigSnapshotStore::importLegacyCfgV0630(
-                  sampleSnapshot("cu-in", 0),
-                  "InWasapiId={in2}\nOutWasapiId={out2}\nFriendly=UMC\n"
-                  "AsioDriver=UMC ASIO\nAsioClsid={c2}\nAsioPair=2\n"
-                  "Driver=ASIO\nCal=94.5\nKhoaLa=x\n",
-                  imported, &error)
-                  && imported.getProperty("device", juce::var())
-                             .getProperty("inputId", "").toString() == "{in2}"
-                  && imported.getProperty("device", juce::var())
-                             .getProperty("asioDriver", "").toString() == "UMC ASIO"
-                  && (int)imported.getProperty("device", juce::var())
-                             .getProperty("asioPair", -1) == 2
-                  && (double)imported.getProperty("device", juce::var())
-                             .getProperty("calOffsetCh0", 0) == 94.5);
     }
     store.file().replaceWithText("{hong");
     auto corrupt = store.load();

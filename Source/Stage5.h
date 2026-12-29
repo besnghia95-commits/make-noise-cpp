@@ -5,12 +5,26 @@
 #include <atomic>
 #include <cmath>
 #include <vector>
+#include <memory>
+#include <cstdint>
 // Giai doan 5: SPL / Generator / Oscilloscope / Polarity.
 // Moi muc phat ghi theo RMS dBFS; peak suy tu crest factor tung dang song,
 // khong nhan he so khong giai thich nhu ban cu.
 namespace mn {
 // 0 Pink,1 White,2 Sine,3 Square,4 Sweep log one-shot,5 WAV,
 // 6 Quet nhieu hong 1 luot 10s (pink qua lowpass 1 cuc bam fr),7 SMPTE (60Hz+7kHz 4:1)
+
+inline double clampGenLevelDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,0.0,v):-48.0;}
+inline int clampGenType(int t){return juce::jlimit(0,7,t);}
+inline double clampGenFreqHz(double f){return std::isfinite(f)?juce::jlimit(10.0,20000.0,f):1000.0;}
+inline double clampGenLevelDbForCrest(double req,double crest){return juce::jmin(clampGenLevelDb(req),-0.1-std::max(0.0,crest));}
+inline double genTrimOutputDb(double rms,double crest,double trim){return rms+crest+trim;}
+inline double genTrimOutputDbCapped(double rms,double crest,double trim,double cap){return juce::jmin(genTrimOutputDb(rms,crest,trim),cap);}
+inline double effectiveTrimDbForCrest(double rms,double crest,double trim){return juce::jmin(trim,-0.1-rms-crest);}
+inline double effectiveTrimDbForActualRmsCapped(double rms,double crest,double trim,double cap){return juce::jmin(effectiveTrimDbForCrest(rms,crest,trim),cap-rms-crest);}
+inline double genTrimCrestDbForState(double cached,double target,bool audible){return audible?juce::jmax(cached,target):target;}
+inline bool genNeedsWarningCrest(double req,int,double crest,double trim){return req+crest+trim>-12.1;}
+inline bool genConfirmedAllows(double req,int,double crest,double trim,double confirmed,double){return req+crest+trim<=confirmed+0.01;}
 struct Generator {
     std::atomic<int> type{0};
     std::atomic<double> freq{1000}, levelDb{-48};
@@ -45,7 +59,7 @@ struct Generator {
         switch(t){case 2:return 3.01;case 3:return 0.0;case 4:return 3.01;
                   case 7:return 4.0;default:return 12.0;} }
     float next(double sr){
-        if(!on.load()) return 0.0f;
+        if(!on.load()){audibleAtomic=false;return 0.0f;} audibleAtomic=true;cachedCrest=crestForType(type.load());
         int t=type.load(); double rms=std::pow(10.0,levelDb.load()/20.0);
         double f=juce::jlimit(10.0,20000.0,freq.load()); double s=0;
         const double twoPi=6.283185307179586;
@@ -57,7 +71,7 @@ struct Generator {
         case 3: s=(std::sin(phase)>=0?1.0:-1.0); phase+=twoPi*f/sr; break; // RMS=peak=1
         case 4: { // log sweep 20->20k, 10s, pha tich phan dung:
                   // f(t)=20*1000^(t/10); phase += 2pi*f(t)/sr moi mau
-                  if(sweepT>=10.0){on=false;sweepDone=true;return 0.0f;}
+                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();audibleAtomic=false;return 0.0f;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   s=std::sin(phase)*1.41421356*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); phase+=twoPi*ft/sr; sweepT+=1.0/sr; break; }
         case 5: if(wav.empty()) return 0.0f;
@@ -66,7 +80,7 @@ struct Generator {
                   // chuan hoa RMS file ve muc chon o UI (wavRms tinh khi nap)
                   s*=wavNorm; } break;
         case 6: { // quet nhieu hong: pink qua lowpass 1 cuc bam fr, fade 0.1s
-                  if(sweepT>=10.0){on=false;sweepDone=true;return 0.0f;}
+                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();audibleAtomic=false;return 0.0f;}
                   double ft=20.0*std::pow(1000.0,sweepT/10.0);
                   double a=1.0-std::exp(-twoPi*ft/sr);
                   lpPink+=a*(normalizedPink(sr)-lpPink);
@@ -81,6 +95,18 @@ struct Generator {
         return (float)juce::jlimit(-0.99,0.99,s*rms);
     }
     double wavNorm=1.0;
+    struct WavData{std::vector<float> samples;double rate=48000;double crestDb=12;double norm=1;};
+    std::shared_ptr<const WavData> wavData; std::atomic<uint64_t> wavGen{0},epoch{0},sweepDoneEpoch{0};
+    std::atomic<bool> audibleAtomic{false}; std::atomic<double> cachedCrest{12};
+    bool audible() const {return audibleAtomic.load();}
+    double activeCachedCrestDb() const {return cachedCrest.load();}
+    double crestForType(int t) const {return t==5&&wavData?wavData->crestDb:(t==1?4.77:crestDb(t));}
+    std::shared_ptr<const WavData> wavSnapshot() const {return wavData;}
+    void restoreWavSnapshot(std::shared_ptr<const WavData> w){wavData=w;wav=w?w->samples:std::vector<float>{};wavRate=w?w->rate:48000;wavNorm=w?w->norm:1;cachedCrest=w?w->crestDb:12;wavGen.fetch_add(1);}
+    void setWavData(std::vector<float> s,double rate){auto w=std::make_shared<WavData>();w->samples=s;w->rate=rate;
+        double peak=0,ms=0;for(float v:s){peak=std::max(peak,(double)std::abs(v));ms+=(double)v*v;}
+        double rms=s.empty()?0:std::sqrt(ms/s.size());w->crestDb=(peak>0&&rms>0)?20*std::log10(peak/rms):12;w->norm=rms>0?1.0/rms:1;
+        restoreWavSnapshot(w);}
 };
 struct SplMeter {
     int weight=1;          // 0 Z,1 A,2 C

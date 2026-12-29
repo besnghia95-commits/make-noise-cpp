@@ -401,6 +401,13 @@ LiveIrResult TFEngine::liveIr() const{
       std::max(1e-30,avgSxx[(size_t)k]*avgSyy[(size_t)k]));}
  return computeLiveIr(h,coh,sr,fftSize);
 }
+
+double tfAverageCoherence(const TFFrame& fr){
+ double sum=0; int n=0;
+ for(double c:fr.coherence) if(std::isfinite(c)){sum+=c;n++;}
+ return n?sum/n:0.0;
+}
+
 } // namespace mn
 
 mn::TFFrame mn::mergeSweepCapture(const mn::TFFrame& captured,const mn::TFFrame& swept){

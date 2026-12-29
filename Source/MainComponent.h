@@ -155,7 +155,7 @@ private:
  juce::Label cursorLabel,splLabel; juce::TextButton peakResetButton;
  mn::SpectrumFrame lastFrame; mn::TFFrame lastTF; mn::TFFrame lastTFPhase; mn::TFFrame lastTFs[4]; int engineCount=1; mn::CaptureStore capture; mn::SettingsStore settingsStore; juce::Rectangle<int> rtaArea,spectroArea,tfArea;
  std::vector<std::vector<double>> spectroHistory;
- juce::ComboBox engineBox,genBox,tfSelBox,tfAvgBox,tfDelayBox,tfChanBox; juce::Slider tfDelaySlider; juce::TextEditor tfNameEditor,specNameEditor; juce::ComboBox tfColorBox; juce::TextButton captureClearButton,captureLastButton; juce::ComboBox captureIdxBox; int tfColors[4]{0,1,2,3}; juce::String tfNames[4]{"TF1","TF2","TF3","TF4"}; juce::TextButton captureHideButton; juce::ComboBox tfDeviceBox; mn::SpectrumFrame specFrames[4]; juce::TextButton tfEnableButton; juce::TextButton giaoThoaButton; juce::TextButton subMapButton; juce::ComboBox subBox; juce::TextButton autoPeqButton; juce::TextButton polarityButton; juce::Label genLabel; juce::Rectangle<int> scopeArea; juce::TextButton captureAllButton; juce::TextButton findDelayButton,captureTFButton; juce::Label tfLabel; juce::TextButton refreshButton,openButton,startButton,
+ juce::ComboBox engineBox,genBox,tfSelBox,tfAvgBox,tfDelayBox,tfChanBox; juce::Slider tfDelaySlider; juce::TextEditor tfNameEditor,specNameEditor; juce::ComboBox tfColorBox; juce::TextButton captureClearButton,captureLastButton; juce::ComboBox captureIdxBox; int tfColors[4]{0,1,2,3}; juce::String tfNames[4]{"TF1","TF2","TF3","TF4"}; juce::TextButton captureHideButton; juce::ComboBox tfDeviceBox; mn::SpectrumFrame specFrames[4]; juce::TextButton tfEnableButton; juce::TextButton giaoThoaButton; juce::TextButton subMapButton; juce::ComboBox subBox; juce::TextButton autoPeqButton,xover3TopButton,autoXoverTopButton,chongHuTopButton; juce::TextButton polarityButton; juce::Label genLabel; juce::Rectangle<int> scopeArea; juce::TextButton captureAllButton; juce::TextButton findDelayButton,captureTFButton; juce::Label tfLabel; juce::TextButton refreshButton,openButton,startButton,
   stopButton,pinkButton,pink24Button,
   analyzeButton,goldenButton;
  std::atomic<bool> analyzing{false}; bool loadingSettings=false,settingsCorrupt=false; juce::String loadNotice; std::vector<double> specSmooth[4]; juce::ComboBox specWeightBox,tfOctBox,tfPhaseOctBox,specChanBox,specAvgBox,fftBox;
@@ -220,7 +220,7 @@ private:
  bool captureSpectrumEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  bool captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  // v0631: dong bang du lieu luc bam Chup, hoi ten, Huy khong luu
- std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; bool sweepAccumActive=false; int sweepEngine=-1; mn::TFFrame sweepAccum; AudioEngine::SweepRecord lastSweepRecord;
+ std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; juce::Point<int> lastMousePos{-10000,-10000}; bool sweepAccumActive=false; int sweepEngine=-1; mn::TFFrame sweepAccum; AudioEngine::SweepRecord lastSweepRecord;
  void captureCurrentView(bool all); void captureSweepTf(int lockedEngine);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
