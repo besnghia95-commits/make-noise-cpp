@@ -18,8 +18,12 @@ static int desiredBufferId(juce::ComboBox&b){int id=b.getSelectedId();if(id<1||i
 static int desiredRate(juce::ComboBox&b){int id=desiredRateId(b);return id==1?44100:(id==3?96000:48000);}
 static int desiredBuffer(juce::ComboBox&b){int id=desiredBufferId(b);return id==1?128:(id==2?256:(id==4?1024:512));}
 static int selId(juce::ComboBox&b,int lo,int hi,int fb){int id=b.getSelectedId();if(id<lo||id>hi){id=fb;b.setSelectedId(id,juce::dontSendNotification);}return id;}
+static bool feedbackGate(int mode){return mode==0;}
+static double notchStepDb(double g){if(!std::isfinite(g))return 0;double a=std::abs(g);return a>=10.5?-12.0:(a>=7.5?-9.0:-6.0);}
+static juce::String gainBeforeFeedbackText(double before,double after,bool&ok){ok=std::isfinite(before)&&std::isfinite(after);if(!ok)return {};double d=after-before;auto U=[](const char*s){return juce::String::fromUTF8(s);};return U("Gain Before Feedback: trước ")+juce::String(before,1)+U(" dB, sau notch ")+juce::String(after,1)+U(" dB, cải thiện ")+juce::String(d,1)+" dB ("+(d>=6?U("đạt tốt"):d>=3?U("đạt"):U("chưa đạt"))+U("), gain an toàn ")+juce::String(after-3,1)+" dB";}
 static juce::File appDataFile(const char* n){auto d=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Make Noise");d.createDirectory();return d.getChildFile(n);}
 static juce::File appDataOrLegacy(const char* n){auto f=appDataFile(n);return f.existsAsFile()?f:juce::File::getCurrentWorkingDirectory().getChildFile(n);}
+static void runtimeLog(const juce::String&msg){auto f=appDataFile("runtime.log");if(f.getSize()>1048576){auto old=f.getSiblingFile("runtime.old.log");old.deleteFile();f.moveFileTo(old);}f.appendText(juce::Time::getCurrentTime().toISO8601(true)+" "+msg+"\n");}
 static bool writeAtomicText(const juce::File& f,const juce::String& txt){auto tmp=f.getSiblingFile(f.getFileName()+".tmp");auto old=f.getSiblingFile(f.getFileName()+".old");try{if(!tmp.replaceWithText(txt)){tmp.deleteFile();return false;}old.deleteFile();if(f.existsAsFile()&&!f.moveFileTo(old)){tmp.deleteFile();return false;}if(!tmp.moveFileTo(f)){if(old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}old.deleteFile();return true;}catch(...){if(!f.existsAsFile()&&old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}}
 
 static void launchSaveText(std::shared_ptr<juce::FileChooser>& ch,const juce::String& name,const juce::String& ext,const juce::String& txt,juce::Label& info,const juce::String& suffix){
@@ -520,6 +524,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   csvBtn.onClick=[this]{exportText(true);};
   reportBtn.onClick=[this]{exportText(false);};
   pngBtn.onClick=[this]{exportPng();};
+  gbfBtn.onClick=[this]{auto*aw=new juce::AlertWindow("Gain Before Feedback",juce::String::fromUTF8("Nhập gain bắt đầu hú trước và sau notch (dB)"),juce::MessageBoxIconType::QuestionIcon);aw->addTextEditor("before",{},juce::String::fromUTF8("Trước notch (dB):"));aw->addTextEditor("after",{},juce::String::fromUTF8("Sau notch (dB):"));aw->addButton(juce::String::fromUTF8("Tính"),1);aw->addButton(juce::String::fromUTF8("Hủy"),0);juce::Component::SafePointer<GiaoThoaDialog> safe(this);aw->enterModalState(true,juce::ModalCallbackFunction::create([safe,aw](int r){if(r==1&&safe){auto parse=[](juce::String s,double&v){s=s.trim().replace(",",".");if(s.isEmpty()||s.containsOnly("0123456789+-.")==false)return false;int dots=0,digits=0;for(int i=0;i<s.length();++i){auto c=s[i];if(c=='.')++dots;else if(c>='0'&&c<='9')++digits;else if((c=='+'||c=='-')&&i!=0)return false;}if(dots>1||digits==0)return false;v=s.getDoubleValue();return std::isfinite(v);};double b=0,a=0;bool ok=false;juce::String txt;if(parse(aw->getTextEditorContents("before"),b)&&parse(aw->getTextEditorContents("after"),a))txt=gainBeforeFeedbackText(b,a,ok);safe->info.setText(ok?txt:juce::String::fromUTF8("Gain Before Feedback: nhập sai, chưa chốt số"),juce::dontSendNotification);if(ok){juce::SystemClipboard::copyTextToClipboard(txt);runtimeLog(txt);}}delete aw;}),false);};
   closeBtn.onClick=[this]{
    if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
   refreshRows();refreshInfo();{auto fs=fitDialogSize(1100,680);setSize(fs.x,fs.y);}startTimer(80);
@@ -894,7 +899,7 @@ struct GiaoThoaDialog final:juce::Component{
  juce::ComboBox posBox,fullBox,subBox,totalBox,slopeBox,modeBox,sub3Box,mid3Box,top3Box; std::uint64_t selectedTraceIds[3]{0,0,0}; int selectedTraceOrdinals[3]{-1,-1,-1};
  juce::TextButton xover3Btn,copy3Btn; juce::String last3Text;
  juce::TextButton holdFullBtn,holdSubBtn,holdTotalBtn,analyzeBtn,xoverBtn,
-   applyOptBtn,saveBtn,loadBtn,reportBtn,notchBtn,closeBtn,
+   applyOptBtn,saveBtn,loadBtn,reportBtn,notchBtn,gbfBtn,closeBtn,
    clearVirtualBtn,restoreBtn,undoBtn,copyDelayBtn,verifyBtn,avgBtn,bandApplyBtn,
    smartBtn,applyABtn,applyBBtn,copyABtn,copyBBtn;
  juce::ToggleButton invertTgl;
@@ -1019,7 +1024,7 @@ struct GiaoThoaDialog final:juce::Component{
   saveBtn.setButtonText(U("Lưu preset"));
   loadBtn.setButtonText(U("Nạp preset"));
   reportBtn.setButtonText(U("Xuất báo cáo"));
-  notchBtn.setButtonText(U("Xuất notch chống hú"));
+  notchBtn.setButtonText(U("Xuất notch chống hú"));gbfBtn.setButtonText("Gain Before Feedback");
   closeBtn.setButtonText(U("Đóng"));
   invertTgl.setButtonText(U("Đảo cực Sub (xem trước)"));
   delaySlider.setRange(-20.0,20.0,0.01);
@@ -1044,7 +1049,7 @@ struct GiaoThoaDialog final:juce::Component{
       (juce::Component*)&analyzeBtn,(juce::Component*)&xoverBtn,
       (juce::Component*)&applyOptBtn,(juce::Component*)&saveBtn,
       (juce::Component*)&loadBtn,(juce::Component*)&reportBtn,
-      (juce::Component*)&notchBtn,(juce::Component*)&closeBtn,
+      (juce::Component*)&notchBtn,(juce::Component*)&gbfBtn,(juce::Component*)&closeBtn,
       (juce::Component*)&invertTgl,(juce::Component*)&delaySlider,
       (juce::Component*)&tempEd,(juce::Component*)&info,
       (juce::Component*)&modeBox,(juce::Component*)&bandLab,
@@ -1822,7 +1827,7 @@ struct GiaoThoaDialog final:juce::Component{
    layoutRow(a.removeFromTop(rh),{{&verifyBtn,2},{&avgBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&smartBtn,2},{&applyABtn,1},{&applyBBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&copyABtn,1},{&copyBBtn,1},{&copyDelayBtn,1}});
-   layoutRow(a.removeFromTop(rh),{{&saveBtn,1},{&loadBtn,1},{&reportBtn,1},{&notchBtn,2}});
+   layoutRow(a.removeFromTop(rh),{{&saveBtn,1},{&loadBtn,1},{&reportBtn,1},{&notchBtn,1},{&gbfBtn,1}});
    layoutRow(a.removeFromTop(rh),{{&delayLab,2},{&delaySlider,5}});
   }else{
    layoutRow(a.removeFromTop(rh),{{&posBox,13},{&modeBox,24},{&tempLab,10},{&tempEd,7},
@@ -1834,7 +1839,7 @@ struct GiaoThoaDialog final:juce::Component{
    layoutRow(a.removeFromTop(rh),{{&clearVirtualBtn,14},{&restoreBtn,10},{&undoBtn,9},
     {&copyDelayBtn,12},{&verifyBtn,22},{&avgBtn,14},{&delayLab,11}});
    layoutRow(a.removeFromTop(rh),{{&saveBtn,10},{&loadBtn,10},{&reportBtn,12},
-    {&notchBtn,16},{&delaySlider,44}});
+    {&notchBtn,12},{&gbfBtn,14},{&delaySlider,40}});
    layoutRow(a.removeFromTop(rh),{{&sub3Box,18},{&mid3Box,18},{&top3Box,18},{&xover3Btn,16},{&copy3Btn,12},{&smartBtn,24},{&applyABtn,19},
     {&applyBBtn,19},{&copyABtn,12},{&copyBBtn,12}});
    layoutRow(a.removeFromTop(cardH),{{&cardLab,1}});
@@ -2629,7 +2634,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   juce::DialogWindow::LaunchOptions opts;
   auto* dialog=new GiaoThoaDialog(std::move(traces),
    [this]{return lastTF;},
-   [this]{return feedbackDetector.marks();});
+   [this]{auto ms=feedbackDetector.marks();for(auto&mk:ms)mk.notchGainDb=notchStepDb(mk.notchGainDb);return ms;});
   if(demo)dialog->seedDemoForScreenshot();
   mn::ui::applySkinToTree(*dialog,lightSkin,nullptr);
   opts.content.setOwned(dialog);
@@ -4239,6 +4244,11 @@ bool engineCardVisibilitySelfTest(juce::String& log){
  check("xóa TF cuối: ẩn lại",visibleEngineCardCount(true,spec,tf)==0&&!engineCardVisible(true,spec,tf,0));
  check("2 Spectrum/3 TF hiện đúng số",visibleEngineCardCount(false,2,3)==2&&visibleEngineCardCount(true,2,3)==3
    &&engineCardVisible(false,2,3,1)&&!engineCardVisible(false,2,3,2));
+ check("notch step -6/-9/-12",notchStepDb(-7.4)==-6&&notchStepDb(-7.5)==-9&&notchStepDb(-10.4)==-9&&notchStepDb(-10.5)==-12&&notchStepDb(std::numeric_limits<double>::quiet_NaN())==0&&feedbackGate(0)&&!feedbackGate(1));
+ {bool gok=false;auto gt=gainBeforeFeedbackText(30,36,gok);check("GBF dat tot",gok&&gt.contains("6.0"));
+  gt=gainBeforeFeedbackText(30,33,gok);check("GBF dat",gok&&gt.contains(juce::String::fromUTF8("(đạt)")));
+  gt=gainBeforeFeedbackText(30,32.9,gok);check("GBF chua dat",gok&&gt.contains(juce::String::fromUTF8("chưa đạt")));
+  gt=gainBeforeFeedbackText(30,std::numeric_limits<double>::quiet_NaN(),gok);check("GBF NaN tu choi",!gok);gt=gainBeforeFeedbackText(30,std::numeric_limits<double>::infinity(),gok);check("GBF inf tu choi",!gok);}
  log+=ok?"SELFTEST PASS engine-card-visibility\n":"SELFTEST FAIL engine-card-visibility\n";
  return ok;}
 bool ioTickChannelSelfTest(juce::String& log){
@@ -5292,9 +5302,9 @@ void MainComponent::timerCallback(){
  auto rawDisplayFrame=specFrames[sel]; // khung hien thi tho cho SPL
  // Chong hu dung khung CO DINH 1/12 Oct/FFT8192/Z: doi Oct, A/C,
  // Averaging, FFT hien thi hay mic-correction khong doi nguong -18dB.
- // Chi tinh khi dang o Spectrum/Spectrograph va engine chay.
+ // Tinh khi Spectrum/TF (mode 0) va engine chay.
  mn::SpectrumFrame feedbackFrame;
- if(mode==0&&!tfView&&engine.meters().running.load())
+ if(feedbackGate(mode)&&engine.meters().running.load())
   feedbackFrame=engine.feedbackSpectrum(sel);
  if(micCorrOn)mn::applyMicCorrection(specFrames[sel],micCurve);
  {auto&fr=specFrames[sel];int av=juce::jlimit(1,64,engine.tfSettings[sel].specAvg);
@@ -5338,7 +5348,7 @@ void MainComponent::timerCallback(){
   else{std::rotate(spectroHistory.begin(),spectroHistory.begin()+1,spectroHistory.end());spectroHistory.back()=lastFrame.bandDb;}}
  // Chong hu tu chay khi RTA nhay (v0629): khong can bat/tat/mo hop,
  // chi danh dau Hz + notch de xuat, khong tu cat audio/ghi DSP.
- // Pham vi tu dong: chi View Spectrum/Spectrograph (mode 0, khong TF),
+ // Pham vi tu dong: Spectrum/TF (mode 0, ca tfView),
  // khong can mo hop Chống hú, khong tick bat/tat. Dong hop dau van giu
  // trong feedbackDetector; roi view thi dau mo/xoa theo tick.
  // Doi engine/kenh mic: dau cua nguon cu khong duoc sang nguon moi.
@@ -5363,15 +5373,17 @@ void MainComponent::timerCallback(){
   lastFeedbackSel=sel;lastFeedbackChan=engine.tfSettings[sel].specChan;
   fbIn=foc.input.id;fbOut=foc.output.id;fbInB=(int)foc.input.backend;fbOutB=(int)foc.output.backend;fbSr=foc.sampleRate;fbBuf=foc.bufferFrames;fbInCh=foc.input.inputChannels;fbOutCh=foc.output.outputChannels;fbGen=engine.streamGeneration();}
  lastFeedbackRunning=feedbackRunning;
- if(mode==0&&!tfView&&feedbackRunning&&feedbackFrame.valid)
-  feedbackDetector.update(feedbackFrame,feedbackDt);
- else feedbackDetector.tick(feedbackDt);
+ try{
+  if(feedbackGate(mode)&&feedbackRunning&&feedbackFrame.valid)feedbackDetector.update(feedbackFrame,feedbackDt);
+  else feedbackDetector.tick(feedbackDt);
+ }catch(const std::exception&e){double now=juce::Time::getMillisecondCounterHiRes();if(now-lastFeedbackErrMs>5000){lastFeedbackErrMs=now;runtimeLog(juce::String("feedback scan error: ")+e.what());result.setText(juce::String::fromUTF8("Chống hú: lỗi quét, đã ghi runtime log"),juce::dontSendNotification);}}
+ catch(...){double now=juce::Time::getMillisecondCounterHiRes();if(now-lastFeedbackErrMs>5000){lastFeedbackErrMs=now;runtimeLog("feedback scan unknown error");result.setText(juce::String::fromUTF8("Chống hú: lỗi quét, đã ghi runtime log"),juce::dontSendNotification);}}
  { // Result bam theo TOAN BO dau hien tai, khong chi so luong: dau
    // doi Hz/muc/notch thi cap nhat, dau tat het thi xoa chu do cu.
   juce::String sig;
   for(auto&mk:feedbackDetector.marks())
    sig+=juce::String(mk.hz,0)+"/"+juce::String(mk.levelDb,1)+"/"
-       +juce::String(mk.notchGainDb,1)+"/"+juce::String(mk.notchQ,0)+";";
+       +juce::String(notchStepDb(mk.notchGainDb),0)+"/"+juce::String(mk.notchQ,0)+";";
   if(sig!=lastFeedbackSig){
    const bool hadMarks=lastFeedbackCount>0;
    lastFeedbackSig=sig;
@@ -5385,7 +5397,7 @@ void MainComponent::timerCallback(){
      first=false;
      txt+=juce::String(mk.hz,0)+juce::String::fromUTF8(" Hz, mức ")
          +juce::String(mk.levelDb,1)+juce::String::fromUTF8(" dB, notch đề xuất ")
-         +juce::String(mk.notchGainDb,1)+" dB Q "+juce::String(mk.notchQ,0);}
+         +juce::String(notchStepDb(mk.notchGainDb),0)+" dB Q "+juce::String(mk.notchQ,0);}
     txt+=juce::String::fromUTF8(
      " (giữ Hz 3 giây sau khi đỉnh tụt/mất; nhập tay DSP, không tự cắt)");
     result.setText(txt,juce::dontSendNotification);
@@ -5823,7 +5835,7 @@ void MainComponent::paint(juce::Graphics& g){
  s.inRmsR=m.inRmsR.load(); s.inPeakR=m.inPeakR.load();
  s.outPeakL=m.outPeakL.load(); s.outPeakR=m.outPeakR.load();
  s.frames=m.frames.load(); s.xruns=m.xruns.load();
- s.feedbackMarks=&feedbackDetector.marks();
+ qMarks=feedbackDetector.marks();for(auto&mk:qMarks)mk.notchGainDb=notchStepDb(mk.notchGainDb);s.feedbackMarks=&qMarks;
  s.liveIr=&liveIr; s.irTracking=delayTracking; s.irTrackedMs=irTracker.locked?irTracker.trackedMs:-1;
  s.cohBlankThr=cohBlankBox.getSelectedId()==2?0.5
    :(cohBlankBox.getSelectedId()==3?0.7

@@ -19,10 +19,10 @@ inline double clampGenLevelDb(double v){return std::isfinite(v)?juce::jlimit(-60
 inline int clampGenType(int t){return juce::jlimit(0,7,t);}
 inline double clampGenFreqHz(double f){return std::isfinite(f)?juce::jlimit(10.0,20000.0,f):1000.0;}
 inline double clampGenLevelDbForCrest(double req,double crest){return juce::jmin(clampGenLevelDb(req),-0.1-std::max(0.0,crest));}
-inline double genTrimOutputDb(double rms,double crest,double trim){return rms+crest+trim;}
-inline double genTrimOutputDbCapped(double rms,double crest,double trim,double cap){return juce::jmin(genTrimOutputDb(rms,crest,trim),cap);}
 inline double effectiveTrimDbForCrest(double rms,double crest,double trim){return juce::jmin(trim,-0.1-rms-crest);}
-inline double effectiveTrimDbForActualRmsCapped(double rms,double crest,double trim,double cap){return juce::jmin(effectiveTrimDbForCrest(rms,crest,trim),cap-rms-crest);}
+inline double genTrimOutputDb(double rms,double crest,double trim){return rms+effectiveTrimDbForCrest(rms,crest,trim);} // RMS dau ra sau Trim hieu dung
+inline double genTrimOutputDbCapped(double rms,double crest,double trim,double cap){return juce::jmin(genTrimOutputDb(rms,crest,trim),cap);}
+inline double effectiveTrimDbForActualRmsCapped(double rms,double crest,double trim,double cap){return juce::jmin(effectiveTrimDbForCrest(rms,crest,trim),cap-rms);}
 inline double genTrimCrestDbForState(double cached,double target,bool audible){return audible?juce::jmax(cached,target):target;}
 inline bool genNeedsWarningCrest(double req,int,double crest,double trim){return req+crest+trim>-12.1;}
 inline bool genConfirmedAllows(double req,int,double crest,double trim,double confirmed,double){return req+crest+trim<=confirmed+0.01;}

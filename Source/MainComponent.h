@@ -193,7 +193,7 @@ private:
  juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;
- mn::FeedbackDetector feedbackDetector; size_t lastFeedbackCount=0; bool feedbackDemo=false; bool captureDemo=false;
+ mn::FeedbackDetector feedbackDetector; std::vector<mn::FeedbackMark> qMarks; double lastFeedbackErrMs=-100000; size_t lastFeedbackCount=0; bool feedbackDemo=false; bool captureDemo=false;
  juce::String lastFeedbackSig,lastFeedbackDevice; int lastFeedbackSel=-1,lastFeedbackChan=-1; double lastFeedbackTickMs=0; bool lastFeedbackRunning=false;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::shared_ptr<juce::FileChooser> wavChooser;

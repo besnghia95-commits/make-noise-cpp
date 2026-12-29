@@ -769,6 +769,7 @@ bool audioBackendSelfTest(juce::String& log){
        512,b*512/48000.0,2);
        if(b>=50)for(int i=0;i<512;++i){e+=(double)zoL[(size_t)i]*zoL[(size_t)i];++cnt;}}
      double outRms=10*std::log10(e/juce::jmax(1L,cnt));
+     check(U("Hold output la RMS sau Trim hieu dung"),std::abs(h.generatorHoldOutputDb()-rmsHi)<1.0&&std::abs(h.generatorEffectiveTrimDb(24))<1.0);
      check(U("Trim +24 crest cao chuyen WAV crest thap dau ra giu hold, khong nhay"),
            rmsHi<-30&&h.generatorHoldOutputDb()<1e8
            &&outRms<rmsHi+1.0&&outRms>-60);
