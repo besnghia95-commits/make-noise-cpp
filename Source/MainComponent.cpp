@@ -2304,7 +2304,7 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
   for(auto*b:{&backendBox,&rateBox,&bufferBox})addAndMakeVisible(b);
   backendBox.setTooltip(U("Đường âm thanh (API/driver)"));
   rateBox.setTooltip(U("Tốc độ lấy mẫu"));bufferBox.setTooltip(U("Bộ đệm (mẫu)"));
-  backendBox.onChange=[this]{int bid=backendBox.getSelectedId();
+  backendBox.onChange=[this,U]{int bid=backendBox.getSelectedId();
    if(!validBackendIdInt(bid)){ // Unknown/ngoai mien: khong map ASIO/WinMM, giu lua chon cu
     backendBox.setSelectedId(validBackendIdInt(st.backendId)?st.backendId:0,juce::dontSendNotification);
     note.setText(U("Đường âm thanh chưa rõ (Unknown) — giữ đường đang chọn, không tự đổi ASIO/Wave"),juce::dontSendNotification);return;}
@@ -2371,7 +2371,7 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    st.activePreset=selPreset;apply();rebuild();};
   closeBtn.onClick=[this]{apply();
    if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(0);};
-  inDev.onTick=[this](int r){int idx=devIndex(true,r);if(idx<0)return;
+  inDev.onTick=[this,U](int r){int idx=devIndex(true,r);if(idx<0)return;
    bool ticked=inDev.ticks[(size_t)r]!=0;
    // Ghep phat cung soundcard/clock o idx, nhung cong Output chi hien
    // khi tick o tab Output; bo tick thi cong Input an lai ngay.
@@ -2384,7 +2384,7 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    if(ticked&&!unknownBackend)st.backendId=(int)st.devices[(size_t)idx].backend+1;
    apply();rebuild();
    if(unknownBackend)note.setText(U("Thiết bị chưa rõ đường âm thanh (Unknown) — giữ đường đang chọn, không mở được bằng thiết bị này"),juce::dontSendNotification);};
-  outDev.onTick=[this](int r){int idx=devIndex(false,r);if(idx<0)return;
+  outDev.onTick=[this,U](int r){int idx=devIndex(false,r);if(idx<0)return;
    bool ticked=outDev.ticks[(size_t)r]!=0;
    int paired=ticked?mn::findPairedDevice(st.devices,idx,true):-1;
    if(!ticked||idx!=st.outIdx)st.outUse[0]=st.outUse[1]=true;
