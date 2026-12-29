@@ -4909,7 +4909,7 @@ void MainComponent::showManageConfigurations(){
      else result.setText(note.isNotEmpty()?note:U("Không nạp được snapshot"),juce::dontSendNotification);}
     else if(configValid[i]){tfView=configTf[i];setMode(configMode[i]);resized();repaint();bool settingsOk=saveSettings();
      result.setText(U("Đã nạp bản cũ (chỉ mode/TF), lưu snapshot để đủ toàn bộ")+(settingsOk?juce::String():U(" — không lưu được settings")),juce::dontSendNotification);}
-    else result.setText(U("Ô cấu hình trống"),juce::dontSendNotification);}}});}
+    else result.setText(U("Ô cấu hình trống"),juce::dontSendNotification);}});}
 static void launchSuiteConfig(juce::Component*parent,const juce::String&title,
  std::vector<SuiteConfigDialog::Row> rows){
  auto*dlg=new SuiteConfigDialog(std::move(rows));
