@@ -7,11 +7,23 @@
 #include <set>
 #include <algorithm>
 namespace mn {
-enum class BackendKind { WinMM, WasapiShared, WasapiExclusive, Asio };
+// Unknown = chua chon/chua xac lap backend (mac dinh an toan cua
+// DeviceInfo/StreamConfig). Gia tri 0..3 giu nguyen de khong doi id
+// combo Main (enum+1) va settings cu; Unknown=4 khong phai backend
+// that: khong ghep cap, khong validate qua, khong mo duoc.
+enum class BackendKind { WinMM, WasapiShared, WasapiExclusive, Asio, Unknown };
+inline bool isKnownBackend(BackendKind k){
+ return k==BackendKind::WinMM||k==BackendKind::WasapiShared
+     ||k==BackendKind::WasapiExclusive||k==BackendKind::Asio;}
 inline juce::String backendName(BackendKind k){
  switch(k){case BackendKind::WinMM:return "WinMM";case BackendKind::WasapiShared:return "WASAPI Shared";
- case BackendKind::WasapiExclusive:return "WASAPI Exclusive";case BackendKind::Asio:return "ASIO";} return "?";}
-struct DeviceInfo{ BackendKind backend; juce::String id,name; int inputChannels=0,outputChannels=0;
+ case BackendKind::WasapiExclusive:return "WASAPI Exclusive";case BackendKind::Asio:return "ASIO";
+ case BackendKind::Unknown:return juce::String::fromUTF8("Chưa chọn backend");}
+ return juce::String::fromUTF8("Backend không hợp lệ");}
+// inputChannels/outputChannels=0 nghia la CHUA XAC LAP so kenh that
+// (backend khong doc duoc), khong phai "0 kenh da chung minh":
+// validate chan mo cho toi khi co so kenh that, khong gia dat.
+struct DeviceInfo{ BackendKind backend=BackendKind::Unknown; juce::String id,name; int inputChannels=0,outputChannels=0;
  std::vector<int> sampleRates; juce::String note;
  // Danh tinh phan cung: WASAPI container/parent = manh (cung chiec/clock);
  // WinMM wMid/wPid chi la model (nhieu chiec cung model) nen khong du
@@ -72,6 +84,7 @@ inline bool strongIdentity(const DeviceInfo& d){
  return (d.identity.startsWith("wasapi:")&&!isZeroGuidIdentity(d.identity))
      ||d.identity.startsWith("asio:");}
 inline bool samePhysicalDevice(const DeviceInfo& a,const DeviceInfo& b){
+ if(!isKnownBackend(a.backend)||!isKnownBackend(b.backend)) return false;
  if(a.backend!=b.backend) return false;
  if(a.backend==BackendKind::Asio) return a.id==b.id;
  if(strongIdentity(a)&&strongIdentity(b)) return a.identity==b.identity;
@@ -107,6 +120,7 @@ inline bool validateDevicePair(const std::vector<DeviceInfo>& devs,
 inline int findPairedDevice(const std::vector<DeviceInfo>& devs,int idx,bool wantInput){
  if(idx<0||idx>=(int)devs.size()) return -1;
  auto& src=devs[(size_t)idx];
+ if(!isKnownBackend(src.backend)) return -1; // chua chon backend: khong ghep cap
  if(src.backend==BackendKind::Asio)
   return (wantInput?src.inputChannels:src.outputChannels)>0?idx:-1;
  // Dem MOI ung vien cung chiec/clock: hon mot ung vien (hai chiec cung
@@ -128,7 +142,8 @@ inline int backendPriority(BackendKind k){
  switch(k){case BackendKind::Asio:return 0;
   case BackendKind::WasapiExclusive:return 1;
   case BackendKind::WasapiShared:return 2;
-  case BackendKind::WinMM:return 3;} return 4;}
+  case BackendKind::WinMM:return 3;
+  case BackendKind::Unknown:return 4;} return 4;}
 inline void sortDevicesByBackendPriority(std::vector<DeviceInfo>& devs){
  std::stable_sort(devs.begin(),devs.end(),[](const DeviceInfo& a,const DeviceInfo& b){
   return backendPriority(a.backend)<backendPriority(b.backend);});}
@@ -236,18 +251,45 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
  auto U=[](const char*t){return juce::String::fromUTF8(t);};
  if(cfg.inputChannelCount<1||cfg.inputChannelCount>8) return U("Số kênh vào không hợp lệ (1..8): ")+juce::String(cfg.inputChannelCount);
  if(cfg.pairStart<0||cfg.pairStart>6||(cfg.pairStart>=cfg.inputChannelCount||(cfg.inputChannelCount>=2&&cfg.pairStart+1>=cfg.inputChannelCount))) return U("Cặp Mea/Ref không hợp lệ: pairStart=")+juce::String(cfg.pairStart);
+ // Gioi han san pham hien tai (ghi ro, chua mo rong): rate chi
+ // 44,1/48/96 kHz (chua 88,2/192), buffer luy thua 2 64..8192
+ // (driver ASIO ep buffer khac se bao loi o backend, khong tu doi).
  if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
   return U("Tốc độ lấy mẫu không hỗ trợ: ")+juce::String(cfg.sampleRate);
  if(cfg.bufferFrames<64||cfg.bufferFrames>8192
     ||(cfg.bufferFrames&(cfg.bufferFrames-1))!=0)
   return U("Bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
         +juce::String(cfg.bufferFrames);
+ if(!isKnownBackend(cfg.input.backend)||!isKnownBackend(cfg.output.backend))
+  return U("Chưa chọn backend thu/phát (chưa xác lập) — Làm mới rồi chọn I-O");
  if(cfg.input.id.isEmpty()||cfg.output.id.isEmpty())
   return U("Chưa chọn đủ thiết bị thu/phát");
- if(cfg.input.inputChannels<1||cfg.input.inputChannels>64)
-  return U("Thiết bị thu không có kênh vào: ")+cfg.input.name;
- if(cfg.output.outputChannels<1||cfg.output.outputChannels>64)
-  return U("Thiết bị phát không có kênh ra: ")+cfg.output.name;
+ if(cfg.input.inputChannels==0)
+  return U("Chưa xác lập số kênh vào thật của thiết bị thu (backend không đọc được): ")
+        +cfg.input.name+U(" — Làm mới hoặc chọn backend/thiết bị khác, không mở khi chưa biết kênh");
+ if(cfg.input.inputChannels<0||cfg.input.inputChannels>64)
+  return U("Số kênh vào khai không hợp lệ: ")+cfg.input.name;
+ // Kenh yeu cau la tuyet doi In1..InN: phai <= kenh vao THAT cua
+ // thiet bi, khong lay kenh khac thay im lang (pairStart Mea/Ref nam
+ // trong mien yeu cau nay nen cung duoc bao phu).
+ if(cfg.inputChannelCount>cfg.input.inputChannels)
+  return U("Chặn: yêu cầu In1..In")+juce::String(cfg.inputChannelCount)
+        +U(" (")+juce::String(cfg.inputChannelCount)
+        +U(" kênh vào) nhưng thiết bị thu chỉ có ")
+        +juce::String(cfg.input.inputChannels)
+        +U(" kênh vào thật: ")+cfg.input.name
+        +U(" — chọn lại số kênh/thiết bị, không lấy kênh khác thay");
+ if(cfg.output.outputChannels==0)
+  return U("Chưa xác lập số kênh ra thật của thiết bị phát (backend không đọc được): ")
+        +cfg.output.name+U(" — Làm mới hoặc chọn backend/thiết bị khác, không mở khi chưa biết kênh");
+ if(cfg.output.outputChannels<0||cfg.output.outputChannels>64)
+  return U("Số kênh ra khai không hợp lệ: ")+cfg.output.name;
+ // Duong phat hien tai la stereo tuyet doi Out1/Out2 (callback
+ // outL/outR, Generator): phat mono khong co hop dong ro thi chan,
+ // khong nhan doi/downmix im lang thanh stereo gia.
+ if(cfg.output.outputChannels<2)
+  return U("Chặn: thiết bị phát chỉ có 1 kênh ra (mono), đường phát hiện tại là stereo Out1/Out2: ")
+        +cfg.output.name+U(" — chọn thiết bị phát stereo");
  if(cfg.input.backend!=cfg.output.backend)
   return U("Chặn: thu/phát khác backend/clock — chọn cùng một soundcard");
  auto rateListed=[](const DeviceInfo& d,int rate){
@@ -317,6 +359,8 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
 inline float sanitizeSample(float v){return std::isfinite(v)?v:0.0f;}
 inline float limitSample(float v){
  return std::isfinite(v)?juce::jlimit(-0.99f,0.99f,v):0.0f;}
+// MeterState chi co L/R (In1/In2 + Out1/Out2): meter In3..In8 CHUA
+// LAM trong hop dong nay, UI da kenh khong duoc hien meter gia.
 struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},outPeakL{0},outPeakR{0};
  std::atomic<uint64_t> frames{0},xruns{0}; std::atomic<bool> running{false}; };
 // Callback: (inL,inR,outL,outR,frames,timestampSec,inputChannels).
@@ -328,7 +372,11 @@ struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},
 // discontinuity=true: mat mau that (WASAPI DATA_DISCONTINUITY/TIMESTAMP_ERROR,
 // render ghi thieu) -> AudioEngine reset TF/analyzer truoc khi push block.
 using AudioCallback=std::function<void(const float*,const float*,float*,float*,int,double,int,bool)>;
-// Da kenh: ins[0..inCount-1] la kenh vao THAT, thieu kenh thi inCount nho hon yeu cau.
+// Da kenh: ins[0..inCount-1] la kenh vao THAT tuyet doi In1..In{inCount}
+// (khong lay kenh khac thay). Backend khong mo du so kenh yeu cau
+// (inputChannelCount) phai tra loi o openMulti; chi khi da mo ma
+// thiet bi bao it kenh hon thi inCount nho hon yeu cau va caller
+// (AudioEngine/Main) phai bao thieu In{inCount+1}.. ro rang.
 using AudioCallbackMulti=std::function<void(const float* const*,int,float*,float*,int,double,bool)>;
 class IAudioBackend{
 public:
@@ -337,11 +385,39 @@ public:
  virtual std::vector<DeviceInfo> listDevices()=0;
  virtual juce::Result open(const StreamConfig&,AudioCallback)=0;
  virtual juce::Result openMulti(const StreamConfig& cfg,AudioCallbackMulti cb){
-  // Mac dinh: boc callback stereo thanh multi 2 kenh that (backend
-  // chua ho tro da kenh ghi de ham nay, bao inCount that nho hon).
-  return open(cfg,[cb](const float*l,const float*r,float*ol,float*orr,
+  // Mac dinh chi boc duoc callback stereo In1/In2. Yeu cau hon 2
+  // kenh ma backend khong ghi de openMulti thi BAO LOI ngay luc mo,
+  // khong cat im lang xuong 2 kenh, khong mo thiet bi.
+  auto U=[](const char*t){return juce::String::fromUTF8(t);};
+  if(!cb) return juce::Result::fail(U("openMulti: chưa có callback đa kênh"));
+  if(cfg.inputChannelCount<1||cfg.inputChannelCount>8)
+   return juce::Result::fail(U("openMulti: số kênh vào yêu cầu không hợp lệ (1..8): ")
+                             +juce::String(cfg.inputChannelCount));
+  if(cfg.input.inputChannels==0)
+   return juce::Result::fail(U("openMulti: chưa xác lập số kênh vào thật của thiết bị thu: ")
+                             +cfg.input.name);
+  if(cfg.inputChannelCount>cfg.input.inputChannels)
+   return juce::Result::fail(U("openMulti: yêu cầu In1..In")
+     +juce::String(cfg.inputChannelCount)
+     +U(" nhưng thiết bị thu chỉ có ")+juce::String(cfg.input.inputChannels)
+     +U(" kênh vào thật: ")+cfg.input.name);
+  if(cfg.inputChannelCount>2)
+   return juce::Result::fail(U("Backend ")+backendName(kind())
+     +U(" chưa hỗ trợ đa kênh: yêu cầu In1..In")
+     +juce::String(cfg.inputChannelCount)
+     +U(" nhưng đường mặc định chỉ mở tối đa In1/In2 — không cắt kênh im lặng; chọn backend hỗ trợ đa kênh hoặc giảm số kênh yêu cầu"));
+  const int requested=cfg.inputChannelCount;
+  return open(cfg,[cb,requested](const float*l,const float*r,float*ol,float*orr,
    int frames,double ts,int inCh,bool disc){
-   const float* ins[2]={l,r};int n=inCh>=2?2:(inCh==1?1:0);
+   // ins luon co con tro hop le (im lang khi thieu); inCount moi la
+   // so kenh THAT, caller khong duoc dung ins[inCount..] lam Ref.
+   // Kep theo so kenh yeu cau: backend stereo bao inCh=2 khi chi yeu
+   // cau 1 kenh thi inCount=1, khong vuot yeu cau; thiet bi thieu
+   // kenh (inCh nho hon yeu cau) giu inCount that nho hon.
+   static const float silence=0.0f;
+   const float* ins[2]={l?l:&silence,r?r:&silence};
+   int n=inCh>=2?2:(inCh==1?1:0);
+   if(n>requested) n=requested;
    cb(ins,n,ol,orr,frames,ts,disc);});}
  virtual juce::Result start()=0; virtual void stop()=0; virtual void close()=0;
  virtual juce::String status() const=0;
