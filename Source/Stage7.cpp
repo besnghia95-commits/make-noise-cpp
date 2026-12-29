@@ -148,40 +148,43 @@ juce::String subMapSerialize(const SubMapConfig& cfg){
     return t;
 }
 bool subMapParse(const juce::String& text,SubMapConfig& cfg){
-    if(!text.startsWith("MAKE-NOISE-SUBMAP"))return false;
-    SubMapConfig c; bool anySub=false;
-    for(auto line:juce::StringArray::fromLines(text)){
-        line=line.trim(); if(line.isEmpty()||line.startsWith("MAKE"))continue;
-        auto key=line.upToFirstOccurrenceOf("=",false,false);
-        auto val=line.fromFirstOccurrenceOf("=",false,false);
+    auto lines=juce::StringArray::fromLines(text);
+    if(lines.isEmpty()||lines[0].trim()!="MAKE-NOISE-SUBMAP 1")return false;
+    auto num=[](const juce::String&s,double&out){auto t=s.trim();if(t.isEmpty())return false;char*end=nullptr;out=std::strtod(t.toRawUTF8(),&end);return end&&*end=='\0'&&std::isfinite(out);};
+    SubMapConfig c; bool anySub=false; juce::StringArray seen;
+    for(int li=1;li<lines.size();++li){
+        auto line=lines[li].trim(); if(line.isEmpty())continue;
+        if(!line.contains("="))return false;
+        auto key=line.upToFirstOccurrenceOf("=",false,false).trim();
+        auto val=line.fromFirstOccurrenceOf("=",false,false).trim();
+        if(key!="sub"){if(seen.contains(key))return false;seen.add(key);}
         auto parts=juce::StringArray::fromTokens(val,",","");
-        if(key=="layout")c.layout=(int)clampd(val.getDoubleValue(),0,4);
-        else if(key=="spacing")c.spacing=clampd(val.getDoubleValue(),0.2,5);
-        else if(key=="freq")c.freq=clampd(val.getDoubleValue(),20,200);
-        else if(key=="tempC")c.tempC=clampd(val.getDoubleValue(),-10,50);
-        else if(key=="audWidth")c.audWidth=clampd(val.getDoubleValue(),2,80);
-        else if(key=="audDepth")c.audDepth=clampd(val.getDoubleValue(),2,80);
-        else if(key=="audDist")c.audDist=clampd(val.getDoubleValue(),1,60);
-        else if(key=="earZ")c.earZ=clampd(val.getDoubleValue(),0.5,3);
-        else if(key=="anim")c.anim=val.getDoubleValue()!=0;
-        else if(key=="micX")c.micX=clampd(val.getDoubleValue(),-15,15);
-        else if(key=="fc")c.fc=clampd(val.getDoubleValue(),20,300);
-        else if(key=="wallOn")c.wallOn=val.getDoubleValue()!=0;
-        else if(key=="wallDist")c.wallDist=clampd(val.getDoubleValue(),0.5,10);
-        else if((key=="stack0"||key=="stack1")&&parts.size()>=3){
-            int i=key=="stack1"?1:0;
-            c.stack[i].delayMs=clampd(parts[0].getDoubleValue(),0,40);
-            c.stack[i].gainDb=clampd(parts[1].getDoubleValue(),-12,6);
-            c.stack[i].polarity=parts[2].getIntValue()<0?-1:1;}
-        else if(key=="sub"&&parts.size()>=7){
-            SubUnit s;s.x=clampd(parts[0].getDoubleValue(),-30,30);
-            s.y=clampd(parts[1].getDoubleValue(),-30,30);
-            s.z=clampd(parts[2].getDoubleValue(),0,12);
-            s.delayMs=clampd(parts[3].getDoubleValue(),0,40);
-            s.gainDb=clampd(parts[4].getDoubleValue(),-12,6);
-            s.polarity=parts[5].getIntValue()<0?-1:1;
-            s.stack=parts[6].getIntValue()==1?1:0;
+        double v=0;
+        auto scalar=[&](double lo,double hi,double&dst){return num(val,v)&&v>=lo&&v<=hi&&(dst=v,true);};
+        if(key=="layout"){if(!num(val,v)||v!=std::floor(v)||v<0||v>4)return false;c.layout=(int)v;}
+        else if(key=="spacing"){if(!scalar(0.2,5,c.spacing))return false;}
+        else if(key=="freq"){if(!scalar(20,200,c.freq))return false;}
+        else if(key=="tempC"){if(!scalar(-10,50,c.tempC))return false;}
+        else if(key=="audWidth"){if(!scalar(2,80,c.audWidth))return false;}
+        else if(key=="audDepth"){if(!scalar(2,80,c.audDepth))return false;}
+        else if(key=="audDist"){if(!scalar(1,60,c.audDist))return false;}
+        else if(key=="earZ"){if(!scalar(0.5,3,c.earZ))return false;}
+        else if(key=="anim"){if(!num(val,v)||(v!=0&&v!=1))return false;c.anim=v==1;}
+        else if(key=="micX"){if(!scalar(-15,15,c.micX))return false;}
+        else if(key=="fc"){if(!scalar(20,300,c.fc))return false;}
+        else if(key=="wallOn"){if(!num(val,v)||(v!=0&&v!=1))return false;c.wallOn=v==1;}
+        else if(key=="wallDist"){if(!scalar(0.5,10,c.wallDist))return false;}
+        else if(key=="stack0"||key=="stack1"){
+            if(parts.size()!=3)return false;int i=key=="stack1"?1:0;double a,b,pol;
+            if(!num(parts[0],a)||a<0||a>40||!num(parts[1],b)||b<-12||b>6||!num(parts[2],pol)||(pol!=-1&&pol!=1))return false;
+            c.stack[i].delayMs=a;c.stack[i].gainDb=b;c.stack[i].polarity=(int)pol;}
+        else if(key=="sub"){
+            if(parts.size()!=7)return false;double a[7];
+            for(int k=0;k<7;++k)if(!num(parts[k],a[k]))return false;
+            if(a[0]<-30||a[0]>30||a[1]<-30||a[1]>30||a[2]<0||a[2]>12||a[3]<0||a[3]>40||a[4]<-12||a[4]>6||(a[5]!=-1&&a[5]!=1)||(a[6]!=0&&a[6]!=1))return false;
+            SubUnit s;s.x=a[0];s.y=a[1];s.z=a[2];s.delayMs=a[3];s.gainDb=a[4];s.polarity=(int)a[5];s.stack=(int)a[6];
             c.subs.push_back(s);anySub=true;}
+        else return false;
     }
     if(!anySub||c.subs.size()<2||c.subs.size()>16)return false;
     cfg=c; return true;
@@ -276,6 +279,14 @@ bool stage7SelfTest(juce::String& log){
         &&std::abs(back.subs[0].x+3.25)<1e-6
         &&std::abs(back.stack[1].delayMs-1.5)<1e-6,"preset luu/nap vong tron");
     chk(!subMapParse("khong phai preset",back),"preset sai bi tu choi");
+    {auto good=subMapSerialize(arc);SubMapConfig t;
+     chk(!subMapParse(good.replace("MAKE-NOISE-SUBMAP 1","MAKE-NOISE-SUBMAP 2"),t),"header hau to sai bi tu choi");
+     chk(!subMapParse(good+"la=1\n",t),"khoa la bi tu choi");
+     chk(!subMapParse(good+"layout=1\n",t),"khoa trung bi tu choi");
+     chk(!subMapParse(good.replace("layout=","layout=1.5 #"),t),"layout thap phan bi tu choi");
+     chk(!subMapParse(good.replaceFirst(",1,0\n",",2,0\n"),t),"polarity ngoai -1/1 bi tu choi");
+     chk(!subMapParse(good.replaceFirst(",1,0\n",",1,2\n"),t),"stack ngoai 0/1 bi tu choi");
+     chk(!subMapParse(good.replace("spacing=","spacing=abc"),t),"so hong bi tu choi");}
     // Auto-optimization khong lam xau, cai thien cau hinh lech delay.
     SubMapConfig bad;bad.freq=63;applySubLayout(bad,2,4,1.2);
     bad.subs[1].delayMs=6;bad.subs[2].gainDb=-8;

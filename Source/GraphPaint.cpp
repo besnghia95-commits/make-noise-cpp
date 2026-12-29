@@ -37,7 +37,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
  if(clean.splLeqEnergy<0)clean.splLeqEnergy=0;
  clean.splPeakA=finiteOr(clean.splPeakA,-120);
  clean.splCalOffset=finiteOr(clean.splCalOffset,0);
- clean.splChannel=juce::jlimit(0,3,clean.splChannel);
+ clean.splChannel=juce::jlimit(0,7,clean.splChannel); // In1..In8, kênh 7 không hạ xuống 3
  if(clean.splLeqCount<0)clean.splLeqCount=0;
  clean.scopeVolt=finitePos(clean.scopeVolt)?clean.scopeVolt:1.0;
  clean.cohBlankThr=finiteOr(clean.cohBlankThr,0);

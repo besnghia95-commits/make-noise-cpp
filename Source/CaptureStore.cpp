@@ -361,7 +361,9 @@ juce::String CaptureStore::serializeSessionSzs() const {
         if (n < 2) continue;
         juce::String name = h < histMeta.size() ? histMeta[h] : juce::String();
         if (name.isEmpty()) name = kindLabel(kindAt((int)h)) + " Capture";
-        name = name.replaceCharacter(';', ' ').replaceCharacter(',', ' ').trim();
+        name = name.replaceCharacter(';', ' ').replaceCharacter(',', ' ').replaceCharacter('\r', ' ').replaceCharacter('\n', ' ').trim();
+        juce::String stamp = h < histStamp.size() ? histStamp[h] : juce::String();
+        stamp = stamp.replaceCharacter(';', ' ').replaceCharacter('\r', ' ').replaceCharacter('\n', ' ').trim();
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(fr.centerHz[i]) || fr.centerHz[i] <= 0
                 || !std::isfinite(fr.magDb[i]))
@@ -381,7 +383,7 @@ juce::String CaptureStore::serializeSessionSzs() const {
                 + (kindAt((int)h) == kindTF ? "1" : "") + ";"
                 + (h < histDelayMs.size() && std::isfinite(histDelayMs[h])
                        ? juce::String(histDelayMs[h], 2) : juce::String())
-                + ";" + (h < histStamp.size() ? histStamp[h] : juce::String())
+                + ";" + stamp
                 + "\r\n";
         }
     }
@@ -624,7 +626,7 @@ bool captureKindSelfTest(juce::String& log) {
         CaptureStore szsBack;
         juce::String szsErr;
         cap.histDelayMs[1] = 5.46;
-        cap.histStamp[1] = "2026-12-28 16:30:00";
+        cap.histMeta[1] = "TF;X\r\nY"; cap.histStamp[1] = "2026-12-28;16:30\r\n00";
         const auto szsText = cap.serializeSessionSzs();
         check(juce::String::fromUTF8("Phiên .szs v0630 round-trip Spectrum/TF"),
               szsText.startsWith("Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp")
@@ -635,9 +637,9 @@ bool captureKindSelfTest(juce::String& log) {
               && szsBack.colourAt(1) == cap.colourAt(1)
               && szsBack.history[1].phaseDeg[0] == 45.0
               && std::abs(szsBack.history[1].coherence[1] - 0.99) < 0.001
-              && szsText.contains(";5.46;2026-12-28 16:30:00")
+              && szsText.contains(";5.46;2026-12-28 16:30 00") && !szsText.contains("TF;X")
               && std::abs(szsBack.histDelayMs[1] - 5.46) < 0.001
-              && szsBack.histStamp[1] == "2026-12-28 16:30:00"
+              && szsBack.histStamp[1] == "2026-12-28 16:30 00"
               && std::isnan(szsBack.histDelayMs[0])
               && szsBack.histStamp[0].isEmpty());
         const juce::String oldSzs =

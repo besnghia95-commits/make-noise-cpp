@@ -102,7 +102,7 @@ jobs:
           if ($log -match 'SELFTEST FAIL') { throw "selftest co SELFTEST FAIL" }
           if ($log -match 'SELFTEST SUITE FAIL') { throw "selftest co suite FAIL" }
           if ($log -match 'SELFTEST ALL FAIL') { throw "selftest ALL FAIL" }
-          # Du marker tung suite (14 suite trong Main.cpp), thieu 1 la do.
+          # Du marker tung suite (15 suite trong Main.cpp), thieu 1 la do.
           $suites = "settings","stage5","stage6","stage7","stage8","stage9","audio-backend","config-snapshot","spl-calibrator","engine-card-visibility","tf-delay-card","ctrl-repaint","capture-kind","io-tick-channel","live-ir"
           foreach ($suite in $suites) {
             if ($log -notmatch ("(?m)^SELFTEST SUITE PASS " + [regex]::Escape($suite) + "\s*$")) {
@@ -112,9 +112,9 @@ jobs:
           $passCount = ([regex]::Matches($log, '(?m)^PASS[ :]')).Count
           $failCount = ([regex]::Matches($log, '(?m)^FAIL[ :]')).Count
           if ($failCount -ne 0) { throw "selftest co $failCount dong FAIL" }
-          # Nguong toi thieu: tong check hien tai ~260 dong PASS; duoi 220
+          # Nguong toi thieu: tong check CI248 587 dong PASS; duoi 500
           # nghia la suite bi cat/thieu du marker con du.
-          if ($passCount -lt 220) { throw "selftest chi co $passCount dong PASS (< 220 toi thieu)" }
+          if ($passCount -lt 500) { throw "selftest chi co $passCount dong PASS (< 500 toi thieu)" }
           $summary = [regex]::Match($log, '(?m)^SELFTEST SUMMARY suites=(\d+) suitesPass=(\d+) suitesFail=(\d+) passLines=(\d+) failLines=(\d+)\s*$')
           if (-not $summary.Success) { throw "selftest thieu dong SELFTEST SUMMARY" }
           if ([int]$summary.Groups[1].Value -ne $suites.Count -or
