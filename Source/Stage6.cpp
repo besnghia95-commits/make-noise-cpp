@@ -308,13 +308,16 @@ juce::String peqExportText(const PeqResult& r){
     for(auto&w:r.warnings)s+=w+"\n";
     return s;
 }
+static juce::String csvField(const juce::String& value){
+    return "\""+value.replace("\"","\"\"")+"\"";
+}
 juce::String peqExportCsv(const PeqResult& r){
     juce::String s="hz,gain_db,q,enable,target,trace\n";
     for(auto&p:r.points){
         if(!finitePoint(p)) continue;
         s+=juce::String(p.hz,1)+","+juce::String(p.gainDb,2)+","
           +juce::String(p.q,2)+","+(p.enabled?"1":"0")+","
-          +r.targetName+",\""+traceList(r).replace("\"","'")+"\"\n";}
+          +csvField(r.targetName)+","+csvField(traceList(r))+"\n";}
     return s;
 }
 // --- Golden ---
@@ -372,6 +375,12 @@ bool stage6SelfTest(juce::String& log){
     auto csv=peqExportCsv(flat);
     chk(csv.startsWith("hz,gain_db,q,enable,target,trace")
         &&csv.contains("Flat")&&csv.contains("Vi tri 1"),"CSV Hz/gain/Q/enable/target/trace");
+    auto csvSpecial=flat;
+    csvSpecial.targetName="Target, \"CSV\"\nDong 2";
+    csvSpecial.traceNames={"Trace, \"A\"\nDong 2"};
+    chk(peqExportCsv(csvSpecial).contains(
+            "\"Target, \"\"CSV\"\"\nDong 2\",\"Trace, \"\"A\"\"\nDong 2\""),
+        "CSV quote target/trace co dau phay, ngoac kep, xuong dong");
     chk(peqExportText(flat).contains("nhap tay DSP"),"text ghi chi nhap tay DSP");
     // Khong trace / qua 8 trace bi tu choi (khong dung TF live).
     chk(!runAutoPeq({},0).valid,"khong Capture thi tu choi");

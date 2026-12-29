@@ -280,12 +280,15 @@ bool stage7SelfTest(juce::String& log){
         &&std::abs(back.stack[1].delayMs-1.5)<1e-6,"preset luu/nap vong tron");
     chk(!subMapParse("khong phai preset",back),"preset sai bi tu choi");
     {auto good=subMapSerialize(arc);SubMapConfig t;
+     auto replaceFirst=[](juce::String s,const juce::String& from,const juce::String& to){
+         const int i=s.indexOf(from);
+         return i>=0?s.replaceSection(i,from.length(),to):s;};
      chk(!subMapParse(good.replace("MAKE-NOISE-SUBMAP 1","MAKE-NOISE-SUBMAP 2"),t),"header hau to sai bi tu choi");
      chk(!subMapParse(good+"la=1\n",t),"khoa la bi tu choi");
      chk(!subMapParse(good+"layout=1\n",t),"khoa trung bi tu choi");
      chk(!subMapParse(good.replace("layout=","layout=1.5 #"),t),"layout thap phan bi tu choi");
-     chk(!subMapParse(good.replaceFirst(",1,0\n",",2,0\n"),t),"polarity ngoai -1/1 bi tu choi");
-     chk(!subMapParse(good.replaceFirst(",1,0\n",",1,2\n"),t),"stack ngoai 0/1 bi tu choi");
+     chk(!subMapParse(replaceFirst(good,",1,0\n",",2,0\n"),t),"polarity ngoai -1/1 bi tu choi");
+     chk(!subMapParse(replaceFirst(good,",1,0\n",",1,2\n"),t),"stack ngoai 0/1 bi tu choi");
      chk(!subMapParse(good.replace("spacing=","spacing=abc"),t),"so hong bi tu choi");}
     // Auto-optimization khong lam xau, cai thien cau hinh lech delay.
     SubMapConfig bad;bad.freq=63;applySubLayout(bad,2,4,1.2);

@@ -127,7 +127,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!stringIn(root, "asioDriver", 512, true, error)) return false;
     if (!stringIn(root, "asioClsid", 512, true, error)) return false;
     if (!intOneOf(root, "asioPair", {0, 2, 4, 6}, error)) return false;
-    if (!stringIn(root, "legacyDriver", 64, true, error)) return false;
+    if (!stringIn(root, "legacyDriver", 512, true, error)) return false;
 
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
@@ -170,11 +170,12 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     for (auto* key : {"uiTfView", "uiShowData", "uiShowCtrl", "uiShowTab",
                       "uiShowCommand", "uiShowMeters", "uiLightSkin"})
         if (!boolIn(root, key, error)) return false;
-    if (!doubleIn(root, "uiDbTop", -140.0, 30.0, error)) return false;
+    if (!doubleIn(root, "uiDbTop", -60.0, 30.0, error)) return false;
     if (!doubleIn(root, "uiDbBottom", -140.0, 30.0, error)) return false;
-    if ((double)root.getProperty("uiDbTop", 0) <= (double)root.getProperty("uiDbBottom", 0))
-        return fail(juce::String::fromUTF8("uiDbTop phải lớn hơn uiDbBottom"));
-    if (!doubleIn(root, "uiFMin", 10.0, 20000.0, error)) return false;
+    if ((double)root.getProperty("uiDbTop", 0)
+        < (double)root.getProperty("uiDbBottom", 0) + 6.0)
+        return fail(juce::String::fromUTF8("uiDbTop phải cao hơn uiDbBottom ít nhất 6 dB"));
+    if (!doubleIn(root, "uiFMin", 10.0, 19999.0, error)) return false;
     if (!doubleIn(root, "uiFMax", 20.0, 40000.0, error)) return false;
     if ((double)root.getProperty("uiFMax", 0) <= (double)root.getProperty("uiFMin", 0) * 2.0)
         return fail(juce::String::fromUTF8("uiFMax phải lớn hơn 2 lần uiFMin"));
@@ -203,13 +204,14 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
                           "presetShowTab", "presetShowCommand", "presetShowMeters", "presetLight"})
             if (!boolIn(root, juce::String(key) + s, error)) return false;
         if (!intIn(root, "presetMode" + s, 0, 2, error)) return false;
-        if (!doubleIn(root, "presetDbTop" + s, -140.0, 30.0, error)) return false;
+        if (!doubleIn(root, "presetDbTop" + s, -60.0, 30.0, error)) return false;
         if (!doubleIn(root, "presetDbBottom" + s, -140.0, 30.0, error)) return false;
         if ((double)root.getProperty("presetDbTop" + s, 0)
-            <= (double)root.getProperty("presetDbBottom" + s, 0))
+            < (double)root.getProperty("presetDbBottom" + s, 0) + 6.0)
             return fail(juce::String::fromUTF8("presetDbTop") + s
-                        + juce::String::fromUTF8(" phải lớn hơn presetDbBottom") + s);
-        if (!doubleIn(root, "presetFMin" + s, 10.0, 20000.0, error)) return false;
+                        + juce::String::fromUTF8(" phải cao hơn presetDbBottom") + s
+                        + juce::String::fromUTF8(" ít nhất 6 dB"));
+        if (!doubleIn(root, "presetFMin" + s, 10.0, 19999.0, error)) return false;
         if (!doubleIn(root, "presetFMax" + s, 20.0, 40000.0, error)) return false;
         if ((double)root.getProperty("presetFMax" + s, 0)
             <= (double)root.getProperty("presetFMin" + s, 0) * 2.0)
@@ -217,9 +219,9 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
                         + juce::String::fromUTF8(" phải lớn hơn 2 lần presetFMin") + s);
     }
 
-    // Truong MainComponent::saveSettings ghi them ngoai schema cu
-    // +144 co dinh + dataFolderN): thieu khoi nay settings Main ghi
-    // bi validate tu choi vi thua truong, khong luu duoc.
+    // Truong MainComponent::saveSettings ghi them ngoai schema cu:
+    // thieu khoi nay settings Main ghi bi validate tu choi vi thua
+    // truong, khong luu duoc.
     if (!boolIn(root, "suiteSpectrumV2", error)) return false;
     // Mask Generator: AudioEngine giu m&3 (0..3); UI chi dat 1/2/3,
     // mac dinh 3 = ca hai kenh. 0 van chap nhan de settings cu/nap
@@ -236,15 +238,18 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!stringIn(root, "friendlyOut", 256, true, error)) return false;
     if (!boolIn(root, "loopback", error)) return false;
     if (!intIn(root, "activeOutputPreset", 0, 8, error)) return false;
+    // Main/ConfigSnapshot: 8 kênh vào + 2 kênh ra, tên kênh tối đa
+    // 64 ký tự, Cal Offset -50..150 dB, Trim ra -60..12 dB.
+    for (int i = 0; i < 8; ++i) {
+        juce::String s(i);
+        if (!stringIn(root, "inChanName" + s, 64, true, error)) return false;
+        if (!doubleIn(root, "calOffsetCh" + s, -50.0, 150.0, error)) return false;
+        if (!boolIn(root, "inChanUse" + s, error)) return false;
+    }
     for (int i = 0; i < 2; ++i) {
         juce::String s(i);
-        if (!stringIn(root, "inChanName" + s, 256, true, error)) return false;
-        if (!stringIn(root, "outChanName" + s, 256, true, error)) return false;
-        // Khoang khop Main/ConfigSnapshot: Cal Offset -50..150 dB,
-        // Trim ra clamp +-24 dB (clampTrimDb).
-        if (!doubleIn(root, "calOffsetCh" + s, -50.0, 150.0, error)) return false;
-        if (!doubleIn(root, "trimDb" + s, -24.0, 24.0, error)) return false;
-        if (!boolIn(root, "inChanUse" + s, error)) return false;
+        if (!stringIn(root, "outChanName" + s, 64, true, error)) return false;
+        if (!doubleIn(root, "trimDb" + s, -60.0, 12.0, error)) return false;
         if (!boolIn(root, "outChanUse" + s, error)) return false;
     }
     for (int i = 0; i < 9; ++i) {
@@ -316,29 +321,19 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "histColour" + s, 0, CaptureStore::numColours - 1, error)) return false;
         if (!doubleIn(root, "histOffset" + s, -60.0, 60.0, error)) return false;
         {
-            // Main/Capture ghi histDelayMs dang so hoac chuoi so,
-            // histStamp dang chuoi hoac so (timestamp): nhan ca hai,
-            // giu nguyen gia tri khi luu/nap.
+            // CaptureStore ghi histDelayMs là số hữu hạn hoặc var rỗng
+            // khi chưa biết/NaN, histStamp là chuỗi. Dạng chuỗi số/số
+            // timestamp cũ chỉ được chuẩn hóa ở migrateLegacy.
             auto delayVar = root.getProperty("histDelayMs" + s, juce::var());
-            const double delayVal = delayVar.isString()
-                ? delayVar.toString().getDoubleValue() : (double)delayVar;
-            const bool delayOk = delayVar.isVoid() // NaN ghi var rong
-                || (delayVar.isString() && delayVar.toString().trim().isEmpty())
-                || (delayVar.isDouble() || delayVar.isInt()
-                    || (delayVar.isString()
-                        && delayVar.toString().trim().isNotEmpty()
-                        && delayVar.toString().containsOnly("0123456789+-.eE")))
-                && std::isfinite(delayVal) && delayVal >= -100.0 && delayVal <= 100.0;
+            const bool delayOk = delayVar.isVoid()
+                || ((delayVar.isDouble() || delayVar.isInt())
+                    && std::isfinite((double)delayVar)
+                    && (double)delayVar >= -100.0
+                    && (double)delayVar <= 100.0);
             if (!delayOk)
                 return fail(juce::String::fromUTF8("Trường histDelayMs") + s
-                            + juce::String::fromUTF8(" phải là số/chuỗi số -100..100"));
-            auto stampVar = root.getProperty("histStamp" + s, juce::var());
-            const bool stampOk = (stampVar.isString()
-                    && stampVar.toString().length() <= 64)
-                || stampVar.isInt() || stampVar.isDouble();
-            if (!stampOk)
-                return fail(juce::String::fromUTF8("Trường histStamp") + s
-                            + juce::String::fromUTF8(" phải là chuỗi ≤64 hoặc số"));
+                            + juce::String::fromUTF8(" phải là số -100..100 hoặc rỗng khi chưa biết"));
+            if (!stringIn(root, "histStamp" + s, 64, true, error)) return false;
         }
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
@@ -391,17 +386,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!stringIn(root, "specDeviceName" + s, 512, true, error)) return false;
     }
 
-    // Không thừa trường lạ: 286 schema cũ (13 gốc + 19 UI + 9 tab x5
-    // + 9 preset x13 + 23 trường/engine x4) + 226 trường cố định Main
-    // ghi thêm (suite/genMask/genType/genFreq/genLevelDb/spec-tfEngines/
-    // friendly/loopback/preset
-    // ra + 6 trường kênh x2 + 5 trường outputPreset/config x9 +
-    // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
-    // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
-    // + 9 trường/trace lịch sử.
-    // +2 truong global CaptureStore::writeTo: sessionTraces +
-    // captureHistorySize (CI237: doc tot 538 = 512+2+2 thu muc+22 hist).
-    int expected = 286 + 226 + 2 + dataFolderCount + 11 * hist;
+    // Không thừa trường lạ: schema canonical có 532 trường cố định
+    // (gồm 8 kênh vào/2 kênh ra và 2 trường global CaptureStore)
+    // + dataFolderCount tên thư mục + 11 trường/trace lịch sử.
+    int expected = 532 + dataFolderCount + 11 * hist;
     if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
@@ -427,7 +415,7 @@ static juce::var defaultSettings() {
     obj->setProperty("asioClsid", "");
     obj->setProperty("asioPair", 0);
     obj->setProperty("legacyDriver", "");
-    // Mac dinh 226 truong Main ghi them: suiteSpectrumV2=false de
+    // Mac dinh truong Main ghi them: suiteSpectrumV2=false de
     // settings cu chuyen doi van qua nhanh chuan hoa Spectrum cua
     // Main (specBands=48/oct=1) lan nap dau; Main ghi true khi luu.
     // spec/tfEngines=1 khop engines mac dinh 1 (migrate tu engines
@@ -443,13 +431,18 @@ static juce::var defaultSettings() {
     obj->setProperty("friendlyOut", "");
     obj->setProperty("loopback", false);
     obj->setProperty("activeOutputPreset", 0);
+    for (int i = 0; i < 8; ++i) {
+        juce::String s(i);
+        obj->setProperty("inChanName" + s,
+                         i == 0 ? "Left" : i == 1 ? "Right"
+                                                  : "Ch " + juce::String(i + 1));
+        obj->setProperty("calOffsetCh" + s, 0.0);
+        obj->setProperty("inChanUse" + s, true);
+    }
     for (int i = 0; i < 2; ++i) {
         juce::String s(i);
-        obj->setProperty("inChanName" + s, i == 0 ? "Left" : "Right");
         obj->setProperty("outChanName" + s, i == 0 ? "Left" : "Right");
-        obj->setProperty("calOffsetCh" + s, 0.0);
         obj->setProperty("trimDb" + s, 0.0);
-        obj->setProperty("inChanUse" + s, true);
         obj->setProperty("outChanUse" + s, true);
     }
     for (int i = 0; i < 9; ++i) {
@@ -849,10 +842,88 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         && (v == 0 || v == 2 || v == 4 || v == 6))
         set("asioPair", (int)v);
     if (io.count("Driver"))
-        set("legacyDriver", io.at("Driver").substring(0, 64));
+        set("legacyDriver", io.at("Driver").substring(0, 512));
+    // Txt cũ có thể cho thang dB/tần số từng trường hợp lệ nhưng quan
+    // hệ không hợp lệ; chuẩn hóa như migrateLegacy trước khi validate.
+    juce::var normalized;
+    // migrateLegacy da validate ban chuan hoa; neu that bai thi giu
+    // nguyen loi do, khong validate lai ban chua chuan hoa de ghi de loi.
+    if (!migrateLegacy(out, normalized, error)) return false;
+    out = normalized;
     // Khong tu Run/phat o day; Main doc asio*/legacyDriver khi khai I-O.
-    return validate(out, error);
+    return true;
 }
+
+namespace {
+// Chuỗi số cũ phải parse trọn vẹn; không nhận tiền tố hợp lệ của
+// chuỗi hỏng như "--1" hay "1.2.3" thành số thật.
+bool parseStrictNumber(const juce::String& text, double& value) {
+    const auto s = text.trim().replace(",", ".");
+    if (s.isEmpty()) return false;
+    int i = 0;
+    if (s[i] == '+' || s[i] == '-') ++i;
+    bool digit = false;
+    while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+        digit = true; ++i;
+    }
+    if (i < s.length() && s[i] == '.') {
+        ++i;
+        while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+            digit = true; ++i;
+        }
+    }
+    if (!digit) return false;
+    if (i < s.length() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.length() && (s[i] == '+' || s[i] == '-')) ++i;
+        bool expDigit = false;
+        while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+            expDigit = true; ++i;
+        }
+        if (!expDigit) return false;
+    }
+    if (i != s.length()) return false;
+    value = s.getDoubleValue();
+    return std::isfinite(value);
+}
+
+void normalizeScale(juce::DynamicObject& obj, const juce::String& topKey,
+                    const juce::String& bottomKey,
+                    const juce::String& fMinKey,
+                    const juce::String& fMaxKey) {
+    auto num = [&](const juce::String& key, double& value) {
+        auto v = obj.getProperty(key);
+        if (!(v.isDouble() || v.isInt()) || !std::isfinite((double)v))
+            return false;
+        value = (double)v;
+        return true;
+    };
+    double rawTop = 0.0, rawBottom = 0.0, rawFMin = 0.0, rawFMax = 0.0;
+    // Chỉ chuẩn hóa giá trị số trong miền cũ/Main đã biết; chuỗi,
+    // NaN/inf hoặc số cực đoan giữ nguyên để validate từ chối.
+    if (num(topKey, rawTop) && num(bottomKey, rawBottom)
+        && rawTop >= -140.0 && rawTop <= 30.0
+        && rawBottom >= -160.0 && rawBottom <= 30.0) {
+        const double top = juce::jlimit(-60.0, 30.0, rawTop);
+        const double bottom = juce::jlimit(-140.0, top - 6.0, rawBottom);
+        obj.setProperty(topKey, top);
+        obj.setProperty(bottomKey, bottom);
+    }
+
+    if (!num(fMinKey, rawFMin) || !num(fMaxKey, rawFMax)
+        || rawFMin < 10.0 || rawFMin > 20000.0
+        || rawFMax < 20.0 || rawFMax > 40000.0)
+        return;
+    double fMin = juce::jmin(rawFMin, 19999.0);
+    double fMax = rawFMax;
+    if (fMax <= fMin * 2.0) {
+        fMax = juce::jmin(40000.0, fMin * 2.0 + juce::jmax(0.1, fMin * 0.001));
+        if (fMax <= fMin * 2.0) fMin = fMax / 2.0 - 0.1;
+    }
+    obj.setProperty(fMinKey, fMin);
+    obj.setProperty(fMaxKey, fMax);
+}
+} // namespace
 
 bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::String* error) {
     if (!root.isObject() || root.getDynamicObject() == nullptr) {
@@ -899,10 +970,53 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
             ++folders;
         obj->setProperty("dataFolderCount", folders);
     }
-    // Con lai cua 226 truong Main (suite=false, genMask=3, friendly
-    // rong, kenh Left/Right + cal/trim 0 + use, preset/config rong,
+    // Con lai cua truong Main (suite=false, genMask=3, friendly rong,
+    // 8 kenh vao/2 kenh ra + cal/trim 0 + use, preset/config rong,
     // tfMag 18/-18, tfSlotVisible, traceFolder=-1/traceArchived=false)
     // da duoc vong dien mac dinh o tren xu ly.
+
+    // Chuẩn hóa dạng cũ đã biết, không nới validate:
+    // - asioPair bool của Main cũ không chứa PairStart nên về 0;
+    //   số thực nguyên {0,2,4,6} thành số nguyên.
+    {
+        auto pair = obj->getProperty("asioPair");
+        if (pair.isBool()) obj->setProperty("asioPair", 0);
+        else if (pair.isDouble() && std::isfinite((double)pair)
+                 && (double)pair == (int)(double)pair)
+            obj->setProperty("asioPair", (int)(double)pair);
+    }
+    // - Tên kênh cũ tối đa 256: quá 64 thì về tên mặc định như Main
+    //   saveSettings, không cắt cụt âm thầm; quá 256 vẫn bị từ chối.
+    for (int i = 0; i < 8; ++i) {
+        const auto key = "inChanName" + juce::String(i);
+        auto v = obj->getProperty(key);
+        if (v.isString() && v.toString().length() > 64
+            && v.toString().length() <= 256)
+            obj->setProperty(key, "In" + juce::String(i + 1));
+    }
+    for (int i = 0; i < 2; ++i) {
+        const auto key = "outChanName" + juce::String(i);
+        auto v = obj->getProperty(key);
+        if (v.isString() && v.toString().length() > 64
+            && v.toString().length() <= 256)
+            obj->setProperty(key, i == 0 ? "Left" : "Right");
+        // Trim cũ -24..24: phần dương quá trần mới 12 được kẹp về 12;
+        // ngoài miền cũ vẫn để validate từ chối.
+        const auto trimKey = "trimDb" + juce::String(i);
+        auto trim = obj->getProperty(trimKey);
+        if ((trim.isDouble() || trim.isInt())
+            && std::isfinite((double)trim)
+            && (double)trim >= -24.0 && (double)trim <= 24.0)
+            obj->setProperty(trimKey,
+                             juce::jlimit(-60.0, 12.0, (double)trim));
+    }
+    // - Thang dB/tần số ui + preset về cùng miền validate/Main save.
+    normalizeScale(*obj, "uiDbTop", "uiDbBottom", "uiFMin", "uiFMax");
+    for (int i = 0; i < 9; ++i) {
+        const juce::String s(i);
+        normalizeScale(*obj, "presetDbTop" + s, "presetDbBottom" + s,
+                       "presetFMin" + s, "presetFMax" + s);
+    }
     // Settings cu chua tach Capture Spectrum/TF: capture cu deu la TF,
     // mau theo thu tu, offset 0 — giu nguyen du lieu, khong bao corrupt.
     int histN = juce::jlimit(0, CaptureStore::maxHistory,
@@ -916,9 +1030,33 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
         if (!obj->hasProperty("histOffset" + hs))
             obj->setProperty("histOffset" + hs, 0.0);
         if (!obj->hasProperty("histDelayMs" + hs))
-            obj->setProperty("histDelayMs" + hs, 0.0);
+            obj->setProperty("histDelayMs" + hs, juce::var()); // chưa biết, không bịa 0 ms
+        else {
+            auto delay = obj->getProperty("histDelayMs" + hs);
+            if (delay.isString()) {
+                if (delay.toString().trim().isEmpty())
+                    obj->setProperty("histDelayMs" + hs, juce::var());
+                else {
+                    double parsed = 0.0;
+                    if (parseStrictNumber(delay.toString(), parsed))
+                        obj->setProperty("histDelayMs" + hs, parsed);
+                }
+            }
+        }
         if (!obj->hasProperty("histStamp" + hs))
             obj->setProperty("histStamp" + hs, "");
+        else {
+            auto stamp = obj->getProperty("histStamp" + hs);
+            if (stamp.isInt() || stamp.isDouble()) {
+                const double n = (double)stamp;
+                if (std::isfinite(n) && n == std::floor(n)
+                    && std::abs(n) <= 9007199254740991.0)
+                    obj->setProperty("histStamp" + hs,
+                                     juce::String((juce::int64)n));
+                else if (std::isfinite(n))
+                    obj->setProperty("histStamp" + hs, juce::String(n, 6));
+            }
+        }
     }
     out = juce::var(obj);
     return validate(out, error);
@@ -1197,11 +1335,14 @@ static juce::var makeGoodSettings(int engines) {
     obj->setProperty("inChanName1", "Ref R");
     obj->setProperty("outChanName0", "Main L");
     obj->setProperty("outChanName1", "Main R");
+    obj->setProperty("inChanName7", "In 8 do");
     obj->setProperty("calOffsetCh0", 94.5);
     obj->setProperty("calOffsetCh1", 0.0);
-    obj->setProperty("trimDb0", -3.0);
-    obj->setProperty("trimDb1", 1.5);
+    obj->setProperty("calOffsetCh7", -1.25);
+    obj->setProperty("trimDb0", -60.0);
+    obj->setProperty("trimDb1", 12.0);
     obj->setProperty("inChanUse1", false);
+    obj->setProperty("inChanUse7", false);
     obj->setProperty("outChanUse1", false);
     obj->setProperty("outputPreset3", juce::String::fromUTF8("Preset sân khấu"));
     obj->setProperty("configName0", juce::String::fromUTF8("Cấu hình đo sub"));
@@ -1543,17 +1684,26 @@ bool settingsSelfTest(juce::String& log) {
         badPreset.getDynamicObject()->setProperty("presetDbTop0", -120.0);
         check(juce::String::fromUTF8("preset thang dB ngược bị từ chối"),
               !SettingsStore::validate(badPreset));
+        auto badUiScale = makeGoodSettings(2);
+        badUiScale.getDynamicObject()->setProperty("uiFMin", 19999.5);
+        badUiScale.getDynamicObject()->setProperty("uiFMax", 40000.0);
+        auto badPresetScale = makeGoodSettings(2);
+        badPresetScale.getDynamicObject()->setProperty("presetFMin0", 19999.5);
+        badPresetScale.getDynamicObject()->setProperty("presetFMax0", 40000.0);
+        check(juce::String::fromUTF8("ui/preset fMin trên 19999 bị từ chối"),
+              !SettingsStore::validate(badUiScale)
+                  && !SettingsStore::validate(badPresetScale));
     }
 
-    // ---- Doc dang Main ghi (+140 + dataFolderN): validate/luu/nap,
+    // ---- Doc dang Main ghi (532 + dataFolderN + 11*hist): validate/luu/nap,
     // lech thu muc/thua truong/sai khoang bi tu choi ----
     {
         auto mainShaped = makeGoodSettings(2);
         juce::String mainErr;
-        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (512+2 global+2 thư mục+22 lịch sử trường)"),
+        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (532+2 thư mục+22 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)
                   && mainShaped.getDynamicObject()->getProperties().size()
-                         == 286 + 226 + 2 + 2 + 11 * 2);
+                         == 532 + 2 + 11 * 2);
         check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
         auto mainLoaded = store.load();
         auto& mr = mainLoaded.root;
@@ -1568,7 +1718,11 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("nạp doc Main giữ kênh/cal/trim/use + preset/config"),
               mr.getProperty("inChanName1", "").toString() == "Ref R"
                   && (double)mr.getProperty("calOffsetCh0", 0) == 94.5
-                  && (double)mr.getProperty("trimDb1", 0) == 1.5
+                  && (double)mr.getProperty("trimDb0", 0) == -60.0
+                  && (double)mr.getProperty("trimDb1", 0) == 12.0
+                  && mr.getProperty("inChanName7", "").toString() == "In 8 do"
+                  && (double)mr.getProperty("calOffsetCh7", 0) == -1.25
+                  && !(bool)mr.getProperty("inChanUse7", true)
                   && !(bool)mr.getProperty("inChanUse1", true)
                   && mr.getProperty("outputPreset3", "").toString().isNotEmpty()
                   && (bool)mr.getProperty("configValid0", false)
@@ -1634,7 +1788,16 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("activeOutputPreset/configMode ngoài khoảng bị từ chối"),
               rangeBad("activeOutputPreset", 9) && rangeBad("configMode0", 3));
         check(juce::String::fromUTF8("calOffsetCh/trimDb ngoài khoảng bị từ chối"),
-              rangeBad("calOffsetCh0", 150.1) && rangeBad("trimDb0", -24.1));
+              rangeBad("calOffsetCh0", 150.1) && rangeBad("calOffsetCh7", -50.1)
+                  && rangeBad("trimDb0", -60.1) && rangeBad("trimDb1", 12.1));
+        check(juce::String::fromUTF8("tên kênh quá 64/asioPair bool bị từ chối ở validate"),
+              rangeBad("inChanName7", juce::String::repeatedString("x", 65))
+                  && rangeBad("outChanName1", juce::String::repeatedString("x", 65))
+                  && rangeBad("asioPair", true) && rangeBad("asioPair", 1));
+        check(juce::String::fromUTF8("histDelayMs chuỗi/histStamp số bị từ chối ở validate"),
+              rangeBad("histDelayMs0", "1.25")
+                  && rangeBad("histDelayMs0", "--1")
+                  && rangeBad("histStamp0", 123));
         check(juce::String::fromUTF8("dataFolderCount ngoài 0..32 bị từ chối"),
               rangeBad("dataFolderCount", 33) && rangeBad("dataFolderCount", -1));
         check(juce::String::fromUTF8("tfMag ngược/ngoài khoảng bị từ chối"),
@@ -1696,7 +1859,7 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("settings cũ giá trị sai khoảng vẫn bị từ chối chuyển đổi"),
               !SettingsStore::migrateLegacy(legacyBad, migOut));
 
-        // Settings cu truoc khi Main ghi +137 truong: go sach cac
+        // Settings cu truoc khi Main ghi truong moi: go sach cac
         // truong do (+ dataFolderN), migrate dien mac dinh, spec/tf
         // lay tu engines cu, du lieu cu (engines/Capture) giu nguyen.
         auto legacyMain = makeGoodSettings(3);
@@ -1706,10 +1869,14 @@ bool settingsSelfTest(juce::String& log) {
                           "showSpectroFrame", "showArchived", "tfMagTop", "tfMagBottom",
                           "dataFolderCount", "dataFolder0", "dataFolder1"})
             lmo->removeProperty(key);
+        for (int i = 0; i < 8; ++i) {
+            juce::String s(i);
+            for (auto* key : {"inChanName", "calOffsetCh", "inChanUse"})
+                lmo->removeProperty(juce::String(key) + s);
+        }
         for (int i = 0; i < 2; ++i) {
             juce::String s(i);
-            for (auto* key : {"inChanName", "outChanName", "calOffsetCh", "trimDb",
-                              "inChanUse", "outChanUse"})
+            for (auto* key : {"outChanName", "trimDb", "outChanUse"})
                 lmo->removeProperty(juce::String(key) + s);
         }
         for (int i = 0; i < 9; ++i) {
@@ -1725,10 +1892,10 @@ bool settingsSelfTest(juce::String& log) {
             lmo->removeProperty("traceFolder" + s);
             lmo->removeProperty("traceArchived" + s);
         }
-        check(juce::String::fromUTF8("settings cũ thiếu 137 trường Main không qua schema thẳng"),
+        check(juce::String::fromUTF8("settings cũ thiếu trường Main không qua schema thẳng"),
               !SettingsStore::validate(legacyMain));
         juce::var legacyMainOut;
-        check(juce::String::fromUTF8("settings cũ thiếu 137 trường Main chuyển đổi được"),
+        check(juce::String::fromUTF8("settings cũ thiếu trường Main chuyển đổi được"),
               SettingsStore::migrateLegacy(legacyMain, legacyMainOut)
                   && SettingsStore::validate(legacyMainOut));
         check(juce::String::fromUTF8("migrate spec/tfEngines lấy từ engines cũ, giữ Capture"),
@@ -1749,6 +1916,7 @@ bool settingsSelfTest(juce::String& log) {
                   && !(bool)legacyMainOut.getProperty("loopback", true));
         check(juce::String::fromUTF8("migrate mặc định kênh Left/Right/use/preset-config trống"),
               legacyMainOut.getProperty("inChanName0", "").toString() == "Left"
+                  && legacyMainOut.getProperty("inChanName7", "").toString() == "Ch 8"
                   && legacyMainOut.getProperty("outChanName1", "").toString() == "Right"
                   && (bool)legacyMainOut.getProperty("inChanUse0", false)
                   && (double)legacyMainOut.getProperty("calOffsetCh0", -1) == 0.0
@@ -1775,6 +1943,49 @@ bool settingsSelfTest(juce::String& log) {
         juce::var legacyFolderGapOut;
         check(juce::String::fromUTF8("migrate thư mục đứt quãng vẫn bị từ chối"),
               !SettingsStore::migrateLegacy(legacyFolderGap, legacyFolderGapOut));
+
+        // Dạng cũ đã biết được chuẩn hóa ở migrate, validate vẫn chặt.
+        auto legacyForms = makeGoodSettings(2);
+        auto* lfo = legacyForms.getDynamicObject();
+        lfo->setProperty("asioPair", true);
+        lfo->setProperty("inChanName7", juce::String::repeatedString("x", 80));
+        lfo->setProperty("outChanName1", juce::String::repeatedString("y", 80));
+        lfo->setProperty("trimDb1", 24.0);
+        lfo->setProperty("uiDbTop", -70.0);
+        lfo->setProperty("uiDbBottom", -150.0);
+        lfo->setProperty("uiFMin", 20000.0);
+        lfo->setProperty("uiFMax", 40000.0);
+        lfo->setProperty("presetFMin0", 19999.5);
+        lfo->setProperty("presetFMax0", 40000.0);
+        lfo->setProperty("presetDbTop0", 30.0);
+        lfo->setProperty("presetDbBottom0", 29.0);
+        lfo->setProperty("histDelayMs0", "1,25");
+        lfo->setProperty("histStamp0", 123456);
+        lfo->removeProperty("histDelayMs1");
+        juce::var legacyFormsOut;
+        check(juce::String::fromUTF8("migrate asioPair bool/tên kênh/trim/thang/hist dạng cũ"),
+              SettingsStore::migrateLegacy(legacyForms, legacyFormsOut)
+                  && SettingsStore::validate(legacyFormsOut)
+                  && (int)legacyFormsOut.getProperty("asioPair", -1) == 0
+                  && legacyFormsOut.getProperty("inChanName7", "").toString() == "In8"
+                  && legacyFormsOut.getProperty("outChanName1", "").toString() == "Right"
+                  && (double)legacyFormsOut.getProperty("trimDb1", 0) == 12.0
+                  && (double)legacyFormsOut.getProperty("uiDbTop", 0) == -60.0
+                  && (double)legacyFormsOut.getProperty("uiDbBottom", 0) == -140.0
+                  && (double)legacyFormsOut.getProperty("uiFMin", 0) == 19999.0
+                  && (double)legacyFormsOut.getProperty("uiFMax", 0)
+                         > (double)legacyFormsOut.getProperty("uiFMin", 0) * 2.0
+                  && (double)legacyFormsOut.getProperty("presetFMin0", 0) == 19999.0
+                  && (double)legacyFormsOut.getProperty("presetDbTop0", 0) == 30.0
+                  && (double)legacyFormsOut.getProperty("presetDbBottom0", 0) == 24.0
+                  && (double)legacyFormsOut.getProperty("histDelayMs0", 0) == 1.25
+                  && legacyFormsOut.getProperty("histStamp0", "").toString() == "123456"
+                  && legacyFormsOut.getProperty("histDelayMs1", juce::var(1)).isVoid());
+        auto legacyBadDelay = makeGoodSettings(2);
+        legacyBadDelay.getDynamicObject()->setProperty("histDelayMs0", "--1");
+        juce::var legacyBadDelayOut;
+        check(juce::String::fromUTF8("migrate histDelayMs chuỗi hỏng vẫn bị từ chối"),
+              !SettingsStore::migrateLegacy(legacyBadDelay, legacyBadDelayOut));
     }
 
     // ---- Hieu nang compute don gian (so do tren may chay selftest) ----

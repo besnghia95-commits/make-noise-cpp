@@ -21,23 +21,44 @@ bool SplCalState::load(const juce::File& f) {
         bool has=o->hasProperty("calibrated" + s) && o->hasProperty("offsetDb" + s)
             && o->hasProperty("targetDb" + s);
         if (!has) { if (i < 2) return corrupt(); continue; } // file cu 2 kenh
-        calibrated[i] = (bool)o->getProperty("calibrated" + s);
-        targetDb[i] = (double)o->getProperty("targetDb" + s);
-        offsetDb[i] = (double)o->getProperty("offsetDb" + s);
-        dateIso[i] = o->getProperty("dateIso" + s).toString();
-        deviceKey[i] = o->getProperty("deviceKey" + s).toString();
+        auto calibratedValue = o->getProperty("calibrated" + s);
+        auto targetValue = o->getProperty("targetDb" + s);
+        auto offsetValue = o->getProperty("offsetDb" + s);
+        auto dateValue = o->getProperty("dateIso" + s);
+        auto deviceValue = o->getProperty("deviceKey" + s);
+        bool typesOk = calibratedValue.isBool()
+            && (targetValue.isDouble() || targetValue.isInt())
+            && (offsetValue.isDouble() || offsetValue.isInt())
+            && (!o->hasProperty("dateIso" + s) || dateValue.isString())
+            && (!o->hasProperty("deviceKey" + s) || deviceValue.isString());
+        if (!typesOk) continue;
+        calibrated[i] = (bool)calibratedValue;
+        targetDb[i] = (double)targetValue;
+        offsetDb[i] = (double)offsetValue;
+        dateIso[i] = dateValue.toString();
+        deviceKey[i] = deviceValue.toString();
         // Bien: target chi 94/114, offset huu han trong -50..150,
         // calibrated phai co khoa thiet bi + ngay; thieu la bo calibrated
         // (file ban cu chua co khoa thi hieu chuan lai, khong tu tin).
         if ((targetDb[i] != 94.0 && targetDb[i] != 114.0)
             || !std::isfinite(offsetDb[i])
-            || offsetDb[i] < -50.0 || offsetDb[i] > 150.0
-            || deviceKey[i].isEmpty() || dateIso[i].isEmpty())
+            || offsetDb[i] < -50.0 || offsetDb[i] > 150.0) {
+            calibrated[i] = false; targetDb[i] = 94; offsetDb[i] = 0;
+            dateIso[i] = {}; deviceKey[i] = {};
+        } else if (deviceKey[i].isEmpty() || dateIso[i].isEmpty()) {
             calibrated[i] = false;
+        }
     }
     return true;
 }
 bool SplCalState::save(const juce::File& f) const {
+    for (int i = 0; i < 8; ++i) {
+        if ((targetDb[i] != 94.0 && targetDb[i] != 114.0)
+            || !std::isfinite(offsetDb[i])
+            || offsetDb[i] < -50.0 || offsetDb[i] > 150.0
+            || (calibrated[i] && (dateIso[i].isEmpty() || deviceKey[i].isEmpty())))
+            return false;
+    }
     auto* o = new juce::DynamicObject();
     for (int i = 0; i < 8; ++i) {
         auto s = juce::String(i);
@@ -53,6 +74,16 @@ bool SplCalState::save(const juce::File& f) const {
     // Kiem tra lai truoc khi thay file that.
     SplCalState back;
     if (!back.load(tmp)) { tmp.deleteFile(); return false; }
+    for (int i = 0; i < 8; ++i) {
+        if (back.calibrated[i] != calibrated[i]
+            || back.targetDb[i] != targetDb[i]
+            || std::abs(back.offsetDb[i] - offsetDb[i]) > 1e-9
+            || back.dateIso[i] != dateIso[i]
+            || back.deviceKey[i] != deviceKey[i]) {
+            tmp.deleteFile();
+            return false;
+        }
+    }
     return tmp.moveFileTo(f);
 }
 namespace {
@@ -255,11 +286,28 @@ bool splCalibratorSelfTest(juce::String& log) {
           && f.getSiblingFile("spl-calibration.corrupt.json").existsAsFile(),
           "file hong: bo calibrated, giu .corrupt.json");
       f.getSiblingFile("spl-calibration.corrupt.json").deleteFile();
+      SplCalState valid; valid.calibrated[0] = true; valid.offsetDb[0] = 114.0;
+      valid.dateIso[0] = "2026-12-28T00:00:00";
+      valid.deviceKey[0] = "ASIO|dev|48000|0";
+      bool validSaved = valid.save(f);
+      auto validText = f.loadFileAsString();
       SplCalState old; old.calibrated[0] = true; old.offsetDb[0] = 999.0;
       old.dateIso[0] = "2026-12-28T00:00:00"; // khong deviceKey, offset ngoai bien
-      old.save(f); SplCalState back2; back2.load(f);
-      chk(!back2.calibrated[0] && !back2.calibratedFor(0, "ASIO|dev|48000|0"),
-          "thieu khoa thiet bi/offset ngoai bien bo calibrated");
+      bool invalidSaved = old.save(f);
+      SplCalState back2; bool back2Loaded = back2.load(f);
+      chk(validSaved && !invalidSaved && f.loadFileAsString() == validText
+              && back2Loaded && back2.calibratedFor(0, "ASIO|dev|48000|0"),
+          "save calibrated khong khoa/offset ngoai bien bi tu choi, giu file cu");
+      f.replaceWithText(
+          "{\"calibrated0\":\"true\",\"targetDb0\":\"94\",\"offsetDb0\":\"120\","
+          "\"dateIso0\":\"2026-12-28T00:00:00\",\"deviceKey0\":\"ASIO|dev|48000|0\","
+          "\"calibrated1\":true,\"targetDb1\":114,\"offsetDb1\":120.5,"
+          "\"dateIso1\":\"2026-12-28T00:00:00\",\"deviceKey1\":\"ASIO|dev|48000|1\"}");
+      SplCalState typed; bool typedLoaded = typed.load(f);
+      chk(typedLoaded && !typed.calibrated[0] && typed.targetDb[0] == 94.0
+              && typed.offsetDb[0] == 0.0 && typed.deviceKey[0].isEmpty()
+              && typed.calibratedFor(1, "ASIO|dev|48000|1"),
+          "load khong ep kieu chuoi thanh calibrated/target/offset");
       f.deleteFile(); }
     // Apply-lock: doi device/kenh sau khi do thi khong duoc luu
     chk(calApplyAllowed("ASIO|umc|48000|0", "ASIO|umc|48000|0", 0, 0)
