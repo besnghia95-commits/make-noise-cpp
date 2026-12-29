@@ -2471,6 +2471,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  genLevelEditor.setFont(juce::FontOptions("Segoe UI",14.0f,juce::Font::bold));
  genLevelEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("-48 dB"),juce::Colours::grey); genLevelEditor.setTooltip(juce::String::fromUTF8("Mức phát RMS (dBFS): bấm vào sửa số, Enter áp dụng, mặc định -48 dB, tự tăng dần, giới hạn mức yêu cầu -60 đến 0 dB; nhãn dưới hiện RMS thật sau crest để peak không xén"));
  genLevelEditor.onReturnKey=applyGen; genLevelEditor.onFocusLost=applyGen;
+ genTrimEditor.setText("0 dB",juce::dontSendNotification);genTrimEditor.setTooltip(juce::String::fromUTF8("Trim đầu ra (dB): sửa số, Enter áp ngay cả hai kênh"));
+ auto applyTrim=[this]{double v=genTrimEditor.getText().getDoubleValue();if(!std::isfinite(v))v=0;v=juce::jlimit(-60.0,12.0,v);for(int i=0;i<2;++i)engine.setOutputTrimDb(i,v);genTrimEditor.setText(juce::String(v,1)+" dB",juce::dontSendNotification);};
+ genTrimEditor.onReturnKey=applyTrim;genTrimEditor.onFocusLost=applyTrim;
  genPlayButton.setButtonText(juce::String::fromUTF8("Phát bộ phát"));
  genPlayButton.onClick=[this,applyGen]{invalidateGenPending();
   if(engine.pinkEnabled()){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());updateButtons();repaintPanels();return;}
@@ -2777,7 +2780,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   vp->getVerticalScrollBar().setColour(juce::ScrollBar::trackColourId,juce::Colour(0xff3a4147));} // run136: thanh cuon doc ro, khong cuon ngang
  dataTitle.setText("Data",juce::dontSendNotification);ctrlTitle.setText("Ctrl",juce::dontSendNotification);
  for(auto*c:{(juce::Component*)&dataTitle,(juce::Component*)&captureIdxBox,(juce::Component*)&captureHideButton,(juce::Component*)&captureLastButton,(juce::Component*)&captureClearButton,(juce::Component*)&status})dataContent.addAndMakeVisible(c);
- for(auto*c:{(juce::Component*)&ctrlTitle,(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,(juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&captureAllButton,(juce::Component*)&engineBox,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox,(juce::Component*)&genBox,(juce::Component*)&genFreqEditor,(juce::Component*)&genLevelEditor,(juce::Component*)&genPlayButton,(juce::Component*)&genWavButton,(juce::Component*)&genLabel,(juce::Component*)&polarityButton,(juce::Component*)&autoPeqButton,(juce::Component*)&subBox,(juce::Component*)&subMapButton,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfLabel,(juce::Component*)&splLabel})ctrlContent.addAndMakeVisible(c);
+ for(auto*c:{(juce::Component*)&ctrlTitle,(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton,(juce::Component*)&startButton,(juce::Component*)&stopButton,(juce::Component*)&pinkButton,(juce::Component*)&pink24Button,(juce::Component*)&analyzeButton,(juce::Component*)&goldenButton,(juce::Component*)&peakResetButton,(juce::Component*)&findDelayButton,(juce::Component*)&captureTFButton,(juce::Component*)&captureAllButton,(juce::Component*)&engineBox,(juce::Component*)&tfSelBox,(juce::Component*)&tfAvgBox,(juce::Component*)&tfEnableButton,(juce::Component*)&tfDelayBox,(juce::Component*)&tfDelaySlider,(juce::Component*)&tfNameEditor,(juce::Component*)&specNameEditor,(juce::Component*)&tfColorBox,(juce::Component*)&tfDeviceBox,(juce::Component*)&specWeightBox,(juce::Component*)&specAvgBox,(juce::Component*)&fftBox,(juce::Component*)&tfChanBox,(juce::Component*)&genBox,(juce::Component*)&genFreqEditor,(juce::Component*)&genLevelEditor,(juce::Component*)&genTrimEditor,(juce::Component*)&genPlayButton,(juce::Component*)&genWavButton,(juce::Component*)&genLabel,(juce::Component*)&polarityButton,(juce::Component*)&autoPeqButton,(juce::Component*)&subBox,(juce::Component*)&subMapButton,(juce::Component*)&giaoThoaButton,(juce::Component*)&tfLabel,(juce::Component*)&splLabel})ctrlContent.addAndMakeVisible(c);
  for(auto*parent:{&dataContent,&ctrlContent})for(int i=0;i<parent->getNumChildComponents();++i){auto*c=parent->getChildComponent(i);
   if(auto*b=dynamic_cast<juce::TextButton*>(c)){b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
   if(auto*l=dynamic_cast<juce::Label*>(c)){l->setColour(juce::Label::textColourId,juce::Colours::white);l->setJustificationType(juce::Justification::centredLeft);l->setMinimumHorizontalScale(0.6f);}
@@ -4480,7 +4483,7 @@ void MainComponent::showIoConfig(int initialTab,bool demoTicked){
     double effNewTrim=mn::effectiveTrimDbForActualRmsCapped(actualRms,trimCrest,newTrim,holdOut);
     // Vuong: tang Trim vuot tran Vuong rieng cung canh bao, bat ke
     // tran RMS chung (Pink) da xac nhan cao hon.
-    for(int i=0;i<2;++i)engine.setOutputTrimDb(i,s.trim[i]);}
+    for(int i=0;i<2;++i)engine.setOutputTrimDb(i,s.trim[i]);genTrimEditor.setText(juce::String(engine.outputTrimDb(0),1)+" dB",juce::dontSendNotification);}
   for(int i=0;i<8;++i){inChanName[i]=s.inChanName[i];calOffsetCh[i]=s.cal[i];inChanUse[i]=s.inUse[i];}
   for(int i=0;i<2;++i){outChanName[i]=s.outChanName[i];outChanUse[i]=s.outUse[i];}
   {int m=0;for(int k=0;k<8;++k)if(inChanUse[k])m|=1<<k;engine.setChannelUseMask8(m,(outChanUse[0]?1:0)|(outChanUse[1]?2:0));}
@@ -4640,7 +4643,7 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
   inChanUse[i]=(bool)dev.getProperty("inChanUse"+s,true);
   if(i<2)outChanUse[i]=(bool)dev.getProperty("outChanUse"+s,true);
   calOffsetCh[i]=juce::jlimit(-50.0,150.0,(double)dev.getProperty("calOffsetCh"+s,0.0));
-  if(i<2)engine.setOutputTrimDb(i,(double)dev.getProperty("trimDb"+s,0.0));}
+  if(i<2)engine.setOutputTrimDb(i,(double)dev.getProperty("trimDb"+s,0.0));genTrimEditor.setText(juce::String(engine.outputTrimDb(0),1)+" dB",juce::dontSendNotification);}
  {int m=0;for(int k=0;k<8;++k)if(inChanUse[k])m|=1<<k;engine.setChannelUseMask8(m,(outChanUse[0]?1:0)|(outChanUse[1]?2:0));}
  for(int i=0;i<9;++i)outputPresetNames[i]=dev.getProperty("outputPreset"+juce::String(i),"").toString();
  // Xoa chon cu + bat incomplete truoc refresh: thiet bi snapshot bi mat
@@ -5612,7 +5615,7 @@ void MainComponent::resized(){
   ctrlReadout.setFont(juce::FontOptions("Segoe UI",20.0f,juce::Font::bold));
   ctrlReadout.setJustificationType(juce::Justification::centred);
  stack(dataContent,dataW,{{&dataTitle,30},{&groupLabels[0],26},{&sessionLabel,28},{&traceTreeLabel,150},{&dataMenuButton,38},{&searchEditor,38},{&searchLabel,24},{&captureIdxBox,40},{&captureHideButton,42},{&captureLastButton,42},{&captureClearButton,46}});
- stack(ctrlContent,ctrlW,{{&ctrlTitle,30},{&groupLabels[1],26},{&modeButtons[0],38},{&ctrlReadout,68},{&specAvgBox,38},{&startButton,ctrlW<216?86:40},{&tfChanBox,38},{&engineBox,38},{&genBox,38},{&genFreqEditor,38},{&genLevelEditor,38},{&genPlayButton,40},{&peakHoldButton,38},
+ stack(ctrlContent,ctrlW,{{&ctrlTitle,30},{&groupLabels[1],26},{&modeButtons[0],38},{&ctrlReadout,68},{&specAvgBox,38},{&startButton,ctrlW<216?86:40},{&tfChanBox,38},{&engineBox,38},{&genBox,38},{&genFreqEditor,38},{&genLevelEditor,38},{&genTrimEditor,38},{&genPlayButton,40},{&peakHoldButton,38},
  {&groupLabels[2],26},{&backendBox,38},{&inputBox,48},{&outputBox,48},{&rateBox,38},{&bufferBox,38},{&refreshButton,42},{&openButton,40},
  {&groupLabels[3],26},{&pinkButton,46},{&pink24Button,56},{&analyzeButton,46},{&goldenButton,42},{&genWavButton,40},{&genLabel,62},{&polarityButton,46},
  {&groupLabels[4],26},{&autoPeqButton,40},{&subBox,38},{&subMapButton,46},{&giaoThoaButton,52},
@@ -6052,7 +6055,7 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
   inChanUse[i]=(bool)v.getProperty("inChanUse"+juce::String(i),true);
   if(i<2)outChanUse[i]=(bool)v.getProperty("outChanUse"+juce::String(i),true);}
  {int m=0;for(int k=0;k<8;++k)if(inChanUse[k])m|=1<<k;engine.setChannelUseMask8(m,(outChanUse[0]?1:0)|(outChanUse[1]?2:0));}
- splMeter.calOffset=calOffsetCh[0];
+ genTrimEditor.setText(juce::String(engine.outputTrimDb(0),1)+" dB",juce::dontSendNotification);splMeter.calOffset=calOffsetCh[0];
  for(int i=0;i<9;++i){outputPresetNames[i]=v.getProperty("outputPreset"+juce::String(i),"").toString();configNames[i]=v.getProperty("configName"+juce::String(i),"").toString();configValid[i]=(bool)v.getProperty("configValid"+juce::String(i),false);configMode[i]=(int)v.getProperty("configMode"+juce::String(i),0);configTf[i]=(bool)v.getProperty("configTf"+juce::String(i),false);}
  octBox.setSelectedId((int)v.getProperty("oct",1),juce::dontSendNotification);
  if(!(bool)v.getProperty("suiteSpectrumV2",false)){

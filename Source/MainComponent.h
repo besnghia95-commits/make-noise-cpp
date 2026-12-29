@@ -189,7 +189,7 @@ private:
  double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;
  std::vector<double> irCache; double splLeqEnergy=0; long splLeqCount=0; double splPeakA=-120;
  // Giai doan 5 controls
- juce::TextEditor genFreqEditor,genLevelEditor,calOffsetEditor,scopeTrigEditor;
+ juce::TextEditor genFreqEditor,genLevelEditor,genTrimEditor,calOffsetEditor,scopeTrigEditor;
  juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;

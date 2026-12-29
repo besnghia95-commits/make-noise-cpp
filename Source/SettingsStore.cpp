@@ -399,11 +399,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
     // + 9 trường/trace lịch sử.
-    int expected = 286 + 226 + dataFolderCount + 11 * hist; // +histDelayMs+histStamp/trace // +4 ASIO/Driver +82 Ui/engine v0630
-    // CI237: doc tot Main co them 2 truong (538) so voi schema cu (536);
-    // nhan ca hai muc, truong la thu 539 van bi tu choi.
-    if (obj->getProperties().size() != expected
-        && obj->getProperties().size() != expected + 2)
+    // +2 truong global CaptureStore::writeTo: sessionTraces +
+    // captureHistorySize (CI237: doc tot 538 = 512+2+2 thu muc+22 hist).
+    int expected = 286 + 226 + 2 + dataFolderCount + 11 * hist;
+    if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
     return true;

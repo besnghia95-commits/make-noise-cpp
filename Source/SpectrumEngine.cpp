@@ -232,15 +232,15 @@ std::string SpectrumEngine::goldenSelfTest(){
 }
 }
 
-double feedbackNotchDb(double promDb){
+double spectrumFeedbackNotchDb(double promDb){
  if(promDb>15.0) return -12.0;
  if(promDb>=12.0) return -9.0;
  if(promDb>=9.0) return -6.0;
  return 0.0;
 }
-std::vector<FeedbackPoint> FeedbackDetector::update(
+std::vector<SpectrumFeedbackPoint> SpectrumFeedbackDetector::update(
  const SpectrumFrame& fr,double dtSec){
- std::vector<FeedbackPoint> cand;
+ std::vector<SpectrumFeedbackPoint> cand;
  size_t n=std::min(fr.centerHz.size(),fr.bandDb.size());
  for(size_t i=1;i+1<n;i++){
   double f=fr.centerHz[i],m=fr.bandDb[i];
@@ -253,13 +253,13 @@ std::vector<FeedbackPoint> FeedbackDetector::update(
   if(cnt<4) continue;
   double prom=m-base/cnt;
   if(prom>=9.0&&m>=fr.bandDb[i-1]&&m>=fr.bandDb[i+1])
-   cand.push_back({f,prom,m,feedbackNotchDb(prom),16.0});
+   cand.push_back({f,prom,m,spectrumFeedbackNotchDb(prom),16.0});
  }
  std::sort(cand.begin(),cand.end(),
-  [](const FeedbackPoint&a,const FeedbackPoint&b){return a.promDb>b.promDb;});
+  [](const SpectrumFeedbackPoint&a,const SpectrumFeedbackPoint&b){return a.promDb>b.promDb;});
  if(cand.size()>5)cand.resize(5);
  std::vector<std::pair<double,double>> next;
- std::vector<FeedbackPoint> out;
+ std::vector<SpectrumFeedbackPoint> out;
  for(auto&c:cand){
   double held=dtSec;
   for(auto&e:hold_) if(std::abs(std::log2(e.first/c.hz))<0.1) held+=e.second;
