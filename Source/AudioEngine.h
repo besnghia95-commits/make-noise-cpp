@@ -102,10 +102,10 @@ public:
  struct SweepRecord{std::vector<float> mea,ref;int count=0;double sampleRate=48000;int engine=0;bool valid=false;double meaRmsDb=-120,refRmsDb=-120;juce::String error;};
  // Ghi Mea/Ref Quet 10s: cap phat truoc o UI thread (12s), callback
  // chi ghi mau+tang count, khong cap phat/khoa/UI/file.
- bool startSweepRecord(int idx){cancelSweepRecord();int ps=config.pairStart;auto&st=tfSettings[idx&3];
-  recMeaCh=ps+(st.meaCh?1:0);recRefCh=ps+(st.refCh?1:0);recEngine=idx&3;
+ bool startSweepRecord(int idx){cancelSweepRecord();auto&st=tfSettings[idx&3];
+  recMeaCh=st.meaCh;recRefCh=st.refCh;recEngine=idx&3;
   double sr=config.sampleRate;recSampleRate=sr;
-  if(!std::isfinite(sr)||sr<8000||sr>384000||ps<0||recMeaCh==recRefCh||recMeaCh>=actualInputChannels.load()||recRefCh>=actualInputChannels.load()||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)){recording=false;recCount=0;return false;}
+  if(!std::isfinite(sr)||sr<8000||sr>384000||recMeaCh<0||recMeaCh>7||recRefCh<0||recRefCh>7||recMeaCh==recRefCh||recMeaCh>=actualInputChannels.load()||recRefCh>=actualInputChannels.load()||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)){recording=false;recCount=0;return false;}
   recMea.assign((size_t)(12*sr),0.0f);recRef.assign((size_t)(12*sr),0.0f);
   recCount=0;recording=true;return true;}
  void cancelSweepRecord(){recording=false;while(recInFlight.load()>0)std::this_thread::yield();recCount=0;}
@@ -179,13 +179,15 @@ public:
  // TF chi hop le khi co 2 kenh vao that va Mea!=Ref; mono/Mea==Ref
  // tra frame invalid thay vi Mag 0dB/Coh 100% gia tao.
  bool tfUsable(int idx=0) const{
-   auto&st=tfSettings[idx&3]; int mea=config.pairStart+(st.meaCh?1:0),ref=config.pairStart+(st.refCh?1:0);
+   auto&st=tfSettings[idx&3]; int mea=st.meaCh,ref=st.refCh;
    // TF live chi khi dang chay that, da co callback stereo, thiet bi
    // chua mat, va ca Mea lan Ref deu tick Use. Stop/Close/rut USB/
    // bo tick -> frame cu khong con usable (khong ve nhu live).
    return streamRunning.load()&&seenCallback.load()
-     &&config.pairStart>=0&&config.pairStart+1<actualInputChannels.load()&&!(backend&&backend->deviceLost())
-     &&mea!=ref&&(inUseMask.load()>>mea&1)&&(inUseMask.load()>>ref&1);}
+     &&!(backend&&backend->deviceLost())
+     &&mea>=0&&mea<=7&&ref>=0&&ref<=7&&mea!=ref
+     &&mea<actualInputChannels.load()&&ref<actualInputChannels.load()
+     &&(inUseMask.load()>>mea&1)&&(inUseMask.load()>>ref&1);}
  // Doi cap kenh Mea/Ref: reset EMA TFEngine neu cap that su doi.
  void setTfChannels(int idx,int mea,int ref);
  void resetTfAverage(int idx){tfEngines[idx&3].reset();}
@@ -210,7 +212,7 @@ private:
  friend bool audioBackendSelfTest(juce::String&);
  void process(const float*,const float*,float*,float*,int,double,int,bool discontinuity=false);
  // Da kenh that In1..In8: Spectrum dung specChan tuyet doi,
- // TF Mea/Ref = pairStart+meaCh/refCh, thieu kenh khong do.
+ // TF Mea/Ref = meaCh/refCh tuyet doi 0..7, thieu kenh khong do.
  void processMulti(const float* const* ins,int inCount,float* outL,float* outR,
                    int frames,double timestampSec,bool discontinuity=false);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;

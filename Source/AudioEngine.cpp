@@ -137,7 +137,7 @@ void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
 LiveIrResult AudioEngine::liveIr(int idx){
  return tfUsable(idx)?tfEngines[idx&3].liveIr():LiveIrResult{};}
 void AudioEngine::setTfChannels(int idx,int mea,int ref){
- auto&st=tfSettings[idx&3]; mea=mea?1:0; ref=ref?1:0;
+ auto&st=tfSettings[idx&3]; mea=juce::jlimit(0,7,mea); ref=juce::jlimit(0,7,ref);if(mea==ref)return;
  if(st.meaCh!=mea||st.refCh!=ref){st.meaCh=mea;st.refCh=ref;
   // Chi tang generation: audio thread reset TFEngine truoc block
   // dau tien cua cap kenh moi, tranh race fill ring/EMA tu UI.
@@ -153,9 +153,9 @@ void AudioEngine::tfPair(int idx,TFFrame& mag,TFFrame& phase){
  tfEngines[idx&3].computePair(st.bandsPerOctave,st.phaseBandsPerOctave,
                               st.delayMs,st.avgDepth,mag,phase);}
 LoopbackResult AudioEngine::analyzeLoopback(){
- if(pairMissing()){LoopbackResult r; r.summary=juce::String::fromUTF8("Thiếu cặp Mea/Ref (pairStart vượt số kênh vào thật): không phân tích loopback/TF"); return r;}
+ if(pairMissing()){LoopbackResult r; r.summary=juce::String::fromUTF8("Thiếu cặp L/R theo pairStart (vượt số kênh vào thật): không phân tích loopback cặp L/R đó"); return r;}
  if(inputIsMono()){LoopbackResult r;
-  r.summary=juce::String::fromUTF8("Thiết bị thu mono (1 kênh): không có Ref riêng nên không phân tích loopback/TF — chọn soundcard 2 kênh vào, Mea và Ref khác kênh");
+  r.summary=juce::String::fromUTF8("Thiết bị thu mono (1 kênh): không phân tích loopback cặp L/R — chọn soundcard 2 kênh vào");
   return r;}
  return analyzer.analyze();}
 
@@ -189,9 +189,9 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
    for(int k=0;k<m;++k){recMea[(size_t)pos+k]=ins[recMeaCh][off+k];recRef[(size_t)pos+k]=ins[recRefCh][off+k];}
    recCount=pos+m;}recInFlight.fetch_sub(1);
   for(int i=0;i<nt;++i){
-   int mea=ps+(tfSettings[i].meaCh?1:0);
-   int ref=ps+(tfSettings[i].refCh?1:0);
-   if(mea==ref||mea<0||ref<0||mea>=inCount||ref>=inCount) continue;
+   int mea=tfSettings[i].meaCh;
+   int ref=tfSettings[i].refCh;
+   if(mea==ref||mea<0||ref<0||mea>7||ref>7||mea>=inCount||ref>=inCount) continue;
    if(ins[mea]&&ins[ref]&&(inUseMask.load()>>mea&1)&&(inUseMask.load()>>ref&1)) tfEngines[i].push(ins[mea]+off,ins[ref]+off,n);
   }
  }
@@ -205,9 +205,9 @@ juce::String AudioEngine::status() const{
   s+=juce::String::fromUTF8(" | timestamp xrun=")
     +juce::String((juce::int64)tsXruns.load());
  if(pairMissing())
-  s+=juce::String::fromUTF8(" | thiếu cặp Mea/Ref: pairStart=")+juce::String(config.pairStart)
+  s+=juce::String::fromUTF8(" | thiếu cặp L/R: pairStart=")+juce::String(config.pairStart)
     +juce::String::fromUTF8(" nhưng chỉ có ")+juce::String(actualInputChannels.load())
-    +juce::String::fromUTF8(" kênh vào thật — không đo TF");
+    +juce::String::fromUTF8(" kênh vào thật — meter/scope/loopback cặp L/R đó không có dữ liệu");
  else if(inputIsMono())
   s+=juce::String::fromUTF8(" | thu mono 1 kênh (TF cần Mea+Ref 2 kênh)");
  return s;}
@@ -321,8 +321,8 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
    if(ch<0||ch>=actualInputChannels.load()) continue; // thieu kenh: khong do, khong lay R gia
    spectrumEngines[i].push(ch?r:l,n);}
   if(stereo&&!multiDownstream.load()) for(int i=0;i<nt;++i){
-   int mea=tfSettings[i].meaCh?1:0,ref=tfSettings[i].refCh?1:0;
-   if(mea==ref) continue; // Mea==Ref: TF khong nhan du lieu gia
+   int mea=tfSettings[i].meaCh,ref=tfSettings[i].refCh;
+   if(!((mea==0&&ref==1)||(mea==1&&ref==0))) continue;
    tfEngines[i].push(mea?r:l,ref?r:l,n);}
  };
  if(!inputBad){
@@ -906,7 +906,17 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Ghi Mea/Ref dung count/thu tu"),rec.count==4800&&rec.mea[0]==0.1f&&rec.ref[0]==0.2f&&!rec.valid);
   g.startSweepRecord(0);g.cancelSweepRecord();
   check(U("Ghi Mea/Ref huy xoa count"),g.stopSweepRecord().count==0);
-  g.config.pairStart=5;check(U("Ghi Mea/Ref thieu cap tu choi"),!g.startSweepRecord(0));g.config.pairStart=0;
+  g.config.pairStart=5;check(U("Ghi Mea/Ref pairStart khong chan kenh tuyet doi"),g.startSweepRecord(0));g.cancelSweepRecord();g.config.pairStart=0;
+  g.tfSettings[0].meaCh=2;g.tfSettings[0].refCh=3;g.actualInputChannels=4;g.setChannelUseMask8(0x0c,3);
+  check(U("Ghi Mea3/Ref4 bat dau"),g.startSweepRecord(0));
+  {std::vector<float> c0(4800,0.01f),c1(4800,0.02f),c2(4800,0.3f),c3(4800,0.4f),x(4800),y(4800);
+   const float* ii[4]={c0.data(),c1.data(),c2.data(),c3.data()};
+   g.processMulti(ii,4,x.data(),y.data(),4800,0.0);auto rr=g.stopSweepRecord();
+   check(U("Ghi Mea3/Ref4 dung In3/In4"),rr.count==4800&&rr.mea[0]==0.3f&&rr.ref[0]==0.4f);}
+  g.actualInputChannels=3;check(U("Ghi kenh vuot actual tu choi"),!g.startSweepRecord(0));g.actualInputChannels=4;
+  g.tfSettings[0].meaCh=8;check(U("Ghi kenh >7 tu choi"),!g.startSweepRecord(0));g.tfSettings[0].meaCh=2;
+  g.setChannelUseMask8(0x04,3);check(U("Ghi Ref tat Use tu choi"),!g.startSweepRecord(0));
+  g.tfSettings[0].meaCh=0;g.tfSettings[0].refCh=1;g.actualInputChannels=2;g.setChannelUseMask8(3,3);
   g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=1;check(U("Ghi Mea/Ref cung kenh tu choi"),!g.startSweepRecord(0));
   g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=0;g.setChannelUseMask8(3,3);
   check(U("Ghi Mea/Ref dao kenh bat dau"),g.startSweepRecord(0));
@@ -921,7 +931,14 @@ bool audioBackendSelfTest(juce::String& log){
    check(U("Ghi Mea/Ref tran 12s + Ref yeu gate"),rr.count==576000&&!rr.valid&&rr.mea.back()==0.3f);}
   g.actualInputChannels=2;g.startSweepRecord(0);{std::vector<float> a(480000,0.00001f),b(480000,0.2f),x(480000),y(480000);const float* ii[2]={a.data(),b.data()};
    g.processMulti(ii,2,x.data(),y.data(),480000,0.0);check(U("Ghi Mea yeu gate"),!g.stopSweepRecord().valid);}
-  g.actualInputChannels=2;g.startSweepRecord(0);g.close();check(U("Ghi Mea/Ref close xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);}
+  g.actualInputChannels=2;g.startSweepRecord(0);g.close();check(U("Ghi Mea/Ref close xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);
+  g.config.pairStart=6;g.actualInputChannels=4;g.tfSettings[0].meaCh=2;g.tfSettings[0].refCh=3;
+  g.setChannelUseMask8(0x0c,3);g.streamRunning=true;g.seenCallback=true;
+  check(U("TF tuyet doi usable du pairStart thieu cap L/R"),g.tfUsable(0));
+  check(U("Status thieu cap L/R khong ket luan khong do TF"),
+   g.status().contains(U("thiếu cặp L/R"))&&!g.status().contains(U("không đo TF")));
+  check(U("Loopback thieu cap L/R khong ket luan TF"),
+   g.analyzeLoopback().summary.contains(U("loopback cặp L/R"))&&!g.analyzeLoopback().summary.contains("/TF"));}
  return all;
 }
 }

@@ -14,7 +14,7 @@ namespace mn {
 // 0 Pink,1 White,2 Sine,3 Square,4 Sweep log one-shot,5 WAV,
 // 6 Quet nhieu hong 1 luot 10s (pink qua lowpass 1 cuc bam fr),7 SMPTE (60Hz+7kHz 4:1)
 
-inline double clampTrimDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,12.0,v):0.0;}
+inline double clampTrimDb(double v){return std::isnan(v)?0.0:juce::jlimit(-60.0,24.0,v);} // NaN->0, +inf->24, -inf->-60; UI/Config van -60..12
 inline double clampGenLevelDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,0.0,v):-48.0;}
 inline int clampGenType(int t){return juce::jlimit(0,7,t);}
 inline double clampGenFreqHz(double f){return std::isfinite(f)?juce::jlimit(10.0,20000.0,f):1000.0;}
@@ -77,7 +77,7 @@ struct Generator {
         rng=22222;wavPos=0;sweepDone=false;}
     static double crestDb(int t){ // peak-RMS
         switch(t){case 2:return 3.01;case 3:return 0.0;case 4:return 3.01;
-                  case 7:return 4.0;default:return 12.0;} }
+                  case 7:return 4.69;default:return 12.0;} }
     float next(double sr){
         if(!on.load()){audibleAtomic=false;return 0.0f;} audibleAtomic=true;cachedCrest=crestForType(type.load());
         int t=type.load(); double rms=std::pow(10.0,levelDb.load()/20.0);
@@ -122,7 +122,7 @@ struct Generator {
     double activeCachedCrestDb() const {return cachedCrest.load();}
     double crestForType(int t) const {return t==5&&wavData?wavData->crestDb:(t==1?4.77:crestDb(t));}
     std::shared_ptr<const WavData> wavSnapshot() const {return wavData;}
-    void restoreWavSnapshot(std::shared_ptr<const WavData> w){wavData=w;wav=w?w->samples:std::vector<float>{};wavRate=w?w->rate:48000;wavNorm=w?w->norm:1;cachedCrest=w?w->crestDb:12;wavGen.fetch_add(1);}
+    void restoreWavSnapshot(std::shared_ptr<const WavData> w){wavData=w;wav=w?w->samples:std::vector<float>{};wavRate=w?w->rate:48000;wavNorm=w?w->norm:1;wavGen.fetch_add(1); // khong ghi de cachedCrest dang phat/fade; callback next cap nhat}
     void setWavData(std::vector<float> s,double rate){auto w=std::make_shared<WavData>();w->samples=s;w->rate=rate;
         double peak=0,ms=0;for(float v:s){peak=std::max(peak,(double)std::abs(v));ms+=(double)v*v;}
         double rms=s.empty()?0:std::sqrt(ms/s.size());w->crestDb=(peak>0&&rms>0)?20*std::log10(peak/rms):12;w->norm=rms>0?1.0/rms:1;

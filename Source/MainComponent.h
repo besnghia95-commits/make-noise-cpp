@@ -238,8 +238,8 @@ private:
  bool displayPaused=false,showTimer=false; double timerStartSec=0,timerElapsedSec=0,readoutPeakMax=0;
  void showIoConfig(int initialTab=0,bool demoTicked=false); void styleGraphCombos();
  void showNewSpectrum(bool avg); void showNewTf(bool avg);
- void createSpectrumEngine(const juce::String& name,int deviceIdx,int ch,bool avg);
- void createTfEngine(const juce::String& name,int deviceIdx,int mea,int ref,bool avg);
+ bool createSpectrumEngine(const juce::String& name,const mn::DeviceInfo& device,int ch,bool avg);
+ bool createTfEngine(const juce::String& name,const mn::DeviceInfo& device,int mea,int ref,bool avg);
  void refreshEngineCards(); void syncEngineCount(); void findDelayForEngine(int i);
  void showManageConfigurations(); void showMeasurementConfig();
  juce::var captureConfigSnapshot(); bool applyConfigSnapshot(const juce::var& snap,juce::String& note);
