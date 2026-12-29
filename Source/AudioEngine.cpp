@@ -231,12 +231,18 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
  bool recClaimCurrent=recording.load()
    &&recClaimGen==recGeneration.load(std::memory_order_acquire);
  double recStartNext=recStartNextTimestamp.load();
+ // Block cu = timestamp truoc moc block ke tiep ky vong (chi dung
+ // sai lam tron 2ms; dung sai 1,5 block nuot mat block cu tre dung
+ // 1 block). Discontinuity/mat thiet bi la su kien that cua stream
+ // nen huy ban ghi ke ca khi block mang no bi tre, khong Capture
+ // ban ghi da dut mau; cac kiem stale con lai chi xet block hien tai.
  bool recBlockOld=recStartNext>=0&&!tsInvalid
-   &&timestampSec<recStartNext-(1.5*frames/sr+0.002);
- if(recClaimCurrent&&!recBlockOld){
+   &&timestampSec<recStartNext-0.002;
+ if(recClaimCurrent){
   if(discontinuity||tsInvalid)invalidateSweepRecord(1);
   else if(deviceLostCached.load(std::memory_order_acquire))
    invalidateSweepRecord(3);
+  else if(recBlockOld){ /* block cu tre: khong ghi, khong huy luot moi */ }
   else if(recMeaCh<0||recRefCh<0||recMeaCh>=inCount||recRefCh>=inCount
    ||!ins[recMeaCh]||!ins[recRefCh]
    ||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1))
@@ -1134,24 +1140,33 @@ bool audioBackendSelfTest(juce::String& log){
   auto fb=e.feedbackSpectrum(0);bool finFb=fb.valid;
   for(double v:fb.bandDb)finFb=finFb&&std::isfinite(v);
   check(U("NaN/inf da kenh khong hong feedback Spectrum chong hu"),finFb);
-  auto tfFr=e.tf(0);bool magFin=true;
-  for(double v:tfFr.magDb)magFin=magFin&&std::isfinite(v);
+  auto tfFr=e.tf(0);bool magFin=tfFr.valid;bool anyMagFin=false;
+  // Dai khong co tin hieu Ref la NaN khoang trong theo thiet ke TF;
+  // NaN/inf dau vao khong duoc bien thanh inf hay lam mat dai co
+  // tin hieu (sin ~993Hz o Mea/Ref phai con Magnitude huu han).
+  for(double v:tfFr.magDb){magFin=magFin&&!std::isinf(v);
+   if(std::isfinite(v))anyMagFin=true;}
+  magFin=magFin&&anyMagFin;
   check(U("NaN/inf Mea/Ref ngoai pairStart khong hong TF Mag"),magFin);
   e.setChannelUseMask8(0x7,3); // bo Use In4 = specChan+Ref
   check(U("Bo tick Use specChan: Spectrum/feedback invalid, TF khong usable"),
         !e.spectrum(6,0).valid&&!e.feedbackSpectrum(0).valid&&!e.tfUsable(0));
   e.setChannelUseMask8(0xF,3);
+  // Timestamp stream don dieu nhu callback that: block dau tien
+  // sau 16384 mau o 0.0 la 16384/48000, moi block ke tiep cong
+  // frames/sr. Chi block callback cu o cuoi moi co timestamp cu.
+  double ts=16384/48000.0;
   // Ghi Sweep: discontinuity giua luot huy ban ghi
   std::vector<float> a(4800,0.1f),b(4800,0.2f),x(4800),y(4800);
   const float* ii[4]={a.data(),b.data(),a.data(),b.data()};
   check(U("Ghi Sweep tranche2 bat dau"),e.startSweepRecord(0));
-  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,4800/48000.0,true);
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts,true);ts+=4800/48000.0;
   auto r1=e.stopSweepRecord();
   check(U("Sweep discontinuity giua luot: stale, khong valid/Capture"),
         !r1.valid&&r1.stale&&r1.error.contains("discontinuity"));
   // Bo tick Use giua luot
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.setChannelUseMask8(0x7,3);
   auto r2=e.stopSweepRecord();
   check(U("Sweep bo tick Use giua luot: stale, khong valid"),
@@ -1159,7 +1174,7 @@ bool audioBackendSelfTest(juce::String& log){
   e.setChannelUseMask8(0xF,3);
   // Doi loai Generator giua luot
   e.setGenerator(4,1000,-20);e.startSweepRecord(0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.setGenerator(0,1000,-20);
   auto r3=e.stopSweepRecord();
   check(U("Sweep doi Generator giua luot: stale, khong valid"),
@@ -1168,59 +1183,59 @@ bool audioBackendSelfTest(juce::String& log){
   e.startSweepRecord(0);
   std::vector<float> badA=a;badA[10]=nanf;
   const float* ib[4]={a.data(),b.data(),badA.data(),b.data()};
-  e.processMulti(ib,4,x.data(),y.data(),4800,0.0);
+  e.processMulti(ib,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   auto r4=e.stopSweepRecord();
   check(U("Sweep mau NaN Mea: stale, khong valid"),!r4.valid&&r4.stale);
   // RMS khong huu han o stop khong valid du du mau
   e.startSweepRecord(0);
   std::vector<float> big(480000,0.1f),bigR(480000,0.2f),bx(480000),by(480000);
   const float* ibig[4]={big.data(),bigR.data(),big.data(),bigR.data()};
-  e.processMulti(ibig,4,bx.data(),by.data(),480000,0.0);
+  e.processMulti(ibig,4,bx.data(),by.data(),480000,ts);ts+=480000/48000.0;
   e.recMea[10]=nanf; // mo phong mau hong lot vao ban ghi
   auto r5=e.stopSweepRecord();
   check(U("Sweep RMS khong huu han du 10s van khong valid"),
         !r5.valid&&r5.count==480000);
   // Mat thiet bi (cache UI) giua luot
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.deviceLostCached=true;
-  e.processMulti(ii,4,x.data(),y.data(),4800,4800/48000.0);
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   auto r6=e.stopSweepRecord();
   check(U("Sweep mat thiet bi giua luot: stale, khong valid"),
         !r6.valid&&r6.stale);
   e.deviceLostCached=false;
   // View/doi so engine giua luot
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.invalidateSweepRecord(4);
   auto r7=e.stopSweepRecord();
   check(U("Sweep doi view (invalidate) giua luot: stale, khong valid"),
         !r7.valid&&r7.stale);
   // Vong D: Trim/output-mask giua Sweep invalidate, cung gia tri khong
   e.setGeneratorOutputMask(3);e.setOutputTrimDb(0,0);e.setOutputTrimDb(1,0);
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.setOutputTrimDb(0,0);e.setGeneratorOutputMask(3);
   check(U("Sweep Trim/mask cung gia tri khong huy"),e.sweepRecording());
   e.setOutputTrimDb(0,3.0);
   auto r8=e.stopSweepRecord();
   check(U("Sweep doi Trim giua luot: stale, khong valid"),!r8.valid&&r8.stale);
   e.setOutputTrimDb(0,0);e.startSweepRecord(0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.setGeneratorOutputMask(1);
   auto r9=e.stopSweepRecord();
   check(U("Sweep doi output-mask giua luot: stale, khong valid"),!r9.valid&&r9.stale);
   e.setGeneratorOutputMask(3);e.startSweepRecord(0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.setChannelUseMask8(0xF,1);
   auto r10=e.stopSweepRecord();
   check(U("Sweep doi Out Use mask giua luot: stale, khong valid"),!r10.valid&&r10.stale);
   e.setChannelUseMask8(0xF,3);
   // Callback cu timestamp cu sau restart khong ghi vao head moi
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   e.cancelSweepRecord();e.startSweepRecord(0);
   std::vector<float> oldA(4800,0.9f),oldB(4800,0.9f);
   const float* iold[4]={oldA.data(),oldB.data(),oldA.data(),oldB.data()};
-  e.processMulti(iold,4,x.data(),y.data(),4800,0.0); // block cu tre
+  e.processMulti(iold,4,x.data(),y.data(),4800,ts-4800/48000.0); // block cu tre dung 1 block
   check(U("Sweep callback cu khong ghi head luot moi"),e.recCount.load()==0&&e.sweepRecording());
-  e.processMulti(ii,4,x.data(),y.data(),4800,4800/48000.0);
+  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
   auto r11=e.stopSweepRecord();
   check(U("Sweep luot moi chi chua mau moi sau callback cu"),
         r11.count==4800&&r11.mea[0]==0.1f&&r11.ref[0]==0.2f);
@@ -1229,9 +1244,9 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Spectrum du lieu cu >600ms khong fresh"),!e.spectrum(6,0).valid);
   // Doi kenh: chua du frame FFT moi thi khong fresh du push vua xong
   e.tfSettings[0].specChan=2;e.syncTfMirror();
-  e.processMulti(ins,4,oL.data(),oR.data(),4800,1.0);
+  e.processMulti(ins,4,oL.data(),oR.data(),4800,ts);ts+=4800/48000.0;
   check(U("Spectrum doi kenh chua du frame FFT khong fresh"),!e.spectrum(6,0).valid);
-  e.processMulti(ins,4,oL.data(),oR.data(),4800,1.1);
+  e.processMulti(ins,4,oL.data(),oR.data(),4800,ts);ts+=4800/48000.0;
   check(U("Spectrum doi kenh du frame FFT moi fresh"),e.spectrum(6,0).valid);
   e.tfSettings[0].specChan=3;e.syncTfMirror();}
  return all;
