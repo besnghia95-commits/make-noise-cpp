@@ -116,7 +116,8 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
             int fft = (int)eng.getProperty("specFft" + es, 0);
             if (!numIn(eng, "delayMs" + es, -100, 100) || !octOk(eng, "bands" + es)
                 || !octOk(eng, "phaseBands" + es) || !octOk(eng, "specBands" + es)
-                || !intIn(eng, "avg" + es, 0, 64) || !intIn(eng, "specAvg" + es, -1, 64)
+                || !(intIn(eng, "avg" + es, 0, 64) && ([](int v){return v==0||v==1||v==2||v==4||v==6||v==8||v==16||v==32||v==64;})((int)eng.getProperty("avg" + es, -1)))
+                || !(intIn(eng, "specAvg" + es, -1, 64) && ([](int v){return v==-1||v==1||v==2||v==4||v==8||v==16||v==32||v==64;})((int)eng.getProperty("specAvg" + es, 0)))
                 || !boolF(eng, "enabled" + es)
                 || !intIn(eng, "meaCh" + es, 0, 7) || !intIn(eng, "refCh" + es, 0, 7)
                 || !intIn(eng, "specChan" + es, 0, 7)
@@ -144,9 +145,9 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         }
         if (!intIn(ui, "mode", 0, 2) || !boolF(ui, "tfView") || !boolF(ui, "showData")
             || !boolF(ui, "showCtrl") || !boolF(ui, "lightSkin")
-            || !numIn(ui, "dbTop", -60, 30) || !numIn(ui, "dbBottom", -140, 0)
-            || (double)ui.getProperty("dbTop", 0) <= (double)ui.getProperty("dbBottom", 0)
-            || !numIn(ui, "fMin", 10, 1000) || !numIn(ui, "fMax", 100, 40000)
+            || !numIn(ui, "dbTop", -60, 30) || !numIn(ui, "dbBottom", -140, 30)
+            || (double)ui.getProperty("dbBottom", 0) > (double)ui.getProperty("dbTop", 0) - 6
+            || !numIn(ui, "fMin", 10, 19999) || !numIn(ui, "fMax", 0, 40000)
             || (double)ui.getProperty("fMax", 0) <= (double)ui.getProperty("fMin", 0) * 2
             || !numIn(ui, "tfMagTop", -40, 40) || !numIn(ui, "tfMagBottom", -40, 40)
             || (double)ui.getProperty("tfMagTop", 0) <= (double)ui.getProperty("tfMagBottom", 0))
@@ -383,6 +384,22 @@ bool configSnapshotSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("snapshot 0 Spectrum/0 TF (chưa khai) hợp lệ"),
               store.saveSlot(5, "ChuaKhai", v, &error));
     }
+    reject("avg=3 bị từ chối", "engines", "avg0", 3);
+    reject("specAvg=0 bị từ chối", "engines", "specAvg0", 0);
+    reject("specAvg=3 bị từ chối", "engines", "specAvg0", 3);
+    { auto v = sampleSnapshot("x", 0); auto* ui2 = v.getProperty("ui", juce::var()).getDynamicObject();
+      ui2->setProperty("dbTop", 0.0); ui2->setProperty("dbBottom", -5.9);
+      check(juce::String::fromUTF8("hở dB 5.9 bị từ chối"), !store.saveSlot(4, "Sai", v, &error)); }
+    { auto v = sampleSnapshot("x", 0); auto* ui2 = v.getProperty("ui", juce::var()).getDynamicObject();
+      ui2->setProperty("fMin", 5000.0); ui2->setProperty("fMax", 20000.0);
+      ui2->setProperty("dbTop", 0.0); ui2->setProperty("dbBottom", -6.0);
+      check(juce::String::fromUTF8("fMin5000/fMax20000 + hở dB đúng 6 hợp lệ"),
+            store.saveSlot(6, "Bien", v, &error)); }
+    { auto v = sampleSnapshot("x", 0); auto* ui2 = v.getProperty("ui", juce::var()).getDynamicObject();
+      ui2->setProperty("fMin", 20.0); ui2->setProperty("fMax", 50.0);
+      check(juce::String::fromUTF8("fMin20/fMax50 hợp lệ"), store.saveSlot(7, "Bien2", v, &error));
+      ui2->setProperty("fMax", 40.0);
+      check(juce::String::fromUTF8("fMax=2*fMin bị từ chối"), !store.saveSlot(4, "Sai", v, &error)); }
     store.file().replaceWithText("{hong");
     auto corrupt = store.load();
     check(juce::String::fromUTF8("configs hỏng báo corrupt, không nạp mù"),
