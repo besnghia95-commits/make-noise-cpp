@@ -323,6 +323,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             const double delayVal = delayVar.isString()
                 ? delayVar.toString().getDoubleValue() : (double)delayVar;
             const bool delayOk = delayVar.isVoid() // NaN ghi var rong
+                || (delayVar.isString() && delayVar.toString().trim().isEmpty())
                 || (delayVar.isDouble() || delayVar.isInt()
                     || (delayVar.isString()
                         && delayVar.toString().trim().isNotEmpty()
@@ -399,11 +400,9 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
     // + 9 trường/trace lịch sử.
     int expected = 286 + 226 + dataFolderCount + 11 * hist; // +histDelayMs+histStamp/trace // +4 ASIO/Driver +82 Ui/engine v0630
-    // Truong la (Main/Capture ban moi ghi them) duoc giu nguyen khi
-    // luu/nap, khong lam hong settings; chi chan thieu truong schema.
-    if (obj->getProperties().size() < expected)
+    if (obj->getProperties().size() != expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
-                    + juce::String::fromUTF8(" trường, schema yêu cầu tối thiểu ") + juce::String(expected));
+                    + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
     return true;
 }
 
