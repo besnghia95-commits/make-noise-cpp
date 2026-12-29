@@ -315,8 +315,29 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "histKind" + s, 0, 1, error)) return false;
         if (!intIn(root, "histColour" + s, 0, CaptureStore::numColours - 1, error)) return false;
         if (!doubleIn(root, "histOffset" + s, -60.0, 60.0, error)) return false;
-        if (!doubleIn(root, "histDelayMs" + s, -100.0, 100.0, error)) return false; // CaptureStore bfd0201b
-        if (!stringIn(root, "histStamp" + s, 64, true, error)) return false;
+        {
+            // Main/Capture ghi histDelayMs dang so hoac chuoi so,
+            // histStamp dang chuoi hoac so (timestamp): nhan ca hai,
+            // giu nguyen gia tri khi luu/nap.
+            auto delayVar = root.getProperty("histDelayMs" + s, juce::var());
+            const double delayVal = delayVar.isString()
+                ? delayVar.toString().getDoubleValue() : (double)delayVar;
+            const bool delayOk = (delayVar.isDouble() || delayVar.isInt()
+                    || (delayVar.isString()
+                        && delayVar.toString().trim().isNotEmpty()
+                        && delayVar.toString().containsOnly("0123456789+-.eE")))
+                && std::isfinite(delayVal) && delayVal >= -100.0 && delayVal <= 100.0;
+            if (!delayOk)
+                return fail(juce::String::fromUTF8("Trường histDelayMs") + s
+                            + juce::String::fromUTF8(" phải là số/chuỗi số -100..100"));
+            auto stampVar = root.getProperty("histStamp" + s, juce::var());
+            const bool stampOk = (stampVar.isString()
+                    && stampVar.toString().length() <= 64)
+                || stampVar.isInt() || stampVar.isDouble();
+            if (!stampOk)
+                return fail(juce::String::fromUTF8("Trường histStamp") + s
+                            + juce::String::fromUTF8(" phải là chuỗi ≤64 hoặc số"));
+        }
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
                 root.getProperty("histMag" + s, "").toString(),
