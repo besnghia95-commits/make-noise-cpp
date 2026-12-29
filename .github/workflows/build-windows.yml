@@ -7,8 +7,11 @@ name: Build Make Noise Stage 1 (Windows)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
+
+# Hai dispatch cung nhanh khong chay trung; luot dang chay khong bi huy.
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -16,25 +19,33 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         timeout-minutes: 3
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Show toolchain versions
-        timeout-minutes: 2
+        timeout-minutes: 1
         shell: pwsh
         run: |
           cmake --version
           git --version
 
       - name: Download Steinberg ASIO SDK (official)
-        timeout-minutes: 5
+        timeout-minutes: 3
         shell: pwsh
         run: |
           $url = "https://download.steinberg.net/sdk_downloads/asiosdk_2.3.3_2019-06-14.zip"
           Invoke-WebRequest -Uri $url -OutFile asiosdk.zip
+          # Pin SHA256 cua dung zip tai tu URL chinh thuc Steinberg o tren
+          # (5.327.892 byte; Noise tai doi chieu hai lan ngay 2026-12-29,
+          # cung hash). Sai hash thi do ngay, khong giai nen SDK la.
+          $expectedSdkSha256 = "BC425D9B98701AF74B43639798566C48BC005AF7328A2251CFF722C1885076B2"
+          $sdkHash = (Get-FileHash asiosdk.zip -Algorithm SHA256).Hash
+          Write-Host "ASIO SDK zip SHA256: $sdkHash"
+          if ($expectedSdkSha256 -and $sdkHash -ne $expectedSdkSha256) {
+            throw "ASIO SDK zip SHA256 $sdkHash khac hash da pin $expectedSdkSha256" }
           Expand-Archive -Path asiosdk.zip -DestinationPath asiosdk-extract -Force
           $hdr = Get-ChildItem -Path asiosdk-extract -Recurse -Filter iasiodrv.h | Select-Object -First 1
           if (-not $hdr) { throw "iasiodrv.h not found in ASIO SDK zip" }
@@ -44,7 +55,7 @@ jobs:
           "ASIO_SDK_PATH=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Configure (CMake, Visual Studio 2022, x64; JUCE fetched by CMake FetchContent)
-        timeout-minutes: 10
+        timeout-minutes: 8
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifact | Out-Null
@@ -52,14 +63,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Release x64 (MSVC)
-        timeout-minutes: 20
+        timeout-minutes: 15
         shell: pwsh
         run: |
           cmake --build build --config Release --parallel 2>&1 | Tee-Object -FilePath artifact/build.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Ghi hash exe (chung minh exe dung ban build nay)
-        timeout-minutes: 2
+        timeout-minutes: 1
         shell: pwsh
         run: |
           $exes = @(Get-ChildItem -Path build -Recurse -Filter *.exe |
@@ -112,9 +123,9 @@ jobs:
           $passCount = ([regex]::Matches($log, '(?m)^PASS[ :]')).Count
           $failCount = ([regex]::Matches($log, '(?m)^FAIL[ :]')).Count
           if ($failCount -ne 0) { throw "selftest co $failCount dong FAIL" }
-          # Nguong toi thieu: tong check CI248 587 dong PASS; duoi 500
-          # nghia la suite bi cat/thieu du marker con du.
-          if ($passCount -lt 500) { throw "selftest chi co $passCount dong PASS (< 500 toi thieu)" }
+          # Nguong toi thieu = baseline xanh gan nhat CI255: 616 PASS.
+          # Mat assert nao duoi baseline la do, ke ca marker con du.
+          if ($passCount -lt 616) { throw "selftest chi co $passCount dong PASS (< 616 baseline CI255)" }
           $summary = [regex]::Match($log, '(?m)^SELFTEST SUMMARY suites=(\d+) suitesPass=(\d+) suitesFail=(\d+) passLines=(\d+) failLines=(\d+)\s*$')
           if (-not $summary.Success) { throw "selftest thieu dong SELFTEST SUMMARY" }
           if ([int]$summary.Groups[1].Value -ne $suites.Count -or
@@ -130,7 +141,7 @@ jobs:
           Write-Host "Selftest OK: exit 0, $($suites.Count)/$($suites.Count) suite, $passCount PASS, 0 FAIL, SELFTEST ALL PASS"
       - name: Screenshot CI 104 anh (assert PID/foreground/crop/exit, watchdog moi lan chup)
         if: ${{ !cancelled() }}
-        timeout-minutes: 20
+        timeout-minutes: 12
         shell: pwsh
         run: |
           # CI205 treo: modal/PopupMenu che cua so, step khong deadline
@@ -333,6 +344,10 @@ jobs:
               $expected += "screenshot-$view-dpi150-$skin.png" } }
           if ($expected.Count -ne 104) { throw "Danh sach ky vong sai: $($expected.Count) != 104" }
           Add-Type -AssemblyName System.Drawing
+          $exeManifestText = Get-Content artifact/exe-manifest.txt -Raw
+          $exeHashMatch = [regex]::Match($exeManifestText, 'sha256=([0-9A-Fa-f]{64})')
+          if (-not $exeHashMatch.Success) { throw "exe-manifest thieu sha256 exe" }
+          $expectedExeHash = $exeHashMatch.Groups[1].Value.ToUpperInvariant()
           $problems = @()
           $hashOf = @{}
           $manifest = @()
@@ -362,6 +377,12 @@ jobs:
               foreach ($need in "pid=","foregroundPid=","crop=","exit=","exeSha256=") {
                 if (-not $statusText.Contains($need)) {
                   $problems += "$name (status thieu $need - khong chung minh dung exe/foreground/crop/exit)" } }
+              $statusHash = [regex]::Match($statusText, 'exeSha256=([0-9A-Fa-f]{64})')
+              if (-not $statusHash.Success) {
+                $problems += "$name (status exeSha256 khong phai hash 64 hex)"
+              } elseif ($statusHash.Groups[1].Value.ToUpperInvariant() -ne $expectedExeHash) {
+                $problems += "$name (status exeSha256 $($statusHash.Groups[1].Value) khac exe-manifest $expectedExeHash)"
+              }
               $colorMatch = [regex]::Match($statusText, '(\d+) mau')
               $stdMatch = [regex]::Match($statusText, 'stddev=([0-9.]+)')
               if (-not $colorMatch.Success -or -not $stdMatch.Success) {
@@ -469,7 +490,7 @@ jobs:
           Write-Host "Du 104 anh: status OK + khong mot mau (mau/stddev) + kich thuoc dong nhat + hash view/skin/DPI/dialog khac nhau (manifest screenshot-hashes.txt)"
 
       - name: Collect .exe + logs
-        timeout-minutes: 3
+        timeout-minutes: 2
         if: always()
         shell: pwsh
         run: |
@@ -500,7 +521,7 @@ jobs:
 
       - name: Kiem artifact truoc upload (exe hash + log + 104 anh)
         if: ${{ !cancelled() }}
-        timeout-minutes: 3
+        timeout-minutes: 2
         shell: pwsh
         run: |
           foreach ($f in "artifact/exe-manifest.txt","artifact/artifact-manifest.txt","artifact/selftest.log","artifact/screenshot-hashes.txt") {
@@ -521,11 +542,36 @@ jobs:
             throw "Hash exe artifact khac manifest" }
           $pngCount = (Get-ChildItem artifact -Filter "screenshot*.png").Count
           if ($pngCount -ne 104) { throw "Artifact chi co $pngCount/104 anh" }
+          $statusCount = (Get-ChildItem artifact -Filter "screenshot*-status.txt").Count
+          if ($statusCount -ne 104) { throw "Artifact chi co $statusCount/104 status anh" }
+          # Commit/run phai khop giua exe-manifest, artifact-manifest,
+          # screenshot-hashes va dung commit/run dang chay.
+          foreach ($pair in @(
+              @("exe-manifest", (Get-Content artifact/exe-manifest.txt -Raw)),
+              @("artifact-manifest", $manifest),
+              @("screenshot-hashes", $shotHead))) {
+            if ($pair[1] -notmatch [regex]::Escape("commit=$env:GITHUB_SHA")) {
+              throw "$($pair[0]) commit khac GITHUB_SHA $env:GITHUB_SHA" }
+            if ($pair[1] -notmatch [regex]::Escape("run=$env:GITHUB_RUN_ID")) {
+              throw "$($pair[0]) run khac GITHUB_RUN_ID $env:GITHUB_RUN_ID" }
+          }
+          # Hash/size tung file log trong artifact-manifest phai khop
+          # file that trong artifact (selftest.log doi sau collect la do).
+          foreach ($logName in "selftest.log","screenshot-count.txt","screenshot-hashes.txt","screenshot-progress.log") {
+            $line = [regex]::Match($manifest, [regex]::Escape($logName) + ' size=(\d+) sha256=([0-9A-Fa-f]{64})')
+            if (-not $line.Success) { throw "Artifact manifest thieu dong hash $logName" }
+            $logPath = Join-Path artifact $logName
+            if (-not (Test-Path $logPath)) { throw "Artifact thieu $logName" }
+            if ((Get-Item $logPath).Length -ne [int64]$line.Groups[1].Value) {
+              throw "Size $logName khac artifact-manifest" }
+            if ((Get-FileHash $logPath -Algorithm SHA256).Hash -ne $line.Groups[2].Value.ToUpperInvariant()) {
+              throw "Hash $logName khac artifact-manifest (file doi sau collect)" }
+          }
           Write-Host "Artifact OK: exe $($exeLine.Groups[1].Value) $($exeLine.Groups[2].Value) byte sha256=$($exeLine.Groups[3].Value), 104 anh, selftest.log du"
       - name: Upload artifact (.exe + logs)
         timeout-minutes: 5
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: MakeNoiseStage1-Windows-Release-x64
           path: artifact/
