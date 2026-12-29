@@ -385,8 +385,8 @@ private:
 uint32_t queueCapacityFor(int bufferFrames, uint32_t captureFrames,
                           uint32_t renderFrames) {
     uint64_t want = 16384;
-    want = std::max(want, (uint64_t)bufferFrames * 4);
-    want = std::max(want,
+    want = (std::max)(want, (uint64_t)bufferFrames * 4);
+    want = (std::max)(want,
                     (uint64_t)(captureFrames + renderFrames) * 2);
     uint32_t cap = 16384;
     while (cap < want && cap < 131072) cap <<= 1;
@@ -1144,7 +1144,7 @@ private:
                      offset < frames && shared->running.load();
                      offset += 8192) {
                     UINT32 chunk =
-                        std::min<UINT32>(8192, frames - offset);
+                        (std::min)<UINT32>(8192, frames - offset);
                     for (int c = 0; c < nCh; ++c)
                         std::fill(insBuf[c].begin(),
                                   insBuf[c].begin() + chunk, 0.0f);
@@ -1311,7 +1311,7 @@ private:
             // frame silence ước tính trước khi ghi block mới.
             finishUnderrunEpisode();
             uint32_t want =
-                std::min<uint32_t>(available, queued);
+                (std::min)<uint32_t>(available, queued);
             uint32_t copied = 0;
             if (!writeRenderBlock(want, copied)) break;
         }

@@ -506,7 +506,8 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
         return false;
     }
     const auto kv = legacyCfgKv(cfgText);
-    const int baseBackend = (int) dev->getProperty("backend", 4);
+    const int baseBackend = dev->hasProperty("backend")
+        ? (int) dev->getProperty("backend") : 4;
     // Driver: WinMM=1, WASAPI=2 Shared/3 Exclusive (cfg cu khong ghi
     // shared/exclusive: nen dang WASAPI thi giu nguyen 2/3, nen khac
     // thi Shared nhu .ps1), ASIO=4. Driver la/rong bo qua, giu nen.
@@ -561,8 +562,8 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
     if (backendChanged && !haveIn) dev->setProperty("inputId", "");
     if (backendChanged && !haveOut) dev->setProperty("outputId", "");
     const bool missingId
-        = dev->getProperty("inputId", "").toString().isEmpty()
-          || dev->getProperty("outputId", "").toString().isEmpty();
+        = dev->getProperty("inputId").toString().isEmpty()
+          || dev->getProperty("outputId").toString().isEmpty();
     if (missingId)
         dev->setProperty("ioIncomplete", true);
     else if (haveIn && haveOut)
