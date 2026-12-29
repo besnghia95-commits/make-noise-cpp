@@ -322,7 +322,8 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             auto delayVar = root.getProperty("histDelayMs" + s, juce::var());
             const double delayVal = delayVar.isString()
                 ? delayVar.toString().getDoubleValue() : (double)delayVar;
-            const bool delayOk = (delayVar.isDouble() || delayVar.isInt()
+            const bool delayOk = delayVar.isVoid() // NaN ghi var rong
+                || (delayVar.isDouble() || delayVar.isInt()
                     || (delayVar.isString()
                         && delayVar.toString().trim().isNotEmpty()
                         && delayVar.toString().containsOnly("0123456789+-.eE")))
