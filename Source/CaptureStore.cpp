@@ -4,6 +4,14 @@
 
 namespace mn {
 
+static bool validDelayMs(double v) {
+    return std::isfinite(v) && v >= -100.0 && v <= 100.0;
+}
+static double delayOrNan(double v) {
+    return validDelayMs(v) ? v
+        : std::numeric_limits<double>::quiet_NaN();
+}
+
 juce::Colour CaptureStore::captureColour(int colourIndex) {
     static const juce::Colour cols[numColours] = {
         juce::Colour(0xffffff00), juce::Colour(0xff00c8ff),
@@ -122,8 +130,7 @@ bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& fram
     histKind.push_back(kind == kindSpectrum ? kindSpectrum : kindTF);
     histColour.push_back(((colourIndex % numColours) + numColours) % numColours);
     histOffset.push_back(0.0);
-    histDelayMs.push_back(std::isfinite(delayMs) ? delayMs
-        : std::numeric_limits<double>::quiet_NaN());
+    histDelayMs.push_back(delayOrNan(delayMs));
     histStamp.push_back(stamp);
     while ((int)history.size() > maxHistory) eraseHistory(0);
     return true;
@@ -247,7 +254,7 @@ void CaptureStore::writeTo(juce::DynamicObject& obj) const {
     for (int i = 0; i < 4; ++i) {
         obj.setProperty("captureMeta" + juce::String(i), meta[i]);
         obj.setProperty("captureMag" + juce::String(i), joinCsv(perEngine[i].magDb, 2));
-        obj.setProperty("captureHz" + juce::String(i), joinCsv(perEngine[i].centerHz, 1));
+        obj.setProperty("captureHz" + juce::String(i), joinCsv(perEngine[i].centerHz, 2));
         obj.setProperty("capturePhase" + juce::String(i), joinCsv(perEngine[i].phaseDeg, 1));
         obj.setProperty("captureCoh" + juce::String(i), joinCsv(perEngine[i].coherence, 3));
     }
@@ -255,7 +262,7 @@ void CaptureStore::writeTo(juce::DynamicObject& obj) const {
     obj.setProperty("captureHistorySize", (int)history.size());
     for (size_t h = 0; h < history.size() && h < (size_t)maxHistory; ++h) {
         obj.setProperty("histMag" + juce::String((int)h), joinCsv(history[h].magDb, 2));
-        obj.setProperty("histHz" + juce::String((int)h), joinCsv(history[h].centerHz, 1));
+        obj.setProperty("histHz" + juce::String((int)h), joinCsv(history[h].centerHz, 2));
         obj.setProperty("histPhase" + juce::String((int)h), joinCsv(history[h].phaseDeg, 1));
         obj.setProperty("histCoh" + juce::String((int)h), joinCsv(history[h].coherence, 3));
         obj.setProperty("histMeta" + juce::String((int)h),
@@ -266,7 +273,7 @@ void CaptureStore::writeTo(juce::DynamicObject& obj) const {
         obj.setProperty("histColour" + juce::String((int)h), colourAt((int)h));
         obj.setProperty("histOffset" + juce::String((int)h), offsetAt((int)h));
         obj.setProperty("histDelayMs" + juce::String((int)h),
-                        h < histDelayMs.size() && std::isfinite(histDelayMs[h])
+                        h < histDelayMs.size() && validDelayMs(histDelayMs[h])
                             ? juce::var(histDelayMs[h]) : juce::var());
         obj.setProperty("histStamp" + juce::String((int)h),
                         h < histStamp.size() ? histStamp[h] : juce::String());
@@ -332,8 +339,7 @@ void CaptureStore::readFrom(const juce::var& root) {
         const auto delayVar = root.getProperty("histDelayMs" + juce::String(h), juce::var());
         const double delayVal = delayVar.isVoid() ? std::numeric_limits<double>::quiet_NaN()
                                                   : (double)delayVar;
-        histDelayMs.push_back(std::isfinite(delayVal) ? delayVal
-            : std::numeric_limits<double>::quiet_NaN());
+        histDelayMs.push_back(delayOrNan(delayVal));
         histStamp.push_back(root.getProperty("histStamp" + juce::String(h), "").toString());
     }
     syncParallel();
@@ -392,14 +398,14 @@ juce::String CaptureStore::serializeSessionSzs() const {
             const bool hasCoh = isTf && i < fr.coherence.size()
                 && std::isfinite(fr.coherence[i]);
             out += name + " #" + juce::String((int)h + 1) + ";"
-                + szsNumber(fr.centerHz[i], 1) + ";"
+                + szsNumber(fr.centerHz[i], 2) + ";"
                 + szsNumber(fr.magDb[i], 2) + ";"
                 + juce::String(colourAt((int)h)) + ";"
                 + (hasPhase ? szsNumber(fr.phaseDeg[i], 2) : juce::String()) + ";"
                 + (hasCoh ? szsNumber(fr.coherence[i] * 100.0, 1)
                           : juce::String()) + ";"
                 + (kindAt((int)h) == kindTF ? "1" : "") + ";"
-                + (h < histDelayMs.size() && std::isfinite(histDelayMs[h])
+                + (h < histDelayMs.size() && validDelayMs(histDelayMs[h])
                        ? juce::String(histDelayMs[h], 2) : juce::String())
                 + ";" + stamp
                 + "\r\n";
@@ -423,21 +429,28 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
     };
     std::vector<Group> groups;
     const double nan = std::numeric_limits<double>::quiet_NaN();
+    int skippedLines = 0;
+    int skippedDelay = 0;
+    if (error != nullptr) *error = juce::String();
 
     for (const auto& line : juce::StringArray::fromLines(text)) {
+        if (line.trim().isEmpty()
+            || line.trim().startsWith("Trace;FrequencyHz;"))
+            continue; // dong trong/header khong tinh skipped
         auto parts = juce::StringArray::fromTokens(line, ";", "");
-        if (parts.size() < 3) continue;
+        if (parts.size() < 3) { ++skippedLines; continue; }
         double hz = 0.0, db = 0.0;
         if (!parseSzsNumber(parts[1], hz) || !parseSzsNumber(parts[2], db)
-            || hz <= 0.0 || hz > 100000.0 || db < -200.0 || db > 50.0)
-            continue; // header/dong hong: bo qua nhu PowerShell v0630
+            || hz <= 0.0 || hz > 100000.0 || db < -200.0 || db > 50.0) {
+            ++skippedLines; continue;
+        }
         const auto key = parts[0].trim();
-        if (key.isEmpty()) continue;
+        if (key.isEmpty()) { ++skippedLines; continue; }
         Group* group = nullptr;
         for (auto& candidate : groups)
             if (candidate.key == key) { group = &candidate; break; }
         if (group == nullptr) {
-            if ((int)groups.size() >= maxHistory) continue;
+            if ((int)groups.size() >= maxHistory) { ++skippedLines; continue; }
             groups.push_back(Group());
             group = &groups.back();
             group->key = key;
@@ -455,8 +468,9 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
             }
         }
         if (!group->frame.centerHz.empty()
-            && hz <= group->frame.centerHz.back())
-            continue;
+            && hz <= group->frame.centerHz.back()) {
+            ++skippedLines; continue;
+        }
         group->frame.centerHz.push_back(hz);
         group->frame.magDb.push_back(db);
         double phase = nan, coh = nan;
@@ -482,8 +496,13 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         if (group->stamp.isEmpty() && parts.size() >= 9
             && parts[8].trim().isNotEmpty()) {
             double metaDelay = 0.0;
-            if (parseSzsNumber(parts[7], metaDelay))
-                group->delayMs = metaDelay;
+            if (parts[7].trim().isNotEmpty()) {
+                if (parseSzsNumber(parts[7], metaDelay)
+                    && validDelayMs(metaDelay))
+                    group->delayMs = metaDelay;
+                else
+                    ++skippedDelay; // Delay ngoai -100..100 ms -> NaN
+            }
             group->stamp = parts[8].trim();
         }
     }
@@ -493,11 +512,20 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         if (group.frame.centerHz.size() >= 2) {
             group.frame.valid = true;
             valid.push_back(std::move(group));
+        } else {
+            skippedLines += (int)group.frame.centerHz.size();
         }
     if (valid.empty()) {
-        if (error != nullptr)
+        if (error != nullptr) {
             *error = juce::String::fromUTF8(
                 "File Phiên không có trace hợp lệ - giữ nguyên Data Bar");
+            if (skippedLines > 0 || skippedDelay > 0)
+                *error += juce::String::fromUTF8(" (đã bỏ qua ")
+                    + juce::String(skippedLines)
+                    + juce::String::fromUTF8(" dòng hỏng, ")
+                    + juce::String(skippedDelay)
+                    + juce::String::fromUTF8(" DelayMs ngoài -100..100 ms)");
+        }
         return false;
     }
 
@@ -518,6 +546,12 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
     }
     hasCapture = true;
     syncParallel();
+    if (error != nullptr && (skippedLines > 0 || skippedDelay > 0))
+        *error = juce::String::fromUTF8("Đã bỏ qua ")
+            + juce::String(skippedLines)
+            + juce::String::fromUTF8(" dòng hỏng, ")
+            + juce::String(skippedDelay)
+            + juce::String::fromUTF8(" DelayMs ngoài -100..100 ms");
     return true;
 }
 
@@ -656,6 +690,7 @@ bool captureKindSelfTest(juce::String& log) {
               && szsBack.history[1].phaseDeg[0] == 45.0
               && std::abs(szsBack.history[1].coherence[1] - 0.99) < 0.001
               && szsText.contains(";5.46;2026-12-28 16:30 00") && !szsText.contains("TF;X")
+              && szsText.contains(";100,00;") && szsText.contains(";1000,00;")
               && szsText.contains("TF X Y #2;") && szsBack.histMeta[1] == "TF X Y"
               && std::abs(szsBack.histDelayMs[1] - 5.46) < 0.001
               && szsBack.histStamp[1] == "2026-12-28 16:30 00"
@@ -691,7 +726,24 @@ bool captureKindSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("Phiên .szs hỏng giữ nguyên Data Bar"),
               !szsBack.parseSessionSzs("khong phai phien", &szsErr)
               && szsBack.history.size() == 1
-              && szsBack.histMeta[0] == "TfCu");
+              && szsBack.histMeta[0] == "TfCu"
+              && szsErr.contains("1"));
+        const juce::String mixedSzs =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp\r\n"
+            "Good #1;20,00;-3,00;2;45,00;90,0;1;999;2026-12-29 19:00:00\r\n"
+            "Good #1;20,00;-3,00;2;45,00;90,0;1;999;2026-12-29 19:00:00\r\n"
+            "Good #1;NaN;-3,00;2;45,00;90,0;1;;\r\n"
+            "Good #1;100,00;Infinity;2;0,00;99,0;1;;\r\n"
+            "dong hong khong co dau cham phay\r\n"
+            "Good #1;1000,00;0,00;2;0,00;99,0;1;999;2026-12-29 19:00:00\r\n";
+        check(juce::String::fromUTF8("Phiên .szs đếm skipped, DelayMs ngoài -100..100 thành NaN"),
+              szsBack.parseSessionSzs(mixedSzs, &szsErr)
+              && szsBack.history.size() == 1
+              && szsBack.history[0].centerHz.size() == 2
+              && szsBack.history[0].centerHz[0] == 20.0
+              && szsBack.history[0].centerHz[1] == 1000.0
+              && std::isnan(szsBack.histDelayMs[0])
+              && szsErr.contains("4") && szsErr.contains("1"));
     }
     return allOk;
 }

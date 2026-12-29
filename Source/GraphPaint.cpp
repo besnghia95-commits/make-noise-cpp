@@ -262,7 +262,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
   // Nhan co nen den, kep trong khung, lech hang theo thu tu de nhieu
   // dinh khong de chu o DPI100/125/150 sang/toi.
   if(s.mode==0&&s.feedbackMarks&&!s.feedbackMarks->empty()){
-   int markIdx=0;
+   // DPI150: 2 luot - luot 0 ve MOI cot do + hom notch truoc, luot 1
+   // ve MOI nhan sau cung; cot cua mark sau khong de mep chu notch
+   // cua mark truoc, nhan giu du Hz/dB/notch/Q va chong nhau nhu cu.
+   for(int pass=0;pass<2;++pass){int markIdx=0;
    // CI210: nhan 1kHz/2.52kHz chong nhau. Ghi lai o nhan da dat
    // theo tung khung (slot+loai) de nhan sau tu lech xuong duoi,
    // khong de chu len nhau.
@@ -330,9 +333,10 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      const auto splot=spectroPlotArea(specSlots[slot]);
      if(s.spectrumFrameType[slot]==0){
       int x=hzX(mk.hz,plot);int top=dbToY(mk.levelDb,plot);
+      if(pass==1){drawLabel(plot,x,juce::jmax(plot.getY()+24+(markIdx%3)*34,top-36),placedLabels[slot][0]);}
+      else{
       g.setColour(juce::Colours::red.withAlpha(alpha));
       g.fillRect(x-4,top,9,plot.getBottom()-top);
-      drawLabel(plot,x,juce::jmax(plot.getY()+24+(markIdx%3)*34,top-36),placedLabels[slot][0]);
       juce::Path dip;
       auto dipPt=[&](double hz,double db){
        return juce::Point<float>((float)hzX(hz,plot),(float)dbToY(db,plot));};
@@ -341,13 +345,13 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
       dip.lineTo(dipPt(mk.hz*std::sqrt(2.0),mk.levelDb));
       juce::Path dashed;float dashLens[2]={5.0f,4.0f};
       juce::PathStrokeType(1.6f).createDashedStroke(dashed,dip,dashLens,2);
-      g.setColour(juce::Colours::yellow.withAlpha(alpha));g.fillPath(dashed);}
+      g.setColour(juce::Colours::yellow.withAlpha(alpha));g.fillPath(dashed);}}
      if(s.spectrumFrameType[slot]==1){
       int x=hzX(mk.hz,splot);
-      g.setColour(juce::Colours::red.withAlpha(alpha));
-      g.fillRect(x-3,splot.getY(),7,splot.getHeight());
-      drawLabel(splot,x,splot.getY()+8+(markIdx%3)*38,placedLabels[slot][1]);}}
-    ++markIdx;}}
+      if(pass==0){g.setColour(juce::Colours::red.withAlpha(alpha));
+       g.fillRect(x-3,splot.getY(),7,splot.getHeight());}
+      else drawLabel(splot,x,splot.getY()+8+(markIdx%3)*38,placedLabels[slot][1]);}}
+    ++markIdx;}}}
   // Crosshair con tro nhu Suite: doc + ngang xam sang, readout cam
   // (cursorLabel) hien Hz/dB/Peak cung luc.
   for(int slot=0;slot<2;++slot)if(s.cursorInSpectrum&&!specSlots[slot].isEmpty()){

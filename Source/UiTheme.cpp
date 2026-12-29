@@ -36,7 +36,7 @@ juce::Font SuiteLookAndFeel::getPopupMenuFont() {
 }
 void SuiteLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b,
                                             const juce::Colour& bg, bool over, bool down) {
-    auto c = b.getToggleState() ? juce::Colour(mn::ui::buttonSelected) : bg;
+    auto c = bg; // JUCE da chon buttonColourId/buttonOnColourId theo toggle, khong ep xam
     if (down) c = c.darker(0.25f);
     else if (over) c = c.brighter(0.12f); // hover sang nhu anh ho so Suite
     g.setColour(c);
@@ -126,6 +126,10 @@ bool ctrlRepaintSelfTest(juce::String& log) {
           "Nut Tat Pink chu trang tren xanh dam tuong phan >4.5");
     check(contrastRatio(juce::Colour(lightText), juce::Colour(lightButton)) > 4.5,
           "Nut Bat Pink skin sang chu toi tuong phan >4.5");
+    check(contrastRatio(juce::Colours::black, juce::Colour(buttonSelected)) > 4.5,
+          "Nut bat skin toi chu den tren xam chon tuong phan >4.5");
+    check(contrastRatio(juce::Colour(lightText), juce::Colour(0xffcfd8e3)) > 4.5,
+          "Nut bat skin sang chu toi tuong phan >4.5");
     check(contrastRatio(juce::Colours::white, juce::Colour(buttonGrey)) > 3.0,
           "Nut Bat Pink skin toi chu trang doc duoc");
     return ok;
@@ -140,7 +144,7 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             b->setColour(juce::TextButton::buttonOnColourId,
                          light ? juce::Colour(0xffcfd8e3) : juce::Colour(buttonSelected));
             b->setColour(juce::TextButton::textColourOffId, txt);
-            b->setColour(juce::TextButton::textColourOnId, txt);
+            b->setColour(juce::TextButton::textColourOnId, light ? txt : juce::Colours::black);
         }
         if (auto* t = dynamic_cast<juce::ToggleButton*>(c)) {
             t->setColour(juce::ToggleButton::textColourId, txt);
@@ -211,4 +215,5 @@ void styleGenLevelEditor(juce::TextEditor& editor, bool light) {
     editor.setVisible(true);
     editor.repaint();
 }
+
 } // namespace mn::ui
