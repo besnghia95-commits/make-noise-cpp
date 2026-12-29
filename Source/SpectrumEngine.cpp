@@ -230,7 +230,6 @@ std::string SpectrumEngine::goldenSelfTest(){
      "aWeight NaN khong lan NaN");
  return log;
 }
-}
 
 double spectrumFeedbackNotchDb(double promDb){
  if(promDb>15.0) return -12.0;
@@ -269,3 +268,4 @@ std::vector<SpectrumFeedbackPoint> SpectrumFeedbackDetector::update(
  hold_=next;
  return out;
 }
+} // namespace mn
