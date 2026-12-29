@@ -1550,10 +1550,10 @@ bool settingsSelfTest(juce::String& log) {
     {
         auto mainShaped = makeGoodSettings(2);
         juce::String mainErr;
-        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (426+2 thư mục+18 lịch sử trường)"),
+        check(juce::String::fromUTF8("doc dạng Main ghi qua validate (512+2 global+2 thư mục+22 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)
                   && mainShaped.getDynamicObject()->getProperties().size()
-                         == 286 + 140 + 2 + 11 * 2);
+                         == 286 + 226 + 2 + 2 + 11 * 2);
         check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
         auto mainLoaded = store.load();
         auto& mr = mainLoaded.root;

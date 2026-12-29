@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <thread>
 #include "AudioTypes.h"
 #include "Backends.h"
 #include "PinkNoise.h"
@@ -98,6 +99,28 @@ public:
        ?gen.activeCachedCrestDb():crestDbForType(gen.type.load());}
  // Chi bao sweep xong cua dung epoch dang cho: Play moi/Stop sau khi
  // sweep xong tang epoch nen timer cu khong tat duoc luot phat moi.
+ struct SweepRecord{std::vector<float> mea,ref;int count=0;double sampleRate=48000;int engine=0;bool valid=false;double meaRmsDb=-120,refRmsDb=-120;juce::String error;};
+ // Ghi Mea/Ref Quet 10s: cap phat truoc o UI thread (12s), callback
+ // chi ghi mau+tang count, khong cap phat/khoa/UI/file.
+ bool startSweepRecord(int idx){cancelSweepRecord();int ps=config.pairStart;auto&st=tfSettings[idx&3];
+  recMeaCh=ps+(st.meaCh?1:0);recRefCh=ps+(st.refCh?1:0);recEngine=idx&3;
+  double sr=config.sampleRate;recSampleRate=sr;
+  if(!std::isfinite(sr)||sr<8000||sr>384000||ps<0||recMeaCh==recRefCh||recMeaCh>=actualInputChannels.load()||recRefCh>=actualInputChannels.load()||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)){recording=false;recCount=0;return false;}
+  recMea.assign((size_t)(12*sr),0.0f);recRef.assign((size_t)(12*sr),0.0f);
+  recCount=0;recording=true;return true;}
+ void cancelSweepRecord(){recording=false;while(recInFlight.load()>0)std::this_thread::yield();recCount=0;}
+ SweepRecord stopSweepRecord(){recording=false;while(recInFlight.load()>0)std::this_thread::yield();SweepRecord r;
+  r.count=recCount.load();r.sampleRate=recSampleRate;r.engine=recEngine;
+  r.mea.assign(recMea.begin(),recMea.begin()+juce::jmin(r.count,(int)recMea.size()));
+  r.ref.assign(recRef.begin(),recRef.begin()+juce::jmin(r.count,(int)recRef.size()));
+  auto rms=[&](std::vector<float>&v){double e=0;for(float x:v)e+=(double)x*x;
+   return v.empty()?-120.0:10*std::log10(juce::jmax(1e-12,e/(double)v.size()));};
+  r.meaRmsDb=rms(r.mea);r.refRmsDb=rms(r.ref);
+  if(r.count<(int)(10*r.sampleRate))r.error=juce::String::fromUTF8("Thiếu mẫu ghi Mea/Ref");
+  else if(r.refRmsDb<-60)r.error=juce::String::fromUTF8("Ref dưới -60 dBFS");
+  else if(r.meaRmsDb<-70)r.error=juce::String::fromUTF8("Mea dưới -70 dBFS");
+  else r.valid=true; return r;}
+ bool sweepRecording() const {return recording.load();}
  bool sweepFinished(){
    if(!gen.sweepDone.load()||gen.on.load()||!pinkOn.load())return false;
    if(gen.sweepDoneEpoch.load()!=genEpoch.load())return false;
@@ -192,6 +215,8 @@ private:
                    int frames,double timestampSec,bool discontinuity=false);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
  Generator gen; ScopeRing ring;
+ std::vector<float> recMea,recRef;std::atomic<int> recCount{0};
+ std::atomic<bool> recording{false};std::atomic<int> recInFlight{0};int recMeaCh=-1,recRefCh=-1,recEngine=0;double recSampleRate=48000;
  std::atomic<bool> pinkOn{false}; std::atomic<uint64_t> genEpoch{0};
  std::atomic<double> polCorr{0};
  std::atomic<int> actualInputChannels{0}; std::atomic<bool> multiDownstream{false}; std::atomic<bool> seenCallback{false};

@@ -2375,8 +2375,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  tfEnableButton.onClick=[this]{int i=tfSelBox.getSelectedId()-1; engine.tfSettings[i].enabled=!engine.tfSettings[i].enabled;
   tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?juce::String::fromUTF8(" bật"):juce::String::fromUTF8(" tắt")),juce::dontSendNotification); saveSettings();};
  // run161: ten ngan vua o chon Ctrl hep (khong con "..."), chi tiet o tooltip.
- genBox.addItemList({"Noise","White","Sine",juce::String::fromUTF8("Vuông"),"Sweep log","WAV","Pink Sweep","SMPTE"},1); genBox.setSelectedId(1);
- genBox.setTooltip(juce::String::fromUTF8("Loại tín hiệu phát: Noise/White/Sine/Vuông (cảnh báo)/Sweep log 10s one-shot/WAV/Pink Sweep 10s/SMPTE 60Hz+7kHz"));
+ genBox.addItemList({"Noise","White","Sine",juce::String::fromUTF8("Vuông"),juce::String::fromUTF8("Quét 1 lượt 10s"),"WAV",juce::String::fromUTF8("Quét nhiễu hồng 1 lượt 10s"),"SMPTE"},1); genBox.setSelectedId(1);
+ genBox.setTooltip(juce::String::fromUTF8("Loại tín hiệu phát: Noise/White/Sine/Vuông (cảnh báo)/Quét 1 lượt 10s/WAV/Quét nhiễu hồng 1 lượt 10s/SMPTE 60Hz+7kHz"));
  auto applyGen=[this]{
   double fRaw=genFreqEditor.getText().getDoubleValue();
   double f=(fRaw>0&&std::isfinite(fRaw))?juce::jlimit(10.0,20000.0,fRaw):1000.0;
@@ -2503,6 +2503,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
      genConfirmedOutDb=mn::genOutputDbCrest(lv,engine.generatorWarningCrestDbForType(gt0),juce::jmax(trim0,trim1));
      genConfirmedSquareOutDb=(gt0==3)?genConfirmedOutDb:-1e9;}
    else{genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;}
+   if(gt0==4||gt0==6){int se=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);sweepEngine=se;lastSweepRecord=AudioEngine::SweepRecord{};
+     if(!engine.startSweepRecord(se)){result.setText(juce::String::fromUTF8("Không ghi được Mea/Ref: thiếu cặp kênh/sample rate — không phát quét"),juce::dontSendNotification);return;}}
    engine.setPinkEnabled(true,lv);updateButtons();};
   start();};
  genWavButton.setButtonText(juce::String::fromUTF8("Nạp WAV phát"));
@@ -5191,7 +5193,7 @@ void MainComponent::timerCallback(){
   // tick nay de khong con bong chu dropdown tren nut duoi.
   if(comboPopupWasActive&&!popup)repaintPanels();
   comboPopupWasActive=popup;}
- if(engine.isOpen()&&engine.deviceLost()){
+ if(engine.isOpen()&&engine.deviceLost()){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};
   invalidateGenPending(); // mat thiet bi: hop canh bao/Play cu khong ap phien sau
   engine.close(); invalidateTfDelayLocks(3); updateButtons();
   status.setText(juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại USB, bấm Làm mới thiết bị, Mở thiết bị, Chạy"),juce::dontSendNotification);
@@ -5331,20 +5333,22 @@ void MainComponent::timerCallback(){
  bool sweepDone=engine.sweepFinished();
  {int gt=engine.generatorType();bool sweeping=engine.pinkEnabled()&&(gt==4||gt==6);
   if(sweeping&&!sweepAccumActive){sweepAccum=mn::TFFrame{};sweepAccumActive=true;
-   sweepEngine=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);}
+   sweepEngine=sweepEngine>=0?sweepEngine:juce::jlimit(0,3,tfSelBox.getSelectedId()-1);}
   if(sweeping&&sweepEngine>=0&&lastTFs[sweepEngine].valid)
    sweepAccum=mn::mergeSweepCapture(sweepAccum,lastTFs[sweepEngine]);
-  if(!sweeping&&!sweepDone){sweepAccumActive=false;sweepEngine=-1;}}
+  if(!sweeping&&!sweepDone){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};}}
  if(sweepDone){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());
   int sweepSel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
   (void)sweepSel; sweepAccumActive=false; // dung accum cong don tung tick, khong gan lai frame cuoi
-  sweepCaptureFresh=true;captureSweepTf(sweepEngine);sweepEngine=-1;
+  lastSweepRecord=engine.stopSweepRecord();auto& sweepRec=lastSweepRecord;
+  if(!sweepRec.valid){sweepCaptureFresh=false;result.setText(juce::String::fromUTF8("Quét xong nhưng ghi Mea/Ref lỗi: ")+sweepRec.error+juce::String::fromUTF8(" — giữ Magnitude cũ, không Capture"),juce::dontSendNotification);}
+  else{sweepCaptureFresh=true;captureSweepTf(sweepEngine);}sweepEngine=-1;
   int finiteMag[3]={0,0,0},finitePhase[3]={0,0,0},finiteCoh[3]={0,0,0};
   for(size_t k=0;k<sweepAccum.centerHz.size();++k){int band=sweepAccum.centerHz[k]<200?0:(sweepAccum.centerHz[k]<2000?1:2);
    if(k<sweepAccum.magDb.size()&&std::isfinite(sweepAccum.magDb[k]))++finiteMag[band];
    if(k<sweepAccum.phaseDeg.size()&&std::isfinite(sweepAccum.phaseDeg[k]))++finitePhase[band];
    if(k<sweepAccum.coherence.size()&&std::isfinite(sweepAccum.coherence[k]))++finiteCoh[band];}
-  result.setText(juce::String::fromUTF8("Sweep one-shot xong: đã giữ Magnitude và tự Capture TF, ")
+  if(sweepRec.valid)result.setText(juce::String::fromUTF8("Sweep one-shot xong: đã giữ Magnitude và tự Capture TF, ")
    +juce::String((int)sweepAccum.centerHz.size())+juce::String::fromUTF8(" điểm, ")
    +(sweepAccum.centerHz.empty()?juce::String():juce::String(sweepAccum.centerHz.front(),0)+"-"+juce::String(sweepAccum.centerHz.back(),0)+" Hz")
    +juce::String::fromUTF8(", Mag/Phase/Coh hữu hạn thấp/trung/cao ")

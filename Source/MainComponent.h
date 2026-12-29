@@ -220,7 +220,7 @@ private:
  bool captureSpectrumEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  bool captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  // v0631: dong bang du lieu luc bam Chup, hoi ten, Huy khong luu
- std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; bool sweepAccumActive=false; int sweepEngine=-1; mn::TFFrame sweepAccum;
+ std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; bool sweepAccumActive=false; int sweepEngine=-1; mn::TFFrame sweepAccum; AudioEngine::SweepRecord lastSweepRecord;
  void captureCurrentView(bool all); void captureSweepTf(int lockedEngine);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;

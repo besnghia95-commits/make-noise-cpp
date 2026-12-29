@@ -97,7 +97,7 @@ juce::Result AudioEngine::start(){ streamGen.fetch_add(1); if(!backend) return j
  for(auto&e:tfEngines)e.reset(); analyzer.clear(); seenCallback=false;
  actualInputChannels=0; streamRunning=true; // callback co the den truoc start() tra ve
  auto r=backend->start(); meter.running=r.wasOk(); streamRunning=r.wasOk(); lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage(); return r;}
-void AudioEngine::stop(){ streamRunning=false; if(backend)backend->stop(); meter.running=false;
+void AudioEngine::stop(){ cancelSweepRecord(); streamRunning=false; if(backend)backend->stop(); meter.running=false;
  genEpoch.fetch_add(1);gen.epoch=genEpoch.load();
  pinkOn=false; gen.on=false; clearGenHold();
  // Callback da dung: khong con fade nghe duoc, audible cu treo lam
@@ -184,6 +184,10 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
    int ch=tfSettings[i].specChan;
    if(ch>=0&&ch<inCount&&ins[ch]&&(inUseMask.load()>>ch&1)) spectrumEngines[i].push(ins[ch]+off,n);
   }
+  recInFlight.fetch_add(1);if(recording.load()&&recMeaCh>=0&&recRefCh>=0&&recMeaCh<inCount&&recRefCh<inCount&&ins[recMeaCh]&&ins[recRefCh]){
+   int pos=recCount.load();int room=(int)recMea.size()-pos;int m=juce::jmin(n,juce::jmax(0,room));
+   for(int k=0;k<m;++k){recMea[(size_t)pos+k]=ins[recMeaCh][off+k];recRef[(size_t)pos+k]=ins[recRefCh][off+k];}
+   recCount=pos+m;}recInFlight.fetch_sub(1);
   for(int i=0;i<nt;++i){
    int mea=ps+(tfSettings[i].meaCh?1:0);
    int ref=ps+(tfSettings[i].refCh?1:0);
@@ -892,6 +896,29 @@ bool audioBackendSelfTest(juce::String& log){
  log+=U("INFO thiết bị WinMM=")+juce::String(counts[0])+" WASAPI Shared="+juce::String(counts[1])
      +" WASAPI Exclusive="+juce::String(counts[2])+" ASIO="+juce::String(counts[3])+"\n";
  check(U("Liệt kê WinMM/WASAPI/ASIO không crash, dữ liệu hợp lệ"),sane);
+ {auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
+  g.config.pairStart=0;g.config.sampleRate=48000;g.config.input.inputChannels=2;g.actualInputChannels=2;
+  check(U("Ghi Mea/Ref bat dau"),g.startSweepRecord(0));
+  std::vector<float> l(4800,0.1f),r(4800,0.2f),oL(4800),oR(4800);
+  const float* ins[2]={l.data(),r.data()};
+  g.processMulti(ins,2,oL.data(),oR.data(),4800,0.0);
+  auto rec=g.stopSweepRecord();
+  check(U("Ghi Mea/Ref dung count/thu tu"),rec.count==4800&&rec.mea[0]==0.1f&&rec.ref[0]==0.2f&&!rec.valid);
+  g.startSweepRecord(0);g.cancelSweepRecord();
+  check(U("Ghi Mea/Ref huy xoa count"),g.stopSweepRecord().count==0);
+  g.config.pairStart=5;check(U("Ghi Mea/Ref thieu cap tu choi"),!g.startSweepRecord(0));g.config.pairStart=0;
+  g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=1;check(U("Ghi Mea/Ref cung kenh tu choi"),!g.startSweepRecord(0));
+  g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=0;g.setChannelUseMask8(3,3);
+  check(U("Ghi Mea/Ref dao kenh bat dau"),g.startSweepRecord(0));
+  {std::vector<float> a(480000,0.1f),b(480000,0.2f),x(480000),y(480000);const float* ii[2]={a.data(),b.data()};
+   g.processMulti(ii,2,x.data(),y.data(),480000,0.0);auto rr=g.stopSweepRecord();
+   check(U("Ghi Mea/Ref du 10s valid dao dung"),rr.valid&&rr.count==480000&&rr.mea[0]==0.2f&&rr.ref[0]==0.1f);}
+  g.tfSettings[0].meaCh=0;g.tfSettings[0].refCh=1;g.setChannelUseMask8(1,3);
+  check(U("Ghi Mea/Ref tat Use tu choi"),!g.startSweepRecord(0));g.setChannelUseMask8(3,3);
+  g.startSweepRecord(0);g.stop();check(U("Ghi Mea/Ref stop xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);
+  g.startSweepRecord(0);{std::vector<float> a(600000,0.1f),b(600000,0.0001f),x(600000),y(600000);const float* ii[2]={a.data(),b.data()};
+   g.processMulti(ii,2,x.data(),y.data(),600000,0.0);auto rr=g.stopSweepRecord();
+   check(U("Ghi Mea/Ref tran 12s + Ref yeu gate"),rr.count==576000&&!rr.valid);}}
  return all;
 }
 }
