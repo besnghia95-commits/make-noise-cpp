@@ -1042,6 +1042,9 @@ bool audioBackendSelfTest(juce::String& log){
  log+=U("INFO thiết bị WinMM=")+juce::String(counts[0])+" WASAPI Shared="+juce::String(counts[1])
      +" WASAPI Exclusive="+juce::String(counts[2])+" ASIO="+juce::String(counts[3])+"\n";
  check(U("Liệt kê WinMM/WASAPI/ASIO không crash, dữ liệu hợp lệ"),sane);
+ // Timestamp callback don dieu nhu stream that: 0, 0.1, 0.2,
+ // 10.2, 22.7. Lap lai 0 o luot sau bi dung la callback cu
+ // (recStartNextTimestamp) va bi bo dung thiet ke chong ghi head.
  {auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
   g.config.pairStart=0;g.config.sampleRate=48000;g.config.input.inputChannels=2;g.syncConfigMirror();g.actualInputChannels=2;
   g.streamRunning=true;g.channelPresentMask=0xFF;g.setChannelUseMask8(0xFF,3);
@@ -1058,7 +1061,7 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Ghi Mea3/Ref4 bat dau"),g.startSweepRecord(0));
   {std::vector<float> c0(4800,0.01f),c1(4800,0.02f),c2(4800,0.3f),c3(4800,0.4f),x(4800),y(4800);
    const float* ii[4]={c0.data(),c1.data(),c2.data(),c3.data()};
-   g.processMulti(ii,4,x.data(),y.data(),4800,0.0);auto rr=g.stopSweepRecord();
+   g.processMulti(ii,4,x.data(),y.data(),4800,0.1);auto rr=g.stopSweepRecord();
    check(U("Ghi Mea3/Ref4 dung In3/In4"),rr.count==4800&&rr.mea[0]==0.3f&&rr.ref[0]==0.4f);}
   g.actualInputChannels=3;check(U("Ghi kenh vuot actual tu choi"),!g.startSweepRecord(0));g.actualInputChannels=4;
   g.tfSettings[0].meaCh=8;check(U("Ghi kenh >7 tu choi"),!g.startSweepRecord(0));g.tfSettings[0].meaCh=2;
@@ -1068,17 +1071,17 @@ bool audioBackendSelfTest(juce::String& log){
   g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=0;g.setChannelUseMask8(3,3);
   check(U("Ghi Mea/Ref dao kenh bat dau"),g.startSweepRecord(0));
   {std::vector<float> a(480000,0.1f),b(480000,0.2f),x(480000),y(480000);const float* ii[2]={a.data(),b.data()};
-   g.processMulti(ii,2,x.data(),y.data(),480000,0.0);auto rr=g.stopSweepRecord();
+   g.processMulti(ii,2,x.data(),y.data(),480000,0.2);auto rr=g.stopSweepRecord();
    check(U("Ghi Mea/Ref du 10s valid dao dung"),rr.valid&&rr.count==480000&&rr.mea[0]==0.2f&&rr.ref[0]==0.1f);}
   g.tfSettings[0].meaCh=0;g.tfSettings[0].refCh=1;g.setChannelUseMask8(1,3);
   check(U("Ghi Mea/Ref tat Use tu choi"),!g.startSweepRecord(0));g.setChannelUseMask8(3,3);
   g.startSweepRecord(0);g.stop();check(U("Ghi Mea/Ref stop xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);
   g.streamRunning=true;g.channelPresentMask=0xFF;g.actualInputChannels=2;g.setChannelUseMask8(3,3);
   g.startSweepRecord(0);{std::vector<float> a(600000,0.1f),b(600000,0.0001f),x(600000),y(600000);a[575999]=0.3f;a[576000]=0.4f;const float* ii[2]={a.data(),b.data()};
-   g.processMulti(ii,2,x.data(),y.data(),600000,0.0);auto rr=g.stopSweepRecord();
+   g.processMulti(ii,2,x.data(),y.data(),600000,10.2);auto rr=g.stopSweepRecord();
    check(U("Ghi Mea/Ref tran 12s + Ref yeu gate"),rr.count==576000&&!rr.valid&&rr.mea.back()==0.3f);}
   g.actualInputChannels=2;g.startSweepRecord(0);{std::vector<float> a(480000,0.00001f),b(480000,0.2f),x(480000),y(480000);const float* ii[2]={a.data(),b.data()};
-   g.processMulti(ii,2,x.data(),y.data(),480000,0.0);check(U("Ghi Mea yeu gate"),!g.stopSweepRecord().valid);}
+   g.processMulti(ii,2,x.data(),y.data(),480000,22.7);check(U("Ghi Mea yeu gate"),!g.stopSweepRecord().valid);}
   g.actualInputChannels=2;g.streamRunning=true;g.channelPresentMask=0xFF;g.startSweepRecord(0);g.close();check(U("Ghi Mea/Ref close xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);
   g.config.pairStart=6;g.actualInputChannels=4;g.tfSettings[0].meaCh=2;g.tfSettings[0].refCh=3;
   g.setChannelUseMask8(0x0c,3);g.streamRunning=true;g.seenCallback=true;g.channelPresentMask=0xF;
