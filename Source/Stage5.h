@@ -25,6 +25,25 @@ inline double effectiveTrimDbForActualRmsCapped(double rms,double crest,double t
 inline double genTrimCrestDbForState(double cached,double target,bool audible){return audible?juce::jmax(cached,target):target;}
 inline bool genNeedsWarningCrest(double req,int,double crest,double trim){return req+crest+trim>-12.1;}
 inline bool genConfirmedAllows(double req,int,double crest,double trim,double confirmed,double){return req+crest+trim<=confirmed+0.01;}
+
+inline bool genFreqOnlyWhilePendingOrHold(bool pendingOrHold,double wantLv,double curLv,int wantType,int curType){
+ return pendingOrHold&&std::abs(wantLv-curLv)<=0.01&&wantType==curType;}
+inline bool genFreqOnlyCancelsTrimPending(bool trimPending,double wantLv,double curLv,int wantType,int curType){
+ return trimPending&&std::abs(wantLv-curLv)<=0.01&&wantType==curType;}
+inline double genOutputDbCrest(double lv,double crest,double trim){return lv+crest+trim;}
+inline bool parseGenLevelDb(const juce::String& text,double& out){
+ auto t=text.trim(); if(t.isEmpty())return false;
+ if(t.endsWithIgnoreCase("dB"))t=t.dropLastCharacters(2).trim();
+ int i=0; if(i<t.length()&&(t[i]=='-'||t[i]=='+'))++i;
+ bool digit=false,dot=false;
+ for(;i<t.length();++i){juce::juce_wchar c=t[i];
+  if(c>='0'&&c<='9')digit=true;
+  else if((c=='.'||c==',')&&!dot)dot=true;
+  else return false;}
+ if(!digit)return false;
+ double v=t.replace(",",".").getDoubleValue();
+ if(!std::isfinite(v))return false; out=clampGenLevelDb(v); return true;}
+inline double genWarningCrestDb(double crest){return std::isfinite(crest)?std::max(0.0,crest):12.0;}
 struct Generator {
     std::atomic<int> type{0};
     std::atomic<double> freq{1000}, levelDb{-48};

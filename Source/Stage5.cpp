@@ -1,3 +1,4 @@
+#include <limits>
 #include "Stage5.h"
 #include "SpectrumEngine.h"
 namespace mn {
@@ -74,6 +75,11 @@ bool stage5SelfTest(juce::String& log){
       chk(p0.verdict==0,"Polarity khong bu delay thi chua ro (cong chat luong)");
       std::vector<float> quiet(8192,0.0f);
       chk(polarityCheck(quiet,ref,5.0,sr).verdict==0,"Polarity im lang chua ro"); }
+    {double v=0;chk(parseGenLevelDb("0 dB",v)&&v==0&&parseGenLevelDb("-48,5",v)&&std::abs(v+48.5)<1e-9&&!parseGenLevelDb("",v)&&!parseGenLevelDb("abc",v)
+     &&!parseGenLevelDb("-",v)&&!parseGenLevelDb(".",v)&&!parseGenLevelDb("--48",v)&&!parseGenLevelDb("1.2.3",v)&&!parseGenLevelDb("12,34,56",v)&&!parseGenLevelDb("12dBx",v),"parseGenLevelDb bien");
+     chk(genFreqOnlyWhilePendingOrHold(true,-30,-30,0,0)&&!genFreqOnlyWhilePendingOrHold(true,-20,-30,0,0)&&!genFreqOnlyWhilePendingOrHold(false,-30,-30,0,0),"genFreqOnly pending/hold");
+     chk(genFreqOnlyCancelsTrimPending(true,-30,-30,3,3)&&!genFreqOnlyCancelsTrimPending(true,-30,-30,0,3),"genFreqOnly huy Trim pending");
+     chk(std::abs(genOutputDbCrest(-20,0,3)+17)<1e-9&&genWarningCrestDb(0)==0&&genWarningCrestDb(-3)==0&&genWarningCrestDb(35)==35&&genWarningCrestDb(std::numeric_limits<double>::quiet_NaN())==12&&genWarningCrestDb(std::numeric_limits<double>::infinity())==12&&genWarningCrestDb(-std::numeric_limits<double>::infinity())==12,"genOutputDbCrest/genWarningCrestDb");}
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;

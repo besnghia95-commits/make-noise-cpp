@@ -248,7 +248,7 @@ private:
  int specEngineCount=0,tfEngineCount=0; juce::Label engineEmptyHint;
  bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
  bool backendChoiceLocked=false; // chon tay/settings/snapshot/I-O hop le: uu tien ASIO khong ghi de
- bool ioInTicked=false,ioOutTicked=false; juce::String persistedInputId,persistedOutputId; // da tick o tab Input/Output: moi hien cong duoi
+ bool ioInTicked=false,ioOutTicked=false; juce::String persistedInputId,persistedOutputId; int persistedPairStart=0; // da tick o tab Input/Output: moi hien cong duoi
  bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
  int tfDelayStatus[4]{0,0,0,0}; // 0 chua khoa 1 da khoa 2 coh yeu 3 chua chay 4 mau CI
  void invalidateTfDelayLocks(int status=3);

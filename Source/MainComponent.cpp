@@ -5021,13 +5021,13 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
  {juce::juce_wchar ch=k.getTextCharacter();
   if(ch>='1'&&ch<='9'){applyPreset(ch-'1',mods.isShiftDown());return true;}
   if(mods.isShiftDown()&&juce::String("!@#$%^&*(").containsChar(ch)){applyPreset(juce::String("!@#$%^&*(").indexOfChar(ch),true);return true;}}
- if(code=='='||code=='+'){double span=(dbTop-dbBottom)*0.8,c=(dbTop+dbBottom)/2;dbTop=c+span/2;dbBottom=c-span/2;repaint();return true;}
- if(code=='-'){double span=juce::jmin(140.0,(dbTop-dbBottom)/0.8),c=(dbTop+dbBottom)/2;dbTop=c+span/2;dbBottom=c-span/2;repaint();return true;}
+ if(code=='='||code=='+'){double span=juce::jmax(6.0,(dbTop-dbBottom)*0.8),c=(dbTop+dbBottom)/2;dbTop=juce::jmin(30.0,c+span/2);dbBottom=dbTop-span;if(dbBottom<-140){dbBottom=-140;dbTop=dbBottom+span;}repaint();return true;}
+ if(code=='-'){double span=juce::jmin(170.0,(dbTop-dbBottom)/0.8),c=(dbTop+dbBottom)/2;dbTop=juce::jmin(30.0,c+span/2);dbBottom=dbTop-span;if(dbBottom<-140){dbBottom=-140;dbTop=dbBottom+span;}repaint();return true;}
  if(code==juce::KeyPress::leftKey||code==juce::KeyPress::rightKey){
    double f=code==juce::KeyPress::leftKey?0.85:1.18;
    if(fMin*f>=10&&fMax*f<=40000){fMin*=f;fMax*=f;}repaint();return true;}
  if(code==juce::KeyPress::upKey||code==juce::KeyPress::downKey){
-   double d=code==juce::KeyPress::upKey?3:-3;dbTop+=d;dbBottom+=d;repaint();return true;}
+   double d=code==juce::KeyPress::upKey?3:-3;d=juce::jlimit(-140.0-dbBottom,30.0-dbTop,d);dbTop+=d;dbBottom+=d;repaint();return true;}
  if(code==juce::KeyPress::spaceKey){
    if(dynamic_cast<juce::ComboBox*>(origin)!=nullptr)return false;
    if(mods.isShiftDown())captureAllButton.triggerClick();else captureTFButton.triggerClick();return true;}
@@ -5170,7 +5170,8 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
  // Mot thiet bi chung: khai cong moi o I-O thi moi engine theo cong moi,
  // khong de engine san (deviceId cu) chan mo thiet bi trong im lang.
  for(int i=0;i<4;++i)engine.tfSettings[i].deviceId=cfg.input.id;
- cfg.inputChannelCount=juce::jlimit(1,8,cfg.input.inputChannels);cfg.pairStart=0;
+ cfg.inputChannelCount=juce::jlimit(1,8,cfg.input.inputChannels);
+ cfg.pairStart=(cfg.input.backend==mn::Backend::Asio&&(persistedPairStart==0||persistedPairStart==2||persistedPairStart==4||persistedPairStart==6)&&persistedPairStart+2<=cfg.inputChannelCount)?persistedPairStart:0;
  cfg.sampleRate=rateBox.getText().getIntValue(); cfg.bufferFrames=bufferBox.getText().getIntValue();
  auto r=engine.open(cfg);
  juce::String msg=r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage();
@@ -5795,9 +5796,9 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
  // Sanitize truoc schema all-or-nothing: 1 gia tri UI ngoai bien
  // khong duoc lam mat toan bo settings.
  dbTop=juce::jlimit(-60.0,30.0,std::isfinite(dbTop)?dbTop:-12.0);
- dbBottom=juce::jlimit(-160.0,dbTop-6.0,std::isfinite(dbBottom)?dbBottom:-96.0);
- fMin=juce::jlimit(10.0,1000.0,std::isfinite(fMin)?fMin:20.0);
- fMax=juce::jlimit(fMin*2.0,24000.0,std::isfinite(fMax)?fMax:20000.0);
+ dbBottom=juce::jlimit(-140.0,dbTop-6.0,std::isfinite(dbBottom)?dbBottom:-96.0);
+ fMin=juce::jlimit(10.0,19999.0,std::isfinite(fMin)?fMin:20.0);
+ fMax=juce::jlimit(fMin*2.0+1.0,40000.0,std::isfinite(fMax)?fMax:20000.0);
  for(int i=0;i<4;++i){auto&st=engine.tfSettings[i];
   st.delayMs=juce::jlimit(-100.0,100.0,std::isfinite(st.delayMs)?st.delayMs:0.0);
   if(tfNames[i].isEmpty())tfNames[i]="TF"+juce::String(i+1);
@@ -5863,8 +5864,7 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
    if(driver.isEmpty())driver=asioName(asioId);}
   obj->setProperty("asioDriver",driver);
   obj->setProperty("asioClsid",clsid);
-  obj->setProperty("asioPair",asioId.isNotEmpty()
-      &&persistedInputId==persistedOutputId);
+obj->setProperty("asioPair",persistedPairStart);
   obj->setProperty("legacyDriver",driver);}
  obj->setProperty("ioInTicked",ioInTicked);obj->setProperty("ioOutTicked",ioOutTicked);
 
@@ -6113,7 +6113,9 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
   const auto drv=v.getProperty("asioDriver",v.getProperty("legacyDriver","")).toString();
   if(clsid.isNotEmpty())persistedInputId="asio:"+clsid;
   else if(drv.isNotEmpty())persistedInputId="asio:"+drv;
-  if(persistedInputId.isNotEmpty()&&(bool)v.getProperty("asioPair",false))
+  {auto ap=v.getProperty("asioPair",0);persistedPairStart=ap.isBool()?0:juce::jlimit(0,6,(int)ap);
+   if(persistedPairStart%2)persistedPairStart=0;}
+  if(persistedInputId.isNotEmpty()&&persistedOutputId.isEmpty())
    persistedOutputId=persistedInputId;}
  {const auto outId=v.getProperty("outputDeviceId","").toString();
   if(outId.isNotEmpty()||persistedOutputId.isEmpty())persistedOutputId=outId;}
