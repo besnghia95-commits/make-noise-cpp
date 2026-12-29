@@ -39,4 +39,15 @@ private:
  std::vector<double> peakHold; int peakBands=0;
  std::vector<double> peakHoldUntilSec; double lastPeakUpdateSec=-1;
 };
+
+// Chong hu v0651: dinh nho >=9dB, muc >=-55dB, ben >=0.6s,
+// toi da 5 diem, Q16, notch theo nho.
+struct FeedbackPoint{ double hz=0,promDb=0,levelDb=0,notchDb=0,q=16; };
+struct FeedbackDetector{
+ std::vector<FeedbackPoint> update(const SpectrumFrame& fr,double dtSec);
+ void reset(){ hold_.clear(); }
+private:
+ std::vector<std::pair<double,double>> hold_; // hz, giay ben
+};
+double feedbackNotchDb(double promDb);
 }

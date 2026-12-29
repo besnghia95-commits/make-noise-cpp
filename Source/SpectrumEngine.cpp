@@ -231,3 +231,41 @@ std::string SpectrumEngine::goldenSelfTest(){
  return log;
 }
 }
+
+double feedbackNotchDb(double promDb){
+ if(promDb>15.0) return -12.0;
+ if(promDb>=12.0) return -9.0;
+ if(promDb>=9.0) return -6.0;
+ return 0.0;
+}
+std::vector<FeedbackPoint> FeedbackDetector::update(
+ const SpectrumFrame& fr,double dtSec){
+ std::vector<FeedbackPoint> cand;
+ size_t n=std::min(fr.centerHz.size(),fr.bandDb.size());
+ for(size_t i=1;i+1<n;i++){
+  double f=fr.centerHz[i],m=fr.bandDb[i];
+  if(!std::isfinite(f)||!std::isfinite(m)||m<-55.0) continue;
+  double base=0; int cnt=0;
+  for(long j=(long)i-4;j<=(long)i+4;j++){
+   if(j<0||j>=(long)n||j==(long)i) continue;
+   if(std::isfinite(fr.bandDb[(size_t)j])){base+=fr.bandDb[(size_t)j];cnt++;}
+  }
+  if(cnt<4) continue;
+  double prom=m-base/cnt;
+  if(prom>=9.0&&m>=fr.bandDb[i-1]&&m>=fr.bandDb[i+1])
+   cand.push_back({f,prom,m,feedbackNotchDb(prom),16.0});
+ }
+ std::sort(cand.begin(),cand.end(),
+  [](const FeedbackPoint&a,const FeedbackPoint&b){return a.promDb>b.promDb;});
+ if(cand.size()>5)cand.resize(5);
+ std::vector<std::pair<double,double>> next;
+ std::vector<FeedbackPoint> out;
+ for(auto&c:cand){
+  double held=dtSec;
+  for(auto&e:hold_) if(std::abs(std::log2(e.first/c.hz))<0.1) held+=e.second;
+  next.push_back({c.hz,held});
+  if(held>=0.6) out.push_back(c);
+ }
+ hold_=next;
+ return out;
+}
