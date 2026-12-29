@@ -37,14 +37,27 @@ struct SubMapMetrics {
     double rearDb = 0;       // muc sau san khau (y=-10m) so trung vi khang gia
     double coherenceCenter = 0; double micDb=0; // muc tai mic (micX, audDist, earZ) // |sum|/sum|.| tai tam khang gia, 0..1
 };
-double speedOfSound(double tempC);
-// Dung bo cuc 2..8 sub. Tu do (4): giu toa do hien co, chi doi so luong.
+// Kiem cfg dung mien subMapParse (layout/spacing/freq/temp/audience/
+// micX/fc/wall/stack/sub polarity+stack, moi so huu han). Ham tinh
+// toan duoi day tu kiem: cfg invalid cho NaN/metrics NaN/vector rong/
+// chuoi rong hoac bao loi ro, khong kep thanh so gia.
+bool subMapConfigValid(const SubMapConfig& cfg, juce::String* error = nullptr);
+double speedOfSound(double tempC); // tempC NaN/inf -> NaN
+// Dung bo cuc 2..16 sub. Tu do (4): giu toa do hien co, chi doi so luong.
+// layout/count/spacing ngoai mien, NaN, scalar/stack/sub Tu do cu hong:
+// giu nguyen cfg. Layout tu sinh (0..3) khong bao gio ra ngoai mien
+// config (x/y -30..30, z 0..12, delay 0..40): neu spacing yeu cau lam
+// toa do/delay vuot mien, spacing thuc dung ghi vao cfg.spacing duoc
+// ha xuong muc lon nhat con vua mien (UI doc lai cfg.spacing de hien
+// so that), candidate van phai qua subMapConfigValid moi duoc ghi.
 void applySubLayout(SubMapConfig& cfg, int layout, int count, double spacing);
 // Arc delay: diem tham chieu = tam vung khang gia (0, audDist+audDepth/2, earZ).
 // Mat song muc tieu: song cau hoi tu dong pha tai diem tham chieu, tuc
 // thoi gian toi d_i/c + delay_i bang nhau moi sub. Sub GAN diem dich hon
 // (thuong sub giua) nhan delay LON hon: delay_i = (d_max - d_i)/c >= 0,
-// sub xa nhat delay 0. (Cong thuc cu (d_i-d_giua)/c nguoc dau, lam lech them.)
+// sub xa nhat delay 0, kep tran 40 ms dung mien config/DSP: hinh hoc
+// cuc doan can hon 40 ms thi sub gan bi kep o 40 (dong pha tam khong
+// con tuyet doi), khong ghi delay ngoai mien lam cfg invalid.
 void applyArcDelay(SubMapConfig& cfg);
 // Muc tuong doi dB tai mot diem (mo hinh diem nguon o tren).
 double subPressureDb(const SubMapConfig& cfg, double x, double y, double z);
@@ -55,11 +68,18 @@ std::vector<double> subHeatmap(const SubMapConfig& cfg, int nx, int ny,
 // Polar 72 goc ban kinh 15 m, 0 do = truoc (+y), dB so voi huong truoc.
 std::vector<double> subPolarDb(const SubMapConfig& cfg);
 // Auto-optimization: ha toa do delay/gain tung sub. objective:
-// 0 phu deu khang gia, 1 giam sau san khau, 2 can bang. Khong lam xau diem.
+// 0 phu deu khang gia, 1 giam sau san khau, 2 can bang. Khong lam xau
+// diem tren luoi score 15x11 (metrics bao cao 21x15); stack khong toi
+// uu. Objective la/cfg invalid: giu nguyen cfg, metrics NaN.
 SubMapMetrics optimizeSubMap(SubMapConfig& cfg, int objective);
-juce::String subMapSerialize(const SubMapConfig& cfg);       // preset luu/nap
-bool subMapParse(const juce::String& text, SubMapConfig& cfg);
+juce::String subMapSerialize(const SubMapConfig& cfg);       // preset luu/nap; cfg invalid -> chuoi rong
+bool subMapParse(const juce::String& text, SubMapConfig& cfg); // thieu khoa/cat cut -> false, cfg giu nguyen
 juce::String subMapExportCsv(const SubMapConfig& cfg);
+// Report kiem mien metrics (pct 0..100, std >=0, coherence 0..1,
+// median/mic/rear trong dai mo hinh) VA doi chieu metrics voi cfg
+// hien tai (tinh lai luoi mac dinh 21x15, sai lech qua do chinh xac
+// in bao cao -> bao loi, khong in metrics cu/cua layout khac duoi
+// nhan layout cua cfg nay).
 juce::String subMapReport(const SubMapConfig& cfg, const SubMapMetrics& m);
 bool stage7SelfTest(juce::String& log);
 } // namespace mn

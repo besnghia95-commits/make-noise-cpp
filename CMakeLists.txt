@@ -21,8 +21,14 @@ include(FetchContent)
 # Pinned by immutable commit, not the mutable 9.0.7 tag name: commit below
 # is the 9.0.7 tag target (raw files at tag and commit verified identical
 # 2026-12-29: CMakeLists.txt, juce_core.h/.cpp, juce_gui_basics.h, CHANGE_LIST.md).
+# No GIT_SHALLOW: shallow clone is only reliable for a branch/tag tip, so
+# pairing it with a commit-hash GIT_TAG is not an immutable pin (configure
+# can fail, or silently depend on the 9.0.7 tag). Full clone of the pinned
+# commit is slower on first configure; the vòng B workflow successor should
+# raise the Configure step timeout above the vòng A 8 minutes (e.g. 15)
+# instead of re-adding GIT_SHALLOW. Do not edit the vòng A workflow for this.
 FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-  GIT_TAG ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a GIT_SHALLOW TRUE)
+  GIT_TAG ae9ad0d7bc5f7a96d11c69b23c1560132aadb99a)
 FetchContent_MakeAvailable(JUCE)
 # Giai doan 9: ten san pham/version khop Main.cpp (Make Noise 0.9.0),
 # icon exe = logo V song bien da chot (Assets/MakeNoise-icon.png).

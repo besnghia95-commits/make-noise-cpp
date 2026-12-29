@@ -1,9 +1,7 @@
 name: Build Make Noise Stage 1 (Windows)
 
-# NOTE: GitHub only discovers workflows at the REPOSITORY root.
-# This file lives in stage1/.github/workflows/ as prepared; when creating the
-# GitHub repo, either make stage1/ the repo root, or copy this file to
-# <repo-root>/.github/workflows/ and set working-directory to the stage1 path.
+# Workflow o <repo-root>/.github/workflows/build-windows.yml, build
+# CMakeLists.txt o repo root. Chi chay khi dispatch tay tren nhanh da chot.
 
 on:
   workflow_dispatch:
@@ -19,11 +17,15 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Tong timeout cac step 66 phut sau khi Configure len 15 (clone JUCE
+    # day du, bo GIT_SHALLOW); job 75 de setup/post khong cat step cuoi.
+    timeout-minutes: 75
     steps:
       - name: Checkout
         timeout-minutes: 3
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Show toolchain versions
         timeout-minutes: 1
@@ -55,7 +57,9 @@ jobs:
           "ASIO_SDK_PATH=$sdkRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Configure (CMake, Visual Studio 2022, x64; JUCE fetched by CMake FetchContent)
-        timeout-minutes: 8
+        # 15 phut: CMake vong B bo GIT_SHALLOW de pin commit JUCE bat bien,
+        # clone day du cham hon shallow o configure dau.
+        timeout-minutes: 15
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force artifact | Out-Null
@@ -173,15 +177,17 @@ jobs:
             public struct RECT { public int Left, Top, Right, Bottom; }
           }
           "@
-          $script:deadline = (Get-Date).AddMinutes(18)
+          # Deadline noi bo 10 phut < timeout step 12 phut de bao loi
+          # tung anh va ghi status truoc khi GitHub kill step.
+          $script:deadline = (Get-Date).AddMinutes(10)
           $script:shotIdx = 0
           $script:shotErrors = @()
           function Capture-One($name, $argLine, $allowModal) {
             $script:shotIdx++
             $shotStart = Get-Date
             if ($shotStart -gt $script:deadline) {
-              $script:shotErrors += "$name vuot deadline 18 phut ($($script:shotIdx)/104)"
-              "KHONG CHUP DUOC ${name}: vuot deadline 18 phut" |
+              $script:shotErrors += "$name vuot deadline 10 phut ($($script:shotIdx)/104)"
+              "KHONG CHUP DUOC ${name}: vuot deadline 10 phut" |
                 Out-File "artifact/$name-status.txt" -Encoding utf8
               return }
             Write-Host "[$($script:shotIdx)/104] $name $argLine"

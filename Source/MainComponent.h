@@ -187,14 +187,14 @@ private:
  bool skinToPersist() const { return forcedSkinOverride>=0?persistedLightSkin:lightSkin; }
  void applyForcedSkin();
  double dbTop=-12,dbBottom=-96,fMin=20,fMax=20000;
- std::vector<double> irCache; double splLeqEnergy=0; long splLeqCount=0; double splPeakA=-120;
+ std::vector<double> irCache; double splLeqEnergy=0,splLeqTimeSec=0,lastSplDt=0.05; long splLeqCount=0; double splPeakA=-120;
  // Giai doan 5 controls
  juce::TextEditor genFreqEditor,genLevelEditor,genTrimEditor,calOffsetEditor,scopeTrigEditor;
  juce::ComboBox splWeightBox,splSpeedBox,scopeTimeBox,scopeVoltBox;
  juce::TextButton genPlayButton,genWavButton,splResetButton,splExportButton,scopeFreezeButton;
  mn::SplMeter splMeter; bool scopeFrozen=false;
  mn::FeedbackDetector feedbackDetector; std::vector<mn::FeedbackMark> qMarks; double lastFeedbackErrMs=-100000; size_t lastFeedbackCount=0; bool feedbackDemo=false; bool captureDemo=false;
- juce::String lastFeedbackSig,lastFeedbackDevice; int lastFeedbackSel=-1,lastFeedbackChan=-1; double lastFeedbackTickMs=0; bool lastFeedbackRunning=false;
+ juce::String lastFeedbackSig,lastFeedbackDevice; int lastFeedbackSel=-1,lastFeedbackChan=-1; double lastFeedbackTickMs=0,lastSplTickMs=0; bool lastFeedbackRunning=false;
  std::pair<std::vector<float>,std::vector<float>> frozenScope;
  std::shared_ptr<juce::FileChooser> wavChooser;
  juce::String genWavPath; // duong dan WAV Generator de snapshot khoi phuc

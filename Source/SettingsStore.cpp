@@ -53,7 +53,10 @@ juce::File SettingsStore::defaultFile() {
 static bool intIn(const juce::var& root, const juce::String& key, int lo, int hi,
                   juce::String* error) {
     auto p = root.getProperty(key, juce::var());
-    if (!p.isInt() || (int)p < lo || (int)p > hi) {
+    // JUCE var::isInt() gom ca int64: so sanh o int64 truoc, khong
+    // cast xuong int roi moi kiem mien (4294967297 tung thanh 1).
+    if (!p.isInt() || (juce::int64)p < (juce::int64)lo
+        || (juce::int64)p > (juce::int64)hi) {
         if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là số nguyên ") + juce::String(lo)
                           + ".." + juce::String(hi);
         return false;
@@ -64,7 +67,9 @@ static bool intIn(const juce::var& root, const juce::String& key, int lo, int hi
 static bool intOneOf(const juce::var& root, const juce::String& key,
                      std::initializer_list<int> allowed, juce::String* error) {
     auto p = root.getProperty(key, juce::var());
-    if (p.isInt()) for (int a : allowed) if ((int)p == a) return true;
+    if (p.isInt())
+        for (int a : allowed)
+            if ((juce::int64)p == (juce::int64)a) return true;
     if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" có giá trị không được phép");
     return false;
 }
@@ -649,6 +654,18 @@ bool legacyParseInt(const juce::String& text, int& value) {
     value = (int)v;
     return true;
 }
+bool legacyChannel(const juce::String& text, int& channel) {
+    const auto ch = text.trim();
+    if (ch == "Left") { channel = 0; return true; }
+    if (ch == "Right") { channel = 1; return true; }
+    if (!ch.startsWith("In ")) return false;
+    int inNo = -1;
+    if (!legacyParseInt(ch.substring(3), inNo)
+        || inNo < 1 || inNo > 8)
+        return false;
+    channel = inNo - 1;
+    return true;
+}
 bool legacyNum(const std::map<juce::String, juce::String>& kv,
                const char* key, double& value) {
     auto it = kv.find(key);
@@ -784,10 +801,10 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         const auto p = legacySplit(line, ';');
         if (p.size() < 6 || tfCount >= 4) continue;
         const auto name = p[0].trim().substring(0, 24).trim();
-        const auto mea = p[1].trim(), ref = p[2].trim();
+        int meaCh = -1, refCh = -1;
         if (name.isEmpty()
-            || (mea != "Left" && mea != "Right")
-            || (ref != "Left" && ref != "Right") || mea == ref)
+            || !legacyChannel(p[1], meaCh)
+            || !legacyChannel(p[2], refCh) || meaCh == refCh)
             continue;
         bool dup = false;
         for (int i = 0; i < tfCount; ++i)
@@ -797,8 +814,8 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         if (dup) continue;
         const juce::String s(tfCount);
         set("tfName" + s, name);
-        set("tfMeaCh" + s, mea == "Right" ? 1 : 0);
-        set("tfRefCh" + s, ref == "Right" ? 1 : 0);
+        set("tfMeaCh" + s, meaCh);
+        set("tfRefCh" + s, refCh);
         int col = -1;
         legacyParseInt(p[3], col);
         set("tfColor" + s, col >= 0 && col <= 3 ? col : tfCount % 4);
@@ -844,15 +861,8 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         const auto p = legacySplit(line, ';');
         if (p.size() < 4 || specCount >= 4) continue;
         const auto name = p[0].trim().substring(0, 24).trim();
-        const auto ch = p[2].trim();
         int chan = -1;
-        if (ch == "Left") chan = 0;
-        else if (ch == "Right") chan = 1;
-        else if (ch.startsWith("In ")) {
-            int inNo = -1;
-            if (legacyParseInt(ch.substring(3), inNo)) chan = inNo - 1;
-        }
-        if (name.isEmpty() || chan < 0 || chan > 7) continue;
+        if (name.isEmpty() || !legacyChannel(p[2], chan)) continue;
         bool dup = false;
         for (int i = 0; i < specCount; ++i)
             if (out.getProperty("specName" + juce::String(i), "")
@@ -917,16 +927,14 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         set("calOffsetCh1", v);
     }
     // I-O 8 kenh v0652: InNUse/InNName/InNCal (N=1..8) ghi de Cal
-    // chung tung kenh. Cal chi nhan trong mien schema C++ -50..150,
-    // ngoai mien giu mac dinh chu khong kep am tham.
+    // chung tung kenh. Use chi "1" moi bat; gia tri khac ke ca "2"
+    // la false. Cal rieng da khai ma hong/ngoai mien -50..150 thi
+    // ve 0, khong giu Cal chung cho In1/In2 va khong kep am tham.
     for (int i = 0; i < 8; ++i) {
         const juce::String n(i + 1), s(i);
         const auto useKey = "In" + n + "Use";
-        if (io.count(useKey)) {
-            const auto useVal = io.at(useKey).trim();
-            if (useVal == "1" || useVal == "0")
-                set("inChanUse" + s, useVal == "1");
-        }
+        if (io.count(useKey))
+            set("inChanUse" + s, io.at(useKey).trim() == "1");
         const auto nameKey = "In" + n + "Name";
         if (io.count(nameKey)) {
             auto name = io.at(nameKey).trim()
@@ -935,10 +943,14 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
                 .substring(0, 64).trim();
             if (name.isNotEmpty()) set("inChanName" + s, name);
         }
-        double cal = 0;
-        if (legacyNum(io, "In" + n + "Cal", cal)
-            && cal >= -50.0 && cal <= 150.0)
-            set("calOffsetCh" + s, cal);
+        const auto calKey = "In" + n + "Cal";
+        if (io.count(calKey)) {
+            double cal = 0;
+            set("calOffsetCh" + s,
+                legacyNum(io, calKey, cal)
+                        && cal >= -50.0 && cal <= 150.0
+                    ? cal : 0.0);
+        }
     }
     if (io.count("AsioDriver"))
         set("asioDriver", io.at("AsioDriver").substring(0, 512));
@@ -1037,7 +1049,9 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
         return false;
     }
     auto version = root.getProperty("schemaVersion", juce::var());
-    if (!version.isVoid() && (!version.isInt() || (int)version != schemaVersion)) {
+    if (!version.isVoid()
+        && (!version.isInt()
+            || (juce::int64)version != (juce::int64)schemaVersion)) {
         if (error) *error = juce::String::fromUTF8("schemaVersion không hỗ trợ chuyển đổi");
         return false;
     }
@@ -1074,11 +1088,11 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
         auto mea = obj->getProperty("tfMeaCh" + juce::String(i));
         auto ref = obj->getProperty("tfRefCh" + juce::String(i));
         if (mea.isInt() && ref.isInt()
-            && (int)mea >= 0 && (int)mea <= 7
-            && (int)ref >= 0 && (int)ref <= 7
-            && (int)mea == (int)ref)
+            && (juce::int64)mea >= 0 && (juce::int64)mea <= 7
+            && (juce::int64)ref >= 0 && (juce::int64)ref <= 7
+            && (juce::int64)mea == (juce::int64)ref)
             obj->setProperty("tfRefCh" + juce::String(i),
-                             ((int)mea + 1) % 8);
+                             (int)(((juce::int64)mea + 1) % 8));
     }
     // Settings cu chua co tick I-O: da co id thiet bi = da khai tu
     // truoc, mo I-O tick san + hien cong; chua co id thi chua tick.
@@ -1167,7 +1181,10 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
     // mau theo thu tu, offset 0 — giu nguyen du lieu, khong bao corrupt.
     auto histVar = obj->getProperty("captureHistorySize");
     int histN = histVar.isInt()
-        ? juce::jlimit(0, CaptureStore::maxHistory, (int)histVar) : 0;
+        ? (int)juce::jlimit((juce::int64)0,
+                            (juce::int64)CaptureStore::maxHistory,
+                            (juce::int64)histVar)
+        : 0;
     for (int h = 0; h < histN; ++h) {
         juce::String hs(h);
         if (!obj->hasProperty("histKind" + hs))
@@ -1649,10 +1666,12 @@ bool settingsSelfTest(juce::String& log) {
         juce::var io8; juce::String io8Err;
         const bool io8Ok = SettingsStore::importLegacyV0630(
             "GenLevel=--1\n",
-            "TF A;Left;Right;1abc;1abc;1\n",
+            "TF A;Left;Right;1abc;1abc;1\n"
+            "TF B;In 3;In 8;1;0;1\n",
             "",
             "Cal=10\n"
             "In1Use=1\nIn1Name=Mic chinh\nIn1Cal=11.5\n"
+            "In2Cal=999\n"
             "In3Use=0\nIn3Name=Sub mic\nIn3Cal=-2.25\n"
             "In8Use=1\nIn8Name=Ref xa\nIn8Cal=149.5\n"
             "In5Cal=999\nIn6Cal=NaN\nIn7Cal=Infinity\nIn4Use=2\n",
@@ -1661,9 +1680,14 @@ bool settingsSelfTest(juce::String& log) {
               io8Ok
                   && (double)io8.getProperty("genLevelDb", 0) == -48.0
                   && (double)io8.getProperty("tfDelay0", -999) == 0.0
+                  && (int)io8.getProperty("tfEngines", 0) == 2
+                  && (int)io8.getProperty("tfMeaCh1", -1) == 2
+                  && (int)io8.getProperty("tfRefCh1", -1) == 7
                   && (bool)io8.getProperty("inChanUse0", false)
                   && io8.getProperty("inChanName0", "").toString() == "Mic chinh"
                   && (double)io8.getProperty("calOffsetCh0", 0) == 11.5
+                  && (double)io8.getProperty("calOffsetCh1", -1) == 0.0
+                  && !(bool)io8.getProperty("inChanUse3", true)
                   && !(bool)io8.getProperty("inChanUse2", true)
                   && io8.getProperty("inChanName2", "").toString() == "Sub mic"
                   && (double)io8.getProperty("calOffsetCh2", 0) == -2.25
@@ -2023,6 +2047,12 @@ bool settingsSelfTest(juce::String& log) {
         };
         check(juce::String::fromUTF8("genOutputMask ngoài 0..3 bị từ chối"),
               rangeBad("genOutputMask", 4) && rangeBad("genOutputMask", -1));
+        check(juce::String::fromUTF8("int64 vượt int không bị cắt thành giá trị hợp lệ"),
+              rangeBad("engines", juce::int64(4294967297LL))
+                  && rangeBad("schemaVersion",
+                              (juce::int64)SettingsStore::schemaVersion
+                                  + juce::int64(4294967296LL))
+                  && rangeBad("tfMeaCh0", juce::int64(4294967299LL)));
         check(juce::String::fromUTF8("spec/tfEngines ngoài 0..4 bị từ chối"),
               rangeBad("specEngines", 5) && rangeBad("tfEngines", -1));
         check(juce::String::fromUTF8("activeOutputPreset/configMode ngoài khoảng bị từ chối"),

@@ -19,6 +19,23 @@ static int desiredRate(juce::ComboBox&b){int id=desiredRateId(b);return id==1?44
 static int desiredBuffer(juce::ComboBox&b){int id=desiredBufferId(b);return id==1?128:(id==2?256:(id==4?1024:512));}
 static int selId(juce::ComboBox&b,int lo,int hi,int fb){int id=b.getSelectedId();if(id<lo||id>hi){id=fb;b.setSelectedId(id,juce::dontSendNotification);}return id;}
 static bool feedbackGate(int mode){return mode==0;}
+// Backend id hop le chi 1..4 (WinMM/WASAPI Shared/Exclusive/ASIO).
+// Unknown (enum 4 -> id 5), 0, am, >5, bool/chuoi deu KHONG hop le:
+// khong kep ve WinMM (1) hay ASIO (4) khi load/combo.
+static bool validBackendIdValue(const juce::var&v,int&out){
+ if(v.isBool()||v.isString()||v.isObject()||v.isArray()||v.isVoid()||v.isUndefined())return false;
+ double d=(double)v; if(!std::isfinite(d)||d!=std::floor(d)||d<1||d>4)return false;
+ out=(int)d; return true;}
+static bool validBackendIdInt(int id){return id>=1&&id<=4;}
+// SPL: dt chi tinh khi frame live that; pause/demo/dung thi baseline
+// doi theo tick, khoang nghi khong cong vao Leq o tick tiep theo.
+static double splLiveDtSec(double nowMs,double&lastMs,bool live){
+ if(!live){lastMs=nowMs;return 0.0;}
+ double dt=lastMs>0?(nowMs-lastMs)/1000.0:0.05; lastMs=nowMs;
+ return std::isfinite(dt)&&dt>0?dt:0.0;}
+static bool splSourceChanged(int sel,int chan,const juce::String&key,
+                             int lastSel,int lastChan,const juce::String&lastKey){
+ return sel!=lastSel||chan!=lastChan||key!=lastKey;}
 static double notchStepDb(double g){if(!std::isfinite(g))return 0;double a=std::abs(g);return a>=10.5?-12.0:(a>=7.5?-9.0:-6.0);}
 // Parse Cal strict: chi so (dau, dau phay/thap phan), tu choi
 // rong/chu/NaN/Infinity; khoang -50..150, ngoai khoang bao loi,
@@ -37,6 +54,19 @@ static bool parseCalOffsetDb(const juce::String&in,double&v){
  if(dots>1||digits==0)return false;
  v=s.getDoubleValue();
  return std::isfinite(v)&&v>=-50.0&&v<=150.0;}
+// Parse sua tay PEQ strict dung mien Stage6 (Hz 40..16000, gain
+// -15..+15 dB, Q 0,4..10): chi so tron chuoi, tu choi rong/chu/
+// NaN/Infinity/ngoai mien, khong kep im lang, khong ap khi sai.
+static bool parsePeqStrict(const juce::String&in,double lo,double hi,double&v){
+ auto t=in.trim().replace(",",".");
+ if(t.isEmpty()||!t.containsOnly("0123456789+-."))return false;
+ int dots=0,digits=0;
+ for(int i=0;i<t.length();++i){auto c=t[i];
+  if(c=='.')++dots;else if(c>='0'&&c<='9')++digits;
+  else if((c=='+'||c=='-')&&i!=0)return false;}
+ if(dots>1||digits==0)return false;
+ v=t.getDoubleValue();
+ return std::isfinite(v)&&v>=lo&&v<=hi;}
 // Canh bao theo loadStatus THAT cua lan nap gan nhat: partial/corrupt
 // bao ro, missing/ok xoa canh bao. Dung chung luc mo app va sau moi
 // lan luu thanh cong (nap lai file roi moi dat/xoa, khong xoa mu).
@@ -107,15 +137,20 @@ struct PeqGraph final:juce::Component{
  void paint(juce::Graphics& g)override{
   auto a=getLocalBounds().toFloat();g.fillAll(juce::Colours::black);
   g.setColour(juce::Colours::white);g.drawRect(a,1.0f);
-  if(!r||!r->valid){g.drawText(juce::String::fromUTF8("Chọn trace Capture rồi bấm Tính Auto PEQ"),
-    getLocalBounds(),juce::Justification::centred);return;}
-  auto X=[&](double hz){return a.getX()+a.getWidth()*(float)(std::log2(hz/25.0)/std::log2(16000.0/25.0));};
+  if(!r||!r->valid){g.drawText(r&&r->error.isNotEmpty()?r->error
+    :juce::String::fromUTF8("Chọn trace Capture rồi bấm Tính Auto PEQ"),
+    getLocalBounds().reduced(8),juce::Justification::centred);return;}
+  auto X=[&](double hz){return a.getX()+a.getWidth()*(float)(std::log2(hz/40.0)/std::log2(16000.0/40.0));};
   auto Y=[&](double db){return a.getY()+a.getHeight()*(float)((12.0-juce::jlimit(-12.0,12.0,db))/24.0);};
   g.setColour(juce::Colours::darkgrey);g.drawHorizontalLine((int)Y(0),a.getX(),a.getRight());
   auto line=[&](const std::vector<double>& v,juce::Colour c){
    juce::Path p;bool started=false;
    for(size_t i=0;i<r->gridHz.size()&&i<v.size();++i){
-    if(!r->validBand[i]){started=false;continue;}
+    // Ngat duong tai vung invalid/NaN, khong noi qua khoang trong
+    // va khong ve 0 gia; kep Y chi la khung nhin +-12dB tuong doi.
+    if(i>=r->validBand.size()||!r->validBand[i]
+       ||!std::isfinite(r->gridHz[i])||r->gridHz[i]<=0
+       ||!std::isfinite(v[i])){started=false;continue;}
     auto pt=juce::Point<float>(X(r->gridHz[i]),Y(v[i]));
     if(!started){p.startNewSubPath(pt);started=true;}else p.lineTo(pt);}
    g.setColour(c);g.strokePath(p,juce::PathStrokeType(1.8f));};
@@ -123,10 +158,39 @@ struct PeqGraph final:juce::Component{
   line(r->beforeDb,juce::Colours::white);
   line(r->afterDb,juce::Colours::limegreen);
   g.setColour(juce::Colours::white);
-  g.drawText(juce::String::fromUTF8("Trắng: trước | Xanh: sau dự đoán | Cam: target"),
+  g.drawText(juce::String::fromUTF8("dB tương đối Ref 1 kHz | Trắng: trước | Xanh: sau dự đoán | Cam: target"),
    getLocalBounds().removeFromTop(18),juce::Justification::centredLeft);
  }
 };
+// Ngan sach chieu cao hop Auto PEQ (M4): info duoc giu cho TRUOC,
+// san 72px (4 dong font13 + le) o moi kich thuoc ke ca hop bi ep
+// nho hon min resize boi man hinh/DPI; graph/hang PEQ co lai, info
+// khong bao gio 12px/am. Info dai hon cho hien thi thi cuon that
+// trong Viewport. Ham thuan so nguyen de stub kiem tra duoc.
+struct PeqDlgLayout{int togRows,togRowH,rowH,ctrlRows,headH,graphH,pr,infoH;};
+static PeqDlgLayout peqDlgLayout(int W,int H,int nTog,int infoDesired){
+ int aW=juce::jmax(0,W-16),aH=juce::jmax(0,H-16);
+ bool twoCol=aW<760||nTog>4;
+ int togRows=twoCol?(nTog+1)/2:juce::jmax(1,nTog);
+ int togRowH=H<460?21:24;
+ int ctrlRows=aW<760?2:1;
+ int rowH=H<460?28:(H<560?32:38);
+ int R=aH-togRows*togRowH-ctrlRows*rowH; // cho graph+head+8 hang+info
+ int headH=R<300?16:18;
+ int infoH=juce::jlimit(72,190,infoDesired);
+ // Chi nhuong info (van >=72) khi graph se <90 hoac hang PEQ <24:
+ if(R-infoH<headH+8*24+90)infoH=juce::jmax(72,R-(headH+8*24+90));
+ int rest=R-infoH-headH;
+ int graphMin=R<240?24:36;
+ int graphH=juce::jlimit(graphMin,170,rest-8*24); // graph>=90 truoc hang>24
+ int pr=juce::jlimit(14,28,(rest-graphH)/8);
+ int left=rest-graphH-8*pr;
+ if(left>0){int add=juce::jmin(left,170-graphH);graphH+=add;left-=add;}
+ if(left<0){ // hop ep rat thap: giu info, graph/hang co vua R
+  graphH=juce::jmax(0,rest/4);pr=juce::jmax(0,(rest-graphH)/8);
+  left=rest-graphH-8*pr;}
+ infoH+=juce::jmax(0,left); // phan du vao info: tong dung aH
+ return {togRows,togRowH,rowH,ctrlRows,headH,graphH,pr,infoH};}
 struct AutoPeqDialog final:juce::Component{
  std::vector<mn::PeqTraceInput> all;
  std::vector<mn::PeqTraceInput> chosen;
@@ -139,9 +203,10 @@ struct AutoPeqDialog final:juce::Component{
  std::shared_ptr<juce::FileChooser> targetChooser; std::shared_ptr<juce::FileChooser> exportChooser;
  std::function<double(double)> customFn;
  juce::ToggleButton traceToggles[8];
- juce::ComboBox targetBox;
+ juce::ComboBox targetBox,maxPointsBox;
  juce::TextButton runButton,applyButton,exportTextButton,exportCsvButton,closeButton;
- juce::Label info;
+ juce::Label info; juce::Viewport infoViewport;
+ double houseDbUsed=6.0,houseCornerUsed=60.0; bool houseUsedValid=false;
  PeqGraph graph;
  juce::ToggleButton pointEnable[8];
  juce::TextEditor hzEd[8],gainEd[8],qEd[8];
@@ -178,16 +243,20 @@ struct AutoPeqDialog final:juce::Component{
       safe->info.setText(juce::String::fromUTF8("Đã nạp Target CSV ")
        +safe->targetCurveName+" ("+juce::String((int)safe->targetCurve.size())
        +juce::String::fromUTF8(" điểm). Bấm Tính Auto PEQ."),
-       juce::dontSendNotification);}
-     else safe->info.setText(juce::String::fromUTF8("Target CSV lỗi: ")+err,
-      juce::dontSendNotification);});};
+       juce::dontSendNotification);safe->resized();}
+     else{safe->info.setText(juce::String::fromUTF8("Target CSV lỗi: ")+err,
+      juce::dontSendNotification);safe->resized();}});};
   targetBox.setSelectedId(1,juce::dontSendNotification);addAndMakeVisible(targetBox);
+  for(int i=1;i<=8;++i)maxPointsBox.addItem(U("Tối đa ")+juce::String(i)+U(" điểm PEQ"),i);
+  maxPointsBox.setSelectedId(8,juce::dontSendNotification);
+  maxPointsBox.setTooltip(U("Số điểm PEQ tối đa 1-8"));
+  addAndMakeVisible(maxPointsBox);
   runButton.setButtonText(U("Tính Auto PEQ"));applyButton.setButtonText(U("Áp dụng sửa điểm"));
   exportTextButton.setButtonText(U("Xuất text"));exportCsvButton.setButtonText(juce::String::fromUTF8("Xuất CSV"));
   closeButton.setButtonText(U("Đóng"));
   for(auto*b:{&runButton,&applyButton,&exportTextButton,&exportCsvButton,&closeButton})
    addAndMakeVisible(b);
-  info.setJustificationType(juce::Justification::topLeft);info.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::plain));addAndMakeVisible(info);
+  info.setJustificationType(juce::Justification::topLeft);info.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::plain));infoViewport.setViewedComponent(&info,false);infoViewport.setScrollBarsShown(true,false);addAndMakeVisible(infoViewport); // info cuon that khi dai hon cho hien thi (M4)
   graph.r=&result;addAndMakeVisible(graph);
   for(int i=0;i<8;++i){
    pointEnable[i].setButtonText("PEQ"+juce::String(i+1));
@@ -210,31 +279,55 @@ struct AutoPeqDialog final:juce::Component{
     d->exitModalState(0);};
   info.setText(U("Chọn 1-8 trace Capture (vị trí mic khác nhau), chọn target, bấm Tính. Chỉ đề xuất nhập tay DSP, không tự ghi DSP."),
    juce::dontSendNotification);
-  {auto fs=fitDialogSize(1100,660);setSize(fs.x,fs.y);}
+  {auto fs=fitDialogSize(1100,700);setSize(fs.x,fs.y);}
  }
  void run(){
   chosen.clear();
   for(size_t i=0;i<all.size()&&i<8;++i)
    if(traceToggles[i].getToggleState())chosen.push_back(all[i]);
+  // Chan trung ten trace phia UI truoc khi tinh (Stage6 cung tu choi):
+  // khong tinh, khong giu ket qua cu de xuat nham.
+  for(size_t i=0;i<chosen.size();++i)for(size_t j=i+1;j<chosen.size();++j)
+   if(chosen[i].name==chosen[j].name){
+    result=mn::PeqResult{};
+    result.error=juce::String::fromUTF8("Trùng tên trace Capture: ")
+     +chosen[i].name+juce::String::fromUTF8(" — đổi tên một trace hoặc bỏ tick một trong hai rồi tính lại");
+    refresh();graph.repaint();return;}
+  int maxPoints=selId(maxPointsBox,1,8,8);
   targetType=selId(targetBox,1,4,1)-1;
-  if(targetType==2){ // House tuy bien
-   double hdb=clampFinite(-12.0,12.0,houseDbEd.getText().getDoubleValue());
-   double corner=clampFinite(25.0,500.0,houseCornerEd.getText().getDoubleValue());
+  if(targetType==2){ // House tuy bien: parse strict nhu PEQ (M2),
+   // sai mot o thi khong tinh, xoa result cu de khong xuat ban cu,
+   // bao dung o/khoang, khong kep im lang, chu/rong khong thanh 0/25.
+   double hdb=0,corner=0;
+   auto houseBad=[this](const char*field,const char*range){
+    result=mn::PeqResult{};houseUsedValid=false;
+    result.error=juce::String::fromUTF8("House tùy biến: ô ")
+     +juce::String::fromUTF8(field)
+     +juce::String::fromUTF8(" nhập sai hoặc ngoài khoảng ")
+     +juce::String::fromUTF8(range)
+     +juce::String::fromUTF8(" — sửa ô rồi bấm Tính lại, chưa tính và không xuất kết quả cũ");
+    refresh();graph.repaint();};
+   if(!parsePeqStrict(houseDbEd.getText(),-12.0,12.0,hdb)){
+    houseBad("House tăng (dB)","-12..+12 dB");return;}
+   if(!parsePeqStrict(houseCornerEd.getText(),25.0,500.0,corner)){
+    houseBad("House dưới (Hz)","25-500 Hz");return;}
+   houseDbUsed=hdb;houseCornerUsed=corner;houseUsedValid=true;
    customFn=[hdb,corner](double hz){return mn::houseTargetDb(hz,hdb,corner);};
    result=mn::runAutoPeqCustom(chosen,customFn,
     "House "+juce::String(hdb>=0?"+":"")+juce::String(hdb,1)
-    +"dB <"+juce::String(corner,0)+"Hz");}
+    +"dB <"+juce::String(corner,0)+"Hz",maxPoints);}
   else if(targetType==3){ // Target CSV
-   if(targetCurve.empty()){
-    info.setText(juce::String::fromUTF8(
-     "Chưa nạp Target CSV: bấm Nạp Target CSV trước"),juce::dontSendNotification);
-    return;}
+   if(targetCurve.empty()){ // M3: nhu duong trung ten, xoa result
+    // cu, dat error, refresh/repaint; xuat bi chan, khong ban cu.
+    result=mn::PeqResult{};
+    result.error=juce::String::fromUTF8(
+     "Chưa nạp Target CSV: bấm Nạp Target CSV trước rồi tính lại");
+    refresh();graph.repaint();return;}
    auto curve=targetCurve;
    customFn=[curve](double hz){return mn::curveDbAt(curve,hz);};
-   result=mn::runAutoPeqCustom(chosen,customFn,"Target CSV "+targetCurveName);}
-  else result=mn::runAutoPeq(chosen,targetType);
-  if(!result.valid){info.setText(result.error,juce::dontSendNotification);}
-  else refresh();
+   result=mn::runAutoPeqCustom(chosen,customFn,"Target CSV "+targetCurveName,maxPoints);}
+  else result=mn::runAutoPeq(chosen,targetType,maxPoints);
+  refresh(); // invalid cung refresh: hien error, metrics trong
   graph.repaint();
  }
  void refresh(){
@@ -246,71 +339,149 @@ struct AutoPeqDialog final:juce::Component{
     pointEnable[i].setToggleState(p.enabled,juce::dontSendNotification);
     hzEd[i].setText(juce::String(p.hz,1),juce::dontSendNotification);
     gainEd[i].setText(juce::String(p.gainDb,2),juce::dontSendNotification);
-    qEd[i].setText(juce::String(p.q,2),juce::dontSendNotification);}}
-  juce::String s=juce::String::fromUTF8("Sai số RMS lệch target trước/sau dự đoán: ")
-   +juce::String(result.rmsBefore,2)+" -> "+juce::String(result.rmsAfter,2)
-   +juce::String::fromUTF8(" dB | lệch lớn nhất ")
-   +juce::String(result.maxDevBefore,1)+" -> "+juce::String(result.maxDevAfter,1)+" dB\n";
-  for(size_t i=0;i<result.traceNames.size();++i)
-   s+=result.traceNames[i]+": "+juce::String(result.traceRmsBefore[i],2)
-     +" -> "+juce::String(result.traceRmsAfter[i],2)+" dB  ";
-  s+="\n";
+    qEd[i].setText(juce::String(p.q,2),juce::dontSendNotification);}
+   else{hzEd[i].clear();gainEd[i].clear();qEd[i].clear();}}
+  auto U=[](const char*t){return juce::String::fromUTF8(t);};
+  if(!result.valid){
+   // Invalid: hien error, chi so de trong (—), khong in 0/NaN gia.
+   juce::String s=U("Auto PEQ chưa hợp lệ: ")
+    +(result.error.isNotEmpty()?result.error:U("chưa tính"))
+    +U("\nĐộ phủ/MAE/RMS/lệch lớn nhất/trace xấu nhất: — (trống, không phải 0)");
+   if(!result.excludedTraces.empty()){
+    s+=U("\nTrace bị loại: ");
+    for(size_t i=0;i<result.excludedTraces.size();++i)
+     s+=(i?"; ":"")+result.excludedTraces[i];}
+   for(auto&w:result.warnings)s+="\n"+w;
+   info.setText(s,juce::dontSendNotification);resized();return;}
+  juce::String s=U("Target ")+result.targetName+U(" | trace neo ")+result.anchorName
+   +U(" | dB tương đối Ref 1 kHz (Ref neo ")+uiNum(result.anchorRefDb,1)+U(" dB)")
+   +U(" | Độ phủ ")+uiNum(result.coveragePct,0)+"%\n"
+   +U("MAE trước/sau dự đoán: ")+uiNum(result.maeBefore,2)+" -> "+uiNum(result.maeAfter,2)
+   +U(" dB | RMS lệch target: ")+uiNum(result.rmsBefore,2)+" -> "+uiNum(result.rmsAfter,2)
+   +U(" dB | lệch lớn nhất ")+uiNum(result.maxDevBefore,1)+" -> "+uiNum(result.maxDevAfter,1)+" dB\n"
+   +U("Trace xấu nhất: ")+(result.worstTraceName.isNotEmpty()?result.worstTraceName:U("—"))
+   +U(" (MAE sau ")+uiNum(result.worstTraceMaeAfter,2)+U(" dB) | boost tổng tối đa ")
+   +uiNum(result.boostMaxDb,2)+" dB\n";
+  for(size_t i=0;i<result.traceNames.size();++i){
+   auto at=[](const std::vector<double>&v,size_t k){return k<v.size()?v[k]
+    :std::numeric_limits<double>::quiet_NaN();};
+   s+=result.traceNames[i]+U(": phủ ")+uiNum(at(result.traceCoveragePct,i),0)
+     +U("% MAE ")+uiNum(at(result.traceMaeBefore,i),2)+" -> "+uiNum(at(result.traceMaeAfter,i),2)
+     +U(" RMS ")+uiNum(at(result.traceRmsBefore,i),2)+" -> "+uiNum(at(result.traceRmsAfter,i),2)
+     +U(" dB; ");}
+  if(!result.traceNames.empty())s+="\n";
+  if(!result.excludedTraces.empty()){
+   s+=U("Trace bị loại: ");
+   for(size_t i=0;i<result.excludedTraces.size();++i)
+    s+=(i?"; ":"")+result.excludedTraces[i];
+   s+="\n";}
   for(auto&w:result.warnings)s+=w+"\n";
-  s+=juce::String::fromUTF8("Sửa Hz/gain/Q hoặc tắt từng điểm rồi bấm Áp dụng sửa điểm. Nhập tay vào DSP, đo lại sau khi nhập.");
-  info.setText(s,juce::dontSendNotification);
+  s+=U("Sửa Hz 40-16000/gain -15..+15 dB/Q 0,4-10 hoặc tắt từng điểm rồi bấm Áp dụng sửa điểm. Nhập tay vào DSP, đo lại sau khi nhập.");
+  info.setText(s,juce::dontSendNotification);resized();
  }
- void applyEdits(){
-  if(!result.valid)return;
-  for(size_t i=0;i<result.points.size()&&i<8;++i){
-   auto&p=result.points[i];
-   p.enabled=pointEnable[i].getToggleState();
-   p.hz=clampFinite(25.0,16000.0,hzEd[i].getText().getDoubleValue());
-   p.gainDb=clampFinite(-12.0,6.0,gainEd[i].getText().getDoubleValue());
-   p.q=clampFinite(0.4,12.0,qEd[i].getText().getDoubleValue());}
+ bool applyEdits(){
+  if(!result.valid){ // chi invalid moi bao chua tinh (M1)
+   info.setText(result.error.isNotEmpty()?result.error
+    :juce::String::fromUTF8("Chưa tính Auto PEQ: bấm Tính Auto PEQ trước"),
+    juce::dontSendNotification);return false;}
+  if(selId(targetBox,1,4,1)-1!=targetType){ // doi target sau tinh: stale
+   info.setText(juce::String::fromUTF8(
+    "Target đã đổi sau lần tính: bấm Tính Auto PEQ lại trước khi áp dụng/xuất"),
+    juce::dontSendNotification);return false;}
+  if(targetType==2){ // House da sua sau khi tinh: strict + stale (M2)
+   double hdb=0,corner=0;
+   auto houseBad=[this](const char*field,const char*range){
+    info.setText(juce::String::fromUTF8("House tùy biến: ô ")
+     +juce::String::fromUTF8(field)
+     +juce::String::fromUTF8(" nhập sai hoặc ngoài khoảng ")
+     +juce::String::fromUTF8(range)
+     +juce::String::fromUTF8(" — chưa áp dụng/xuất kết quả cũ, sửa ô rồi bấm Tính lại"),
+     juce::dontSendNotification);};
+   if(!parsePeqStrict(houseDbEd.getText(),-12.0,12.0,hdb)){
+    houseBad("House tăng (dB)","-12..+12 dB");return false;}
+   if(!parsePeqStrict(houseCornerEd.getText(),25.0,500.0,corner)){
+    houseBad("House dưới (Hz)","25-500 Hz");return false;}
+   if(!houseUsedValid||std::abs(hdb-houseDbUsed)>1e-9
+      ||std::abs(corner-houseCornerUsed)>1e-9){
+    info.setText(juce::String::fromUTF8(
+     "House tùy biến đã đổi sau lần tính: bấm Tính Auto PEQ lại trước khi áp dụng/xuất"),
+     juce::dontSendNotification);return false;}}
+  if(result.points.empty()){ // valid 0 diem (trace phang): xuat duoc (M1)
+   info.setText(juce::String::fromUTF8(
+    "Kết quả hợp lệ với 0 điểm PEQ: không cần sửa điểm, xuất text/CSV được"),
+    juce::dontSendNotification);return true;}
+  // Parse strict toan bo truoc, chi ap khi moi diem dung mien Stage6;
+  // sai mot o thi khong doi result, khong kep, bao dung o sai.
+  std::vector<mn::PeqPoint> pts=result.points;
+  for(size_t i=0;i<pts.size()&&i<8;++i){
+   auto&p=pts[i];p.enabled=pointEnable[i].getToggleState();
+   auto bad=[&](const char*field,const char*range){
+    info.setText(juce::String::fromUTF8("PEQ")+juce::String((int)i+1)
+     +juce::String::fromUTF8(": ")+juce::String::fromUTF8(field)
+     +juce::String::fromUTF8(" nhập sai hoặc ngoài khoảng ")
+     +juce::String::fromUTF8(range)
+     +juce::String::fromUTF8(", chưa áp dụng điểm nào"),juce::dontSendNotification);};
+   if(!parsePeqStrict(hzEd[i].getText(),40.0,16000.0,p.hz)){bad("Hz","40-16000 Hz");return false;}
+   if(!parsePeqStrict(gainEd[i].getText(),-15.0,15.0,p.gainDb)){bad("gain","-15..+15 dB");return false;}
+   if(!parsePeqStrict(qEd[i].getText(),0.4,10.0,p.q)){bad("Q","0,4-10");return false;}}
+  juce::String perr;
+  if(!mn::peqPointsValid(pts,&perr)){
+   info.setText(perr+juce::String::fromUTF8(", chưa áp dụng điểm nào"),
+    juce::dontSendNotification);return false;}
+  result.points=pts;
   if(targetType>=2&&customFn)
    mn::recomputePeqPredictionCustom(result,chosen,customFn);
   else mn::recomputePeqPrediction(result,chosen,targetType);
   refresh();graph.repaint();
+  return result.valid;
  }
  void exportFile(bool csv){
-  if(!result.valid){info.setText(juce::String::fromUTF8("Chưa tính Auto PEQ"),
-   juce::dontSendNotification);return;}
-  applyEdits();
+  if(!result.valid){info.setText(result.error.isNotEmpty()?result.error
+    :juce::String::fromUTF8("Chưa tính Auto PEQ"),juce::dontSendNotification);return;}
+  if(!applyEdits())return; // sua sai/invalid: khong xuat ban cu
   auto txt=csv?mn::peqExportCsv(result):mn::peqExportText(result);
   juce::SystemClipboard::copyTextToClipboard(txt);
   launchSaveText(exportChooser,csv?"auto-peq.csv":"auto-peq.txt",csv?".csv":".txt",txt,info,juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP."));
  }
  void resized()override{
+  // Chan keo nho duoi muc hop ly (M4); man hinh/DPI ep nho hon thi
+  // peqDlgLayout van giu info >=72px + cuon, graph/hang co lai.
+  if(auto*d=findParentComponentOfClass<juce::DialogWindow>())
+   d->setResizeLimits(800,580,10000,10000);
   auto a=getLocalBounds().reduced(8);
   int nTog=juce::jmin(8,(int)all.size());
-  bool twoCol=a.getWidth()<760;
-  int togRows=twoCol?(nTog+1)/2:juce::jmax(1,nTog);
-  auto top=a.removeFromTop(togRows*24);
+  // Do text info that (uoc luong bao thu 0,55em/ky tu) de xin cho:
+  int fontPt=getHeight()<520?13:14;
+  int contentW=juce::jmax(120,a.getWidth()-14); // tru thanh cuon doc
+  int cpl=juce::jmax(24,contentW*20/(fontPt*11));
+  int lines=0;
+  for(auto&ln:juce::StringArray::fromLines(info.getText()))
+   lines+=juce::jmax(1,(ln.length()+cpl-1)/cpl);
+  int infoDesired=lines*(fontPt+4)+8;
+  auto L=peqDlgLayout(getWidth(),getHeight(),nTog,infoDesired);
+  bool twoCol=a.getWidth()<760||nTog>4;
+  auto top=a.removeFromTop(L.togRows*L.togRowH);
   for(int i=0;i<nTog;++i){
    int col=twoCol?i%2:0,row=twoCol?i/2:i;
    int cw=twoCol?top.getWidth()/2:top.getWidth();
-   traceToggles[i].setBounds(top.getX()+col*cw,top.getY()+row*24,cw-4,22);}
-  int rowH=a.getHeight()<380?28:(a.getHeight()<520?34:40); // run142 nhuong hang PEQ
-  if(a.getWidth()<760){
-   layoutRow(a.removeFromTop(rowH),{{&targetBox,3},{&houseDbLab,2},{&houseDbEd,1},{&houseCornerLab,2},{&houseCornerEd,1},{&loadTargetButton,2}});
-   layoutRow(a.removeFromTop(rowH),{{&runButton,2},{&applyButton,2},{&exportTextButton,1},{&exportCsvButton,1},{&closeButton,1}});
+   traceToggles[i].setBounds(top.getX()+col*cw,top.getY()+row*L.togRowH,cw-4,L.togRowH-2);}
+  if(L.ctrlRows==2){
+   layoutRow(a.removeFromTop(L.rowH),{{&targetBox,3},{&houseDbLab,2},{&houseDbEd,1},{&houseCornerLab,2},{&houseCornerEd,1},{&loadTargetButton,2}});
+   layoutRow(a.removeFromTop(L.rowH),{{&maxPointsBox,2},{&runButton,2},{&applyButton,2},{&exportTextButton,1},{&exportCsvButton,1},{&closeButton,1}});
   }else{
-   layoutRow(a.removeFromTop(rowH),{{&targetBox,17},{&houseDbLab,9},{&houseDbEd,6},
-    {&houseCornerLab,9},{&houseCornerEd,6},{&loadTargetButton,11},{&runButton,13},
-    {&applyButton,15},{&exportTextButton,9},{&exportCsvButton,9},{&closeButton,8}});
+   layoutRow(a.removeFromTop(L.rowH),{{&targetBox,15},{&houseDbLab,8},{&houseDbEd,5},
+    {&houseCornerLab,8},{&houseCornerEd,5},{&loadTargetButton,10},{&maxPointsBox,11},
+    {&runButton,12},{&applyButton,14},{&exportTextButton,8},{&exportCsvButton,8},{&closeButton,7}});
   }
-  // run136b: ngan sach chieu cao that, info toi thieu 34, khong tran day
-  int rest=juce::jmax(0,a.getHeight()-18-32); // run142 info >=32
-  int pr=juce::jlimit(24,28,(rest-30)/8); // run142 hang PEQ >=24, chu khong cat doc
-  int graphH=juce::jmax(30,rest-8*pr);
-  if(graphH>190)graphH=190;
-  graph.setBounds(a.removeFromTop(graphH));
-  layoutRow(a.removeFromTop(18),{{&pointHead[0],2},{&pointHead[1],3},{&pointHead[2],3},{&pointHead[3],3}});
+  // Info giu cho truoc tu day len: khong bi san hang PEQ/graph an mat.
+  infoViewport.setBounds(a.removeFromBottom(L.infoH));
+  info.setFont(juce::FontOptions("Segoe UI",(float)fontPt,juce::Font::plain));
+  info.setBounds(0,0,contentW,juce::jmax(L.infoH,infoDesired));
+  graph.setBounds(a.removeFromTop(L.graphH));
+  layoutRow(a.removeFromTop(L.headH),{{&pointHead[0],2},{&pointHead[1],3},{&pointHead[2],3},{&pointHead[3],3}});
   for(int i=0;i<8;++i){
-   auto r=a.removeFromTop(pr);
+   auto r=a.removeFromTop(L.pr);
    layoutRow(r,{{&pointEnable[i],2},{&hzEd[i],3},{&gainEd[i],3},{&qEd[i],3}});}
-  info.setFont(juce::FontOptions("Segoe UI",getHeight()<420?13.0f:15.0f,juce::Font::plain));
-  info.setBounds(a);
  }
 };
 // --- Hop SubMap Giai doan 7: 2-8 sub, 5 bo cuc, keo tu do, heatmap/
@@ -331,6 +502,12 @@ struct SubMapCanvas final:juce::Component{
   auto a=getLocalBounds().toFloat();g.fillAll(juce::Colours::black);
   g.setColour(juce::Colours::white);g.drawRect(a,1.0f);
   if(!cfg||cfg->subs.empty())return;
+  {juce::String cfgError;
+   if(!mn::subMapConfigValid(*cfg,&cfgError)){
+    g.setColour(juce::Colours::white);
+    g.setFont(juce::FontOptions("Segoe UI",14.0f,juce::Font::bold));
+    g.drawText(juce::String::fromUTF8("SubMap không hợp lệ: ")+cfgError,
+     getLocalBounds().reduced(12),juce::Justification::centred,true);return;}}
   if(mode==1){ // Polar
    auto c=a.getCentre();float R=std::min(a.getWidth(),a.getHeight())*0.46f;
    g.setColour(juce::Colours::darkgrey);
@@ -531,18 +708,21 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    mn::applySubLayout(cfg,lay,lay==4?(int)cfg.subs.size():selId(countBox,2,8,2)*(lrTgl.getToggleState()?2:1),
                       clampFinite(0.2,5.0,spacingEd.getText().getDoubleValue()));
    refreshRows();refreshInfo();resized();canvas.repaint();};
-  arcBtn.onClick=[this]{applyEditors();mn::applyArcDelay(cfg);
-   refreshRows();refreshInfo();canvas.repaint();};
+  arcBtn.onClick=[this]{applyEditors();
+   juce::String e;if(!mn::subMapConfigValid(cfg,&e)){refreshInfo();canvas.repaint();return;}
+   mn::applyArcDelay(cfg);refreshRows();refreshInfo();canvas.repaint();};
   optBtn.onClick=[this]{applyEditors();
+   juce::String e;if(!mn::subMapConfigValid(cfg,&e)){refreshInfo();canvas.repaint();return;}
    metrics=mn::optimizeSubMap(cfg,selId(objectiveBox,1,3,1)-1);
    refreshRows();refreshInfo();canvas.repaint();};
   heatBtn.onClick=[this]{canvas.mode=0;canvas.repaint();};
   polarBtn.onClick=[this]{canvas.mode=1;canvas.repaint();};
   view3dBtn.onClick=[this]{canvas.mode=2;canvas.repaint();};
-  savePresetBtn.onClick=[this]{applyEditors();
+  savePresetBtn.onClick=[this]{applyEditors();refreshInfo();
    auto f=appDataFile("submap-preset.txt");
-   bool ok=writeAtomicText(f,mn::subMapSerialize(cfg));
-   info.setText(ok?juce::String::fromUTF8("Đã lưu preset ")+f.getFullPathName():juce::String::fromUTF8("Lưu preset lỗi"),
+   auto presetText=mn::subMapSerialize(cfg); // invalid -> rong
+   bool ok=presetText.isNotEmpty()&&writeAtomicText(f,presetText);
+   info.setText(ok?juce::String::fromUTF8("Đã lưu preset ")+f.getFullPathName():juce::String::fromUTF8("Lưu preset lỗi/cấu hình không hợp lệ — chưa ghi file"),
     juce::dontSendNotification);};
   loadPresetBtn.onClick=[this]{
    auto f=appDataOrLegacy("submap-preset.txt");
@@ -631,6 +811,13 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    stackGainEd[i].setText(juce::String(cfg.stack[i].gainDb,1),juce::dontSendNotification);
    stackPolTgl[i].setToggleState(cfg.stack[i].polarity<0,juce::dontSendNotification);}}
  void refreshInfo(bool compare=false){
+  juce::String cfgError;
+  if(!mn::subMapConfigValid(cfg,&cfgError)){
+   metrics=mn::subAudienceMetrics(cfg); // NaN, khong so gia
+   info.setText(juce::String::fromUTF8("Cấu hình SubMap không hợp lệ: ")+cfgError
+    +juce::String::fromUTF8(" — sửa số rồi tính lại, chưa xuất/lưu preset"),
+    juce::dontSendNotification);
+   if(getWidth()>0&&getHeight()>0)resized();return;}
   metrics=mn::subAudienceMetrics(cfg);
   juce::String s=juce::String::fromUTF8("Trong ±3dB: ")+juce::String(metrics.pctWithin3,1)
    +"% | "+juce::String::fromUTF8("lệch chuẩn ")+juce::String(metrics.stdDb,2)
@@ -649,11 +836,17 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   if(getWidth()>0&&getHeight()>0)resized();} // info doi dai -> chia lai, chua info truoc
  void exportText(bool csv){
   applyEditors();refreshInfo();
+  juce::String cfgError;
+  if(!mn::subMapConfigValid(cfg,&cfgError)){
+   info.setText(juce::String::fromUTF8("Chưa xuất: cấu hình SubMap không hợp lệ: ")+cfgError,juce::dontSendNotification);return;}
   auto txt=csv?mn::subMapExportCsv(cfg):mn::subMapReport(cfg,metrics);
   juce::SystemClipboard::copyTextToClipboard(txt);
   launchSaveText(exportChooser,csv?"submap.csv":"submap-bao-cao.txt",csv?".csv":".txt",txt,info,juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP, kiểm chứng TF sau nhập."));}
  void exportPng(){
   applyEditors();refreshInfo();
+  juce::String cfgError;
+  if(!mn::subMapConfigValid(cfg,&cfgError)){
+   info.setText(juce::String::fromUTF8("Chưa xuất PNG: cấu hình SubMap không hợp lệ: ")+cfgError,juce::dontSendNotification);return;}
   juce::Image img(juce::Image::RGB,900,650,true);
   juce::Graphics g(img);g.fillAll(juce::Colours::black);
   double x0,x1,y0,y1;int nx=90,ny=60;
@@ -2111,7 +2304,11 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
   for(auto*b:{&backendBox,&rateBox,&bufferBox})addAndMakeVisible(b);
   backendBox.setTooltip(U("Đường âm thanh (API/driver)"));
   rateBox.setTooltip(U("Tốc độ lấy mẫu"));bufferBox.setTooltip(U("Bộ đệm (mẫu)"));
-  backendBox.onChange=[this]{st.backendId=backendBox.getSelectedId();
+  backendBox.onChange=[this]{int bid=backendBox.getSelectedId();
+   if(!validBackendIdInt(bid)){ // Unknown/ngoai mien: khong map ASIO/WinMM, giu lua chon cu
+    backendBox.setSelectedId(validBackendIdInt(st.backendId)?st.backendId:0,juce::dontSendNotification);
+    note.setText(U("Đường âm thanh chưa rõ (Unknown) — giữ đường đang chọn, không tự đổi ASIO/Wave"),juce::dontSendNotification);return;}
+   st.backendId=bid;
    auto want=(mn::BackendKind)(st.backendId-1);
    if(st.inIdx<0||st.inIdx>=(int)st.devices.size()||st.devices[(size_t)st.inIdx].backend!=want){
     st.inIdx=-1;st.outIdx=-1;st.inTicked=false;st.outTicked=false;}
@@ -2181,15 +2378,23 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    int paired=ticked?mn::findPairedDevice(st.devices,idx,false):-1;
    if(!ticked||idx!=st.inIdx)for(int i=0;i<8;++i)st.inUse[i]=true; // bo/doi thiet bi: khong giu chon kenh cu
    ioTickDevice(true,ticked,idx,paired,st.inIdx,st.outIdx,st.inTicked,st.outTicked);
-   if(ticked)st.backendId=(int)st.devices[(size_t)idx].backend+1;
-   apply();rebuild();};
+   // Unknown=4 khong map combo id 5 (combo chi 1..4): giu backend cu,
+   // bao ro thiet bi chua ro duong am thanh, khong tu chon duong khac.
+   bool unknownBackend=ticked&&!mn::isKnownBackend(st.devices[(size_t)idx].backend);
+   if(ticked&&!unknownBackend)st.backendId=(int)st.devices[(size_t)idx].backend+1;
+   apply();rebuild();
+   if(unknownBackend)note.setText(U("Thiết bị chưa rõ đường âm thanh (Unknown) — giữ đường đang chọn, không mở được bằng thiết bị này"),juce::dontSendNotification);};
   outDev.onTick=[this](int r){int idx=devIndex(false,r);if(idx<0)return;
    bool ticked=outDev.ticks[(size_t)r]!=0;
    int paired=ticked?mn::findPairedDevice(st.devices,idx,true):-1;
    if(!ticked||idx!=st.outIdx)st.outUse[0]=st.outUse[1]=true;
    ioTickDevice(false,ticked,idx,paired,st.inIdx,st.outIdx,st.inTicked,st.outTicked);
-   if(ticked)st.backendId=(int)st.devices[(size_t)idx].backend+1;
-   apply();rebuild();};
+   // Unknown=4 khong map combo id 5 (combo chi 1..4): giu backend cu,
+   // bao ro thiet bi chua ro duong am thanh, khong tu chon duong khac.
+   bool unknownBackend=ticked&&!mn::isKnownBackend(st.devices[(size_t)idx].backend);
+   if(ticked&&!unknownBackend)st.backendId=(int)st.devices[(size_t)idx].backend+1;
+   apply();rebuild();
+   if(unknownBackend)note.setText(U("Thiết bị chưa rõ đường âm thanh (Unknown) — giữ đường đang chọn, không mở được bằng thiết bị này"),juce::dontSendNotification);};
   inDev.onEdit=[this](int,int c,juce::String t){if(c==2){st.friendlyIn=t;apply();rebuild();}};
   outDev.onEdit=[this](int,int c,juce::String t){if(c==2){st.friendlyOut=t;apply();rebuild();}};
   inChan.onTick=[this](int r){if(r>=0&&r<8){st.inUse[r]=inChan.ticks[(size_t)r]!=0;apply();}
@@ -2232,7 +2437,7 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    t.ticks.push_back(0);t.meters.push_back(-1.0f);}
   t.repaint();}
  void rebuild(){
-  backendBox.setSelectedId(st.backendId,juce::dontSendNotification);
+  backendBox.setSelectedId(validBackendIdInt(st.backendId)?st.backendId:0,juce::dontSendNotification);
   rateBox.setSelectedId(st.rateId,juce::dontSendNotification);
   bufferBox.setSelectedId(st.bufferId,juce::dontSendNotification);
   loopbackTgl.setToggleState(st.loopback,juce::dontSendNotification);
@@ -2381,6 +2586,11 @@ struct NewMeasurementDialog final:juce::Component{
      juce::String::fromUTF8("Mea và Ref trùng kênh"),
      juce::String::fromUTF8("TF cần Mea và Ref hai kênh khác nhau (Mea1/Ref2 hoặc Mea2/Ref1)."));
     return;}
+   if(!mn::isKnownBackend(devices[(size_t)devIdx].backend)){
+    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+     juce::String::fromUTF8("Thiết bị chưa rõ đường âm thanh"),
+     juce::String::fromUTF8("Thiết bị Unknown không mở được — chọn thiết bị ASIO/WASAPI/Wave khác, chưa tạo engine."));
+    return;}
    bool created=onCreate&&onCreate(nameEd.getText().trim(),devices[(size_t)devIdx],ch1,ch2);
    if(created&&close)if(auto*d=findParentComponentOfClass<juce::DialogWindow>())d->exitModalState(1);};
   createBtn.onClick=[create]{create(false);};
@@ -2498,14 +2708,17 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    genLevelEditor.setText(juce::String(req,std::abs(req-std::round(req))<0.05?0:1)+" dB",
                           juce::dontSendNotification);
    double rms=engine.generatorLevelDb();
-   double crest=engine.generatorTrimCrestDbForType(gt); // cached+loai hien, khop callback
+   double crest=engine.generatorTrimCrestDbForType(gt); // tran Trim cached+loai hien
+   double peakCrest=engine.crestDbForType(gt); // nhan peak theo loai dich that
+   bool cappedByCrest=engine.levelCappedByCrest(); // wrapper AudioEngine, khong tu tinh lai o UI
    double trimRaw=juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1));
    double trim=mn::effectiveTrimDbForActualRmsCapped(rms,crest,trimRaw,
      engine.generatorHoldOutputDb()); // hold khoa dau ra (Electro v10)
    genLabel.setText(juce::String::fromUTF8("Yêu cầu ")+juce::String(req,1)
      +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(rms,1)
-     +juce::String::fromUTF8(" dBFS • peak ")+juce::String(rms+crest+trim,1)
-     +juce::String::fromUTF8(" • Trim hiệu dụng ")+juce::String(trim,1)+" dB",
+     +juce::String::fromUTF8(" dBFS • peak ")+juce::String(rms+peakCrest+trim,1)
+     +juce::String::fromUTF8(" • Trim hiệu dụng ")+juce::String(trim,1)+" dB"
+     +(cappedByCrest?juce::String::fromUTF8(" • kẹp crest: RMS tối đa ")+juce::String(-0.1-peakCrest,1)+juce::String::fromUTF8(" dBFS"):juce::String()),
      juce::dontSendNotification);};
   // Pending canh bao ma giam muc xuong vung an toan: huy pending/seq
   // ngay, hop cu mo sau khong duoc tang lai muc da bo.
@@ -2665,7 +2878,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  calOffsetEditor.onFocusLost=calOffsetEditor.onReturnKey;
  splResetButton.setButtonText(juce::String::fromUTF8("Đặt lại SPL/Leq"));
  splResetButton.onClick=[this]{double co=splMeter.calOffset;int w=splMeter.weight;bool fa=splMeter.fast;
-  splMeter.reset();splMeter.calOffset=co;splMeter.weight=w;splMeter.fast=fa;splLeqEnergy=0;splLeqCount=0;splPeakA=-120;};
+  splMeter.reset();splMeter.calOffset=co;splMeter.weight=w;splMeter.fast=fa;splLeqEnergy=0;splLeqTimeSec=0;splLeqCount=0;splPeakA=-120;};
  splExportButton.setButtonText(juce::String::fromUTF8("Xuất log SPL"));
  splExportButton.onClick=[this]{auto txt=splMeter.summary()+splCalLabel();
   juce::SystemClipboard::copyTextToClipboard(txt);
@@ -2787,7 +3000,10 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  status.setFont(juce::FontOptions("Segoe UI",14.5f,juce::Font::bold));
  status.setMinimumHorizontalScale(0.65f);result.setMinimumHorizontalScale(0.65f);
  refreshButton.onClick=[this]{refreshDevices();};
- backendBox.onChange=[this]{backendChoiceLocked=true;
+ backendBox.onChange=[this]{int bid=backendBox.getSelectedId();
+  if(!validBackendIdInt(bid)){ // combo Unknown/ngoai mien: khong mutation, khong map
+   result.setText(juce::String::fromUTF8("Đường âm thanh chưa rõ (Unknown) — chưa đổi thiết bị/backend"),juce::dontSendNotification);return;}
+  backendChoiceLocked=true;
   // Doi backend tay: bo id thiet bi backend cu de Refresh dien cap cua
   // backend moi, khong coi id cu la thiet bi mat tren backend moi.
   persistedInputId={};persistedOutputId={};ioInTicked=false;ioOutTicked=false;
@@ -2808,10 +3024,14 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  // USB khong tu nhay backend/cap khac; cam lai thi ve dung id da chon.
  inputBox.onChange=[this]{int i=inputBox.getSelectedId()-1;
   if(i<0||i>=(int)devices.size())return;
+  if(!mn::isKnownBackend(devices[(size_t)i].backend)){inputBox.setSelectedId(0,juce::dontSendNotification);
+   result.setText(juce::String::fromUTF8("Thiết bị thu Unknown — không chọn, không map sang ASIO/Wave"),juce::dontSendNotification);return;}
   backendChoiceLocked=true;ioInTicked=true;
   persistedInputId=devices[(size_t)i].id;saveSettings();};
  outputBox.onChange=[this]{int i=outputBox.getSelectedId()-1;
   if(i<0||i>=(int)devices.size())return;
+  if(!mn::isKnownBackend(devices[(size_t)i].backend)){outputBox.setSelectedId(0,juce::dontSendNotification);
+   result.setText(juce::String::fromUTF8("Thiết bị phát Unknown — không chọn, không map sang ASIO/Wave"),juce::dontSendNotification);return;}
   backendChoiceLocked=true;ioOutTicked=true;
   persistedOutputId=devices[(size_t)i].id;saveSettings();}; octBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1); int vals[]={48,24,12,6,3}; engine.tfSettings[i].specBands=vals[juce::jlimit(0,4,octBox.getSelectedId()-1)]; specSmooth[i].clear(); saveSettings();};
  tfOctBox.addItemList({"1/3 Oct","1/6 Oct","1/12 Oct","1/24 Oct","1/48 Oct"},1); tfOctBox.setSelectedId(2,juce::dontSendNotification);
@@ -3398,7 +3618,7 @@ MainComponent::~MainComponent(){juce::LookAndFeel::setDefaultLookAndFeel(nullptr
   auto legacyFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
   {bool ok=false;try{ok=writeAtomicText(autoFile,capture.serializeSessionSzs());}catch(...){} (void)ok;legacyFile.deleteFile();}}
  stopTimer(); engine.close();}
-void MainComponent::setMode(int m){mode=m;for(int i=0;i<3;++i)modeButtons[i].setToggleState(i==m,juce::dontSendNotification);
+void MainComponent::setMode(int m){if(m!=mode)engine.invalidateSweepRecord(4);mode=m;for(int i=0;i<3;++i)modeButtons[i].setToggleState(i==m,juce::dontSendNotification);
  if(m==0){} else if(m==1){result.setText(juce::String::fromUTF8("Impulse: Live IR từ TF phức (cửa sổ tần số + zero-pad), đỉnh trực tiếp ms/m, Coh thấp sẽ cảnh báo, chưa có TF thì trống"),juce::dontSendNotification);}
  else result.setText(juce::String::fromUTF8("SPL Mode: A/C/Z")+splCalLabel()+juce::String::fromUTF8("; chưa hiệu chuẩn thì chưa phải SPL tuyệt đối"),juce::dontSendNotification);
  resized();repaint();}
@@ -3927,6 +4147,7 @@ void MainComponent::cancelSweepRun(bool notify){
  if(sweepRunGen==0&&!sweepAccumActive&&sweepEngine<0
     &&!engine.sweepRecording())return;
  ++sweepGeneration;sweepRunGen=0;sweepGenType=-1;
+ engine.invalidateSweepRecord(4); // doi Generator/view/Stop: stale
  engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;
  sweepCaptureFresh=false;lastSweepRecord=mn::AudioEngine::SweepRecord{};
  if(notify)result.setText(juce::String::fromUTF8(
@@ -4190,18 +4411,13 @@ void MainComponent::showDataMenu(){
 void MainComponent::showMenu(int which){
  // Dung menu tach sang MenuBuilder (run102): gom trang thai + callback id.
  mn::ui::MenuState st;
- for(int i=0;i<backendBox.getNumItems();++i)st.backendItems.push_back(backendBox.getItemText(i));
- for(int i=0;i<genBox.getNumItems();++i)st.genItems.push_back(genBox.getItemText(i));
  for(int i=0;i<octBox.getNumItems();++i)st.octItems.push_back(octBox.getItemText(i));
  for(int i=0;i<specWeightBox.getNumItems();++i)st.weightItems.push_back(specWeightBox.getItemText(i));
  for(int i=0;i<fftBox.getNumItems();++i)st.fftItems.push_back(fftBox.getItemText(i));
- st.backendId=selId(backendBox,1,4,1); st.genId=selId(genBox,1,8,1);
  st.octId=selId(octBox,1,5,1); st.weightId=selId(specWeightBox,1,5,1);
  st.fftId=selId(fftBox,1,4,2);
- st.engineCount=engineCount; st.mode=mode;
+ st.mode=mode;
  st.specEngineCount=specEngineCount; st.tfEngineCount=tfEngineCount; st.tabCount=(int)tabs.size();
- st.tfEnabled=engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].enabled;
- st.pinkOn=engine.pinkEnabled();
  st.showData=showData; st.showCtrl=showCtrl; st.showTab=showTab;
  st.showCommand=showCommand; st.tfView=tfView; st.showMeters=showMeters;
  st.lightSkin=lightSkin; st.readoutSpl=readoutSpl; st.peakHoldOn=peakHoldOn;
@@ -4218,7 +4434,7 @@ void MainComponent::handleMenuId(int id){
   if(id>=120&&id<128){genBox.setSelectedId(id-119);return;}
   if(id>=130&&id<135){octBox.setSelectedId(id-129);return;}
   if(id>=140&&id<145){specWeightBox.setSelectedId(id-139);return;}
-  if(id>=150&&id<152){fftBox.setSelectedId(id-149);return;}
+  if(id>=150&&id<154){fftBox.setSelectedId(id-149);return;} // 150-153 FFT4096/8192/16384/32768
   if(id>=200&&id<209){applyPreset(id-200,false);return;}
   if(id>=220&&id<229){applyPreset(id-220,true);return;}
   if(id>=300&&id<=312){
@@ -4386,7 +4602,29 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   check("Cal parse sai: 1d/1B/1Bd/1ddBB",!parseCalOffsetDb("1d",cv)&&!parseCalOffsetDb("1B",cv)&&!parseCalOffsetDb("1Bd",cv)&&!parseCalOffsetDb("1ddBB",cv));
   check("Cal parse sai: DB/db/2 lan dB",!parseCalOffsetDb("1DB",cv)&&!parseCalOffsetDb("1db",cv)&&!parseCalOffsetDb("1dBdB",cv));
   check("Cal parse sai: NaN/Inf/rong/chu",!parseCalOffsetDb("NaN",cv)&&!parseCalOffsetDb("Infinity",cv)&&!parseCalOffsetDb("",cv)&&!parseCalOffsetDb("abc",cv));
-  check("Cal parse sai: ngoai khoang",!parseCalOffsetDb("-50.1",cv)&&!parseCalOffsetDb("150.1dB",cv));}
+  check("Cal parse sai: ngoai khoang",!parseCalOffsetDb("-50.1",cv)&&!parseCalOffsetDb("150.1dB",cv));
+  double pv=0;
+  check("PEQ parse dung bien Hz/gain/Q",parsePeqStrict("40",40,16000,pv)&&parsePeqStrict("16000",40,16000,pv)&&parsePeqStrict("-15",-15,15,pv)&&parsePeqStrict("+15",-15,15,pv)&&parsePeqStrict("0,4",0.4,10,pv)&&parsePeqStrict("10",0.4,10,pv));
+  check("PEQ parse sai ngoai mien khong kep",!parsePeqStrict("39.9",40,16000,pv)&&!parsePeqStrict("16001",40,16000,pv)&&!parsePeqStrict("-15.1",-15,15,pv)&&!parsePeqStrict("15.1",-15,15,pv)&&!parsePeqStrict("0.39",0.4,10,pv)&&!parsePeqStrict("10.1",0.4,10,pv));
+  check("PEQ parse sai chu/NaN/Inf/rong",!parsePeqStrict("100Hz",40,16000,pv)&&!parsePeqStrict("NaN",40,16000,pv)&&!parsePeqStrict("Infinity",40,16000,pv)&&!parsePeqStrict("",40,16000,pv)&&!parsePeqStrict("1.2.3",40,16000,pv));
+  check("House parse dung bien -12/12dB 25/500Hz",parsePeqStrict("-12",-12,12,pv)&&parsePeqStrict("12",-12,12,pv)&&parsePeqStrict("6,5",-12,12,pv)&&parsePeqStrict("25",25,500,pv)&&parsePeqStrict("500",25,500,pv));
+  check("House parse sai khong kep/thanh 0",!parsePeqStrict("100",-12,12,pv)&&!parsePeqStrict("-12.1",-12,12,pv)&&!parsePeqStrict("abc",-12,12,pv)&&!parsePeqStrict("",-12,12,pv)&&!parsePeqStrict("24",25,500,pv)&&!parsePeqStrict("501",25,500,pv)&&!parsePeqStrict("",25,500,pv));
+  {auto L1=peqDlgLayout(1100,700,8,190);auto L2=peqDlgLayout(800,580,8,190);
+   auto L3=peqDlgLayout(700,420,8,224);auto L4=peqDlgLayout(500,380,8,300);
+   auto sum=[](const PeqDlgLayout&L){return L.togRows*L.togRowH+L.ctrlRows*L.rowH
+    +L.graphH+L.headH+8*L.pr+L.infoH;};
+   check("Layout PEQ mac dinh/min/700x420/500x380 info>=72 tong dung",
+    L1.infoH>=190&&L1.graphH>=90&&L1.pr>=24&&sum(L1)==684
+    &&L2.infoH>=72&&L2.graphH>=90&&sum(L2)==564
+    &&L3.infoH>=72&&sum(L3)==404&&L4.infoH>=72&&sum(L4)==364);}}
+ {int bid=0;
+  check("backend id 1..4 hop le",validBackendIdValue(juce::var(1),bid)&&bid==1&&validBackendIdValue(juce::var(4),bid)&&bid==4);
+  check("backend Unknown id5 khong map ASIO/WinMM",!validBackendIdValue(juce::var(5),bid)&&!validBackendIdInt(5));
+  check("backend 0/am/lon/bool/chuoi tu choi",!validBackendIdValue(juce::var(0),bid)&&!validBackendIdValue(juce::var(-1),bid)&&!validBackendIdValue(juce::var(99),bid)&&!validBackendIdValue(juce::var(true),bid)&&!validBackendIdValue(juce::var("4"),bid)&&!validBackendIdValue(juce::var(2.5),bid));
+  double lastMs=1000.0;
+  check("SPL pause dt=0 baseline doi",splLiveDtSec(3000.0,lastMs,false)==0.0&&lastMs==3000.0);
+  check("SPL live sau pause chi dt that",std::abs(splLiveDtSec(3050.0,lastMs,true)-0.05)<1e-9);
+  check("SPL doi engine/kenh/thiet bi reset",splSourceChanged(1,0,"k",0,0,"k")&&splSourceChanged(0,1,"k",0,0,"k")&&splSourceChanged(0,0,"k2",0,0,"k")&&!splSourceChanged(0,0,"k",0,0,"k"));}
  log+=ok?"SELFTEST PASS engine-card-visibility\n":"SELFTEST FAIL engine-card-visibility\n";
  return ok;}
 bool ioTickChannelSelfTest(juce::String& log){
@@ -4525,6 +4763,8 @@ void MainComponent::refreshEngineCards(){
    tfCardRunning[i]&&m.running.load()&&engine.tfSettings[i].enabled,demoCard);
   tfCards[i].repaint();}}
 bool MainComponent::createSpectrumEngine(const juce::String&name,const mn::DeviceInfo&device,int ch,bool avg){
+ if(!mn::isKnownBackend(device.backend)){ // chan ngay dau, truoc moi mutation
+  result.setText(juce::String::fromUTF8("Thiết bị chưa rõ đường âm thanh (Unknown) — chưa tạo Spectrum Engine, không đổi trạng thái"),juce::dontSendNotification);return false;}
  int deviceIdx=-1;int matches=0;for(size_t k=0;k<devices.size();++k)if(devices[k].backend==device.backend&&devices[k].id==device.id&&devices[k].name==device.name&&devices[k].identity==device.identity){deviceIdx=(int)k;++matches;}if(matches!=1)deviceIdx=-1;
  if(deviceIdx<0||devices[(size_t)deviceIdx].inputChannels<=0||ch<0||ch>7||ch>=devices[(size_t)deviceIdx].inputChannels){
   result.setText(juce::String::fromUTF8("Thiết bị đã chọn không còn/không xác định duy nhất/kênh không hợp lệ, chưa tạo Spectrum Engine"),juce::dontSendNotification);return false;}
@@ -4537,7 +4777,7 @@ bool MainComponent::createSpectrumEngine(const juce::String&name,const mn::Devic
  if(i>=tfEngineCount)st.deviceId={};
  if(deviceIdx>=0&&deviceIdx<(int)devices.size()){
   st.deviceId=devices[(size_t)deviceIdx].id;
-  backendChoiceLocked=true;backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);
+  if(mn::isKnownBackend(devices[(size_t)deviceIdx].backend)){backendChoiceLocked=true;backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);}
   persistedInputId=devices[(size_t)deviceIdx].id;
   persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
    ?devices[(size_t)deviceIdx].id:juce::String();
@@ -4555,6 +4795,8 @@ bool MainComponent::createSpectrumEngine(const juce::String&name,const mn::Devic
  tfView=false;setMode(0);tfSelBox.setSelectedId(i+1);
  refreshEngineCards();resized();repaint();saveSettings();return true;}
 bool MainComponent::createTfEngine(const juce::String&name,const mn::DeviceInfo&device,int mea,int ref,bool avg){
+ if(!mn::isKnownBackend(device.backend)){ // chan ngay dau, truoc moi mutation
+  result.setText(juce::String::fromUTF8("Thiết bị chưa rõ đường âm thanh (Unknown) — chưa tạo TF Engine, không đổi trạng thái"),juce::dontSendNotification);return false;}
  int deviceIdx=-1;int matches=0;for(size_t k=0;k<devices.size();++k)if(devices[k].backend==device.backend&&devices[k].id==device.id&&devices[k].name==device.name&&devices[k].identity==device.identity){deviceIdx=(int)k;++matches;}if(matches!=1)deviceIdx=-1;
  if(deviceIdx<0||devices[(size_t)deviceIdx].inputChannels<=0||mea<0||mea>7||mea>=devices[(size_t)deviceIdx].inputChannels||ref<0||ref>7||ref>=devices[(size_t)deviceIdx].inputChannels||mea==ref){
   result.setText(juce::String::fromUTF8("Thiết bị đã chọn không còn/không xác định duy nhất/kênh Mea-Ref không hợp lệ, chưa tạo TF Engine"),juce::dontSendNotification);return false;}
@@ -4569,7 +4811,7 @@ bool MainComponent::createTfEngine(const juce::String&name,const mn::DeviceInfo&
  if(st.specName.isEmpty())st.specName=tfNames[i]+" Spectrum";
  if(deviceIdx>=0&&deviceIdx<(int)devices.size()){
   st.deviceId=devices[(size_t)deviceIdx].id;
-  backendChoiceLocked=true;backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);
+  if(mn::isKnownBackend(devices[(size_t)deviceIdx].backend)){backendChoiceLocked=true;backendBox.setSelectedId((int)devices[(size_t)deviceIdx].backend+1,juce::dontSendNotification);}
   persistedInputId=devices[(size_t)deviceIdx].id;
   persistedOutputId=devices[(size_t)deviceIdx].outputChannels>0
    ?devices[(size_t)deviceIdx].id:juce::String();
@@ -4610,7 +4852,7 @@ void MainComponent::showNewTf(bool avg){
 void MainComponent::showIoConfig(int initialTab,bool demoTicked){
  refreshDevices();
  auto makeState=[this]{
-  IoState s;s.devices=devices;s.backendId=backendBox.getSelectedId();
+  IoState s;s.devices=devices;s.backendId=validBackendIdInt(backendBox.getSelectedId())?backendBox.getSelectedId():5; // Unknown giu 5, khong map ASIO
   s.inIdx=inputBox.getSelectedId()-1;s.outIdx=outputBox.getSelectedId()-1;
   if(s.inIdx>=(int)devices.size())s.inIdx=-1;
   if(s.outIdx>=(int)devices.size())s.outIdx=-1;
@@ -4656,7 +4898,8 @@ void MainComponent::showIoConfig(int initialTab,bool demoTicked){
  dlg->onMicCorrToggle=[this]{micCorrOn=!micCorrOn;saveSettings();};
  dlg->onApply=demoTicked?std::function<void(const IoState&)>([](const IoState&){})
   :std::function<void(const IoState&)>([this](const IoState&s){
-  backendChoiceLocked=true;backendBox.setSelectedId(s.backendId,juce::dontSendNotification);
+  if(validBackendIdInt(s.backendId)){backendChoiceLocked=true;backendBox.setSelectedId(s.backendId,juce::dontSendNotification);}
+  else result.setText(juce::String::fromUTF8("I-O: đường âm thanh Unknown/ngoài miền — giữ backend đang chọn, không map ASIO/Wave"),juce::dontSendNotification);
   rateBox.setSelectedId(s.rateId,juce::dontSendNotification);
   bufferBox.setSelectedId(s.bufferId,juce::dontSendNotification);
   // Giu id truoc refresh: refresh liet ke lai co the doi thu tu index,
@@ -4750,7 +4993,7 @@ juce::var MainComponent::captureConfigSnapshot(){
  auto* snap=new juce::DynamicObject();
  snap->setProperty("savedAt",juce::Time::getCurrentTime().toISO8601(true));
  auto* dev=new juce::DynamicObject();
- dev->setProperty("backend",selId(backendBox,1,4,1));
+ dev->setProperty("backend",validBackendIdInt(backendBox.getSelectedId())?backendBox.getSelectedId():5); // Unknown: validate snapshot se tu choi, khong ghi WinMM gia
  dev->setProperty("rate",desiredRateId(rateBox));
  dev->setProperty("buffer",desiredBufferId(bufferBox));
  int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
@@ -4847,7 +5090,9 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
  // Exclusive/ASIO cu khong giu thiet bi, Pink tat theo close().
  engine.close();
  // Thiet bi: chon lai theo id tren dung backend; khong tu mo/phat.
- backendChoiceLocked=true;backendBox.setSelectedId(juce::jlimit(1,4,(int)dev.getProperty("backend",4)),juce::dontSendNotification);
+ {int bid=0;if(validBackendIdValue(dev.getProperty("backend",juce::var()),bid)){
+   backendChoiceLocked=true;backendBox.setSelectedId(bid,juce::dontSendNotification);}
+  else{backendBox.setSelectedId(0,juce::dontSendNotification);ioIncompleteDeclared=true;}} // Unknown: de trong, refresh khong map
  rateBox.setSelectedId(juce::jlimit(1,3,(int)dev.getProperty("rate",2)),juce::dontSendNotification);
  bufferBox.setSelectedId(juce::jlimit(1,4,(int)dev.getProperty("buffer",3)),juce::dontSendNotification);
  friendlyInName=dev.getProperty("friendlyIn","").toString();
@@ -4993,13 +5238,15 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
     wavNote=U("; đã nạp lại WAV ")+wf.getFileName();}
    else wavNote=U("; thiếu file WAV trong snapshot, nạp lại WAV trước khi phát");}
   {double rmsS=engine.generatorLevelDb(),crestS=engine.generatorTrimCrestDb();
+   double peakCrestS=engine.crestDbForType(engine.generatorType());
    double trimS=mn::effectiveTrimDbForActualRmsCapped(rmsS,crestS,
      juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1)),
      engine.generatorHoldOutputDb());
   genLabel.setText(U("Yêu cầu ")+juce::String(gl,1)
    +U(" dB • RMS thật ")+juce::String(rmsS,1)
-   +U(" dBFS • peak ")+juce::String(rmsS+crestS+trimS,1)
-   +U(" • Trim hiệu dụng ")+juce::String(trimS,1)+" dB"+wavNote,
+   +U(" dBFS • peak ")+juce::String(rmsS+peakCrestS+trimS,1)
+   +U(" • Trim hiệu dụng ")+juce::String(trimS,1)+" dB"
+   +(engine.levelCappedByCrest()?U(" • kẹp crest: RMS tối đa ")+juce::String(-0.1-peakCrestS,1)+U(" dBFS"):juce::String())+wavNote,
    juce::dontSendNotification);}}
  // SPL.
  splMeter.weight=juce::jlimit(0,2,(int)spl.getProperty("weight",1));
@@ -5022,7 +5269,10 @@ void MainComponent::showManageConfigurations(){
  mn::ConfigSnapshotStore store;auto doc=store.load();
  juce::String fingerprint=fingerprintOf(doc);
  juce::PopupMenu m;
- m.addSectionHeader(doc.corrupt?U("configs.json hỏng: ")+doc.error
+ m.addSectionHeader(doc.corrupt
+   ?(doc.error.contains(U("đã cứu"))
+     ?U("Cấu hình cứu từng ô: ")+doc.error+U(" — ô hỏng để trống, lưu sẽ sao lưu file hỏng trước")
+     :U("configs.json hỏng: ")+doc.error+U(" — chưa cứu được ô nào, lưu sẽ sao lưu file hỏng trước"))
    :U("Snapshot toàn bộ thiết bị/engine/tab/Generator/SPL/skin (9 ô)"));
  for(int i=0;i<9;++i){
   juce::String saved=mn::ConfigSnapshotStore::slotName(doc.root,i);
@@ -5031,13 +5281,111 @@ void MainComponent::showManageConfigurations(){
   m.addItem(100+i,U("Nạp ")+n+(has?juce::String():configValid[i]?U(" (bản cũ: chỉ mode/TF)"):juce::String()),
             has||configValid[i]);
   m.addItem(200+i,U("Lưu snapshot vào ")+n,true);}
+ m.addSeparator();
+ m.addItem(209,U("Nạp cấu hình I-O cũ v0630 (NghiaRTA-cfg-*.txt)..."),true);
  m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menuButtons[1]),
   [this,U,fingerprint,fingerprintOf](int id){
-   if(!((id>=100&&id<=108)||(id>=200&&id<=208)))return;
+   if(!((id>=100&&id<=108)||(id>=200&&id<=209)))return;
    mn::ConfigSnapshotStore store;
    auto currentDoc=store.load();
    if(fingerprintOf(currentDoc)!=fingerprint){
     result.setText(U("Cấu hình đã đổi, hãy mở lại menu"),juce::dontSendNotification);return;}
+   if(id==209){
+    // Nap cfg I-O v0630 de len snapshot hien tai: chi doi device/Cal
+    // qua importLegacyCfgV0630, applyConfigSnapshot dong backend +
+    // tat Generator, KHONG tu Chay/phat. Loi truoc apply thi giu
+    // nguyen trang thai dang chay.
+    dataChooser=std::make_shared<juce::FileChooser>(
+     U("Chọn cấu hình I-O cũ v0630"),
+     juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+     "NghiaRTA-cfg-*.txt");
+    dataChooser->launchAsync(juce::FileBrowserComponent::openMode
+     |juce::FileBrowserComponent::canSelectFiles,
+     [this,U,chooser=dataChooser](const juce::FileChooser&fc){
+      auto file=fc.getResult();(void)chooser;
+      if(file==juce::File())return; // huy chon: giu nguyen
+      auto fail=[this,U](const juce::String&msg){
+       result.setText(msg+U(" — giữ nguyên trạng thái, không nạp cfg cũ"),
+        juce::dontSendNotification);};
+      if(!file.existsAsFile()){fail(U("File cfg cũ không còn tồn tại"));return;}
+      if(!file.getFileName().startsWithIgnoreCase("NghiaRTA-cfg-")
+         ||!file.hasFileExtension("txt")){
+       fail(U("Chỉ nạp file NghiaRTA-cfg-*.txt của bản v0630"));return;}
+      if(file.getSize()<=0||file.getSize()>1048576){
+       fail(U("File cfg cũ rỗng hoặc quá lớn (giới hạn 1 MB)"));return;}
+      juce::String cfgText=file.loadFileAsString();
+      if(cfgText.trim().isEmpty()){fail(U("File cfg cũ không đọc được nội dung"));return;}
+      // File khong co khoa I-O nao nhan dien duoc thi import se tra
+      // nguyen snapshot nen; chan truoc de khong dong engine vo ich.
+      juce::StringArray cfgKeys;
+      for(auto line:juce::StringArray::fromLines(cfgText)){
+       auto t=line.trim();
+       if(t.isNotEmpty()&&(int)t[0]==0xFEFF)t=t.substring(1).trim();
+       int eq=t.indexOfChar('=');
+       if(eq>0)cfgKeys.addIfNotAlreadyThere(t.substring(0,eq).trim());}
+      static const char* known[]={"In","InWinMMIdx","InWasapi","InWasapiId",
+       "Out","OutWinMMIdx","OutWasapi","OutWasapiId","Driver","Friendly",
+       "Cal","AsioDriver","AsioClsid",
+       "In1Cal","In2Cal","In3Cal","In4Cal","In5Cal","In6Cal","In7Cal","In8Cal"};
+      bool anyKnown=false;
+      for(auto k:known)if(cfgKeys.contains(k)){anyKnown=true;break;}
+      if(!anyKnown){fail(U("File không có trường I-O v0630 nào nhận diện được"));return;}
+      int splCh=splChannel();
+      bool cfgHasSplCal=cfgKeys.contains("Cal")
+       ||cfgKeys.contains("In"+juce::String(splCh+1)+"Cal");
+      auto base=captureConfigSnapshot();
+      juce::var imported;juce::String importError;
+      if(!mn::ConfigSnapshotStore::importLegacyCfgV0630(
+           base,cfgText,imported,&importError)){
+       fail(importError.isNotEmpty()?importError
+        :U("Không nạp được cấu hình I-O cũ v0630"));return;}
+      auto baseDev=base.getProperty("device",juce::var());
+      auto dev=imported.getProperty("device",juce::var());
+      if(juce::JSON::toString(dev)==juce::JSON::toString(baseDev)){
+       result.setText(U("Cfg cũ ")+file.getFileName()
+        +U(" không đổi thiết bị/Cal so với hiện tại — giữ nguyên trạng thái, không đóng engine"),
+        juce::dontSendNotification);return;}
+      // Cal legacy phai thang spl.calOffset cu trong snapshot nen,
+      // neu khong apply se ghi de calOffsetCh[kenh SPL] bang gia tri cu.
+      if(cfgHasSplCal){
+       auto spl=imported.getProperty("spl",juce::var());
+       if(auto* splObj=spl.getDynamicObject())
+        splObj->setProperty("calOffset",
+         (double)dev.getProperty("calOffsetCh"+juce::String(splCh),0.0));}
+      juce::String inId=dev.getProperty("inputId","").toString();
+      juce::String outId=dev.getProperty("outputId","").toString();
+      bool snapIncomplete=(bool)dev.getProperty("ioIncomplete",false);
+      juce::String note;
+      if(!applyConfigSnapshot(imported,note)){
+       fail(note.isNotEmpty()?note:U("Không áp được cấu hình I-O cũ v0630"));return;}
+      bool settingsOk=saveSettings();
+      auto selectedId=[this](juce::ComboBox&box){
+       int i=box.getSelectedId()-1;
+       return i>=0&&i<(int)devices.size()?devices[(size_t)i].id:juce::String();};
+      bool inOk=inId.isNotEmpty()&&selectedId(inputBox)==inId;
+      bool outOk=outId.isNotEmpty()&&selectedId(outputBox)==outId;
+      int backendId=0;bool backendOk=validBackendIdValue(dev.getProperty("backend",juce::var()),backendId);
+      juce::String backendName=!backendOk?juce::String::fromUTF8("Unknown (chưa rõ đường)")
+       :(backendId==1?"Wave/WinMM"
+       :(backendId==2?"WASAPI Shared":(backendId==3?"WASAPI Exclusive":"ASIO")));
+      juce::String calText;
+      for(int i=0;i<8;++i)
+       calText+=juce::String(i?"/":"")+juce::String(calOffsetCh[i],1);
+      juce::String msg=U("Đã nạp cfg cũ ")+file.getFileName()
+       +U(": ")+backendName
+       +U(", thu ")+(friendlyInName.isNotEmpty()?friendlyInName:inId)
+       +U(", phát ")+(friendlyOutName.isNotEmpty()?friendlyOutName:outId)
+       +U("; Cal In1–In8 ")+calText+U(" dB");
+      if(snapIncomplete||ioIncompleteDeclared)
+       msg+=U("; I-O CHƯA ĐỦ (incomplete), chọn lại thiết bị trong I-O Config");
+      if(inId.isEmpty())msg+=U("; thiếu id thu trong cfg");
+      else if(!inOk)msg+=U("; id thu vắng trên máy này: ")+inId;
+      if(outId.isEmpty())msg+=U("; thiếu id phát trong cfg");
+      else if(!outOk)msg+=U("; id phát vắng trên máy này: ")+outId;
+      msg+=U("; Generator đang tắt, không tự Chạy/phát — kiểm I-O rồi bấm Chạy");
+      if(!settingsOk)msg+=U(" — không lưu được settings");
+      result.setText(msg,juce::dontSendNotification);});
+    return;}
    if(id>=200){int i=id-200;
     juce::String name=mn::ConfigSnapshotStore::slotName(currentDoc.root,i);
     if(name.isEmpty())name=configNames[i].isNotEmpty()?configNames[i]:U("Cấu hình ")+juce::String(i+1);
@@ -5045,7 +5393,8 @@ void MainComponent::showManageConfigurations(){
     if(store.saveSlot(i,name,captureConfigSnapshot(),&error)){
      configValid[i]=true;configMode[i]=mode;configTf[i]=tfView;configNames[i]=name;
      bool settingsOk=saveSettings();
-     result.setText(settingsOk?U("Đã lưu snapshot toàn bộ ")+name+U(" (thiết bị/engine/tab/Generator/SPL/skin)"):U("Đã lưu snapshot ")+name+U(" nhưng không lưu được settings"),juce::dontSendNotification);}
+     result.setText((settingsOk?U("Đã lưu snapshot toàn bộ ")+name+U(" (thiết bị/engine/tab/Generator/SPL/skin)"):U("Đã lưu snapshot ")+name+U(" nhưng không lưu được settings"))
+      +(currentDoc.corrupt?U(" — file cấu hình cũ hỏng đã sao lưu configs.corrupt*.json; ")+currentDoc.error:juce::String()),juce::dontSendNotification);}
     else result.setText(U("Không lưu được snapshot: ")+error,juce::dontSendNotification);}
    else if(id>=100){int i=id-100;auto& d=currentDoc;
     auto snap=mn::ConfigSnapshotStore::slotSnapshot(d.root,i);
@@ -5053,7 +5402,8 @@ void MainComponent::showManageConfigurations(){
      if(applyConfigSnapshot(snap,note)){
       configNames[i]=mn::ConfigSnapshotStore::slotName(d.root,i);
       configValid[i]=true;configMode[i]=mode;configTf[i]=tfView;bool settingsOk=saveSettings();
-      result.setText(U("Đã nạp ")+configNames[i]+U(": ")+note+(settingsOk?juce::String():U(" — không lưu được settings")),juce::dontSendNotification);}
+      result.setText(U("Đã nạp ")+configNames[i]+U(": ")+note+(settingsOk?juce::String():U(" — không lưu được settings"))
+       +(d.corrupt?U(" — ")+d.error:juce::String()),juce::dontSendNotification);}
      else result.setText(note.isNotEmpty()?note:U("Không nạp được snapshot"),juce::dontSendNotification);}
     else if(configValid[i]){tfView=configTf[i];setMode(configMode[i]);resized();repaint();bool settingsOk=saveSettings();
      result.setText(U("Đã nạp bản cũ (chỉ mode/TF), lưu snapshot để đủ toàn bộ")+(settingsOk?juce::String():U(" — không lưu được settings")),juce::dontSendNotification);}
@@ -5285,7 +5635,15 @@ void MainComponent::refreshDevices(){
   if(po>=0&&po<(int)devices.size()){prevOutId=devices[(size_t)po].id;prevOutName=devices[(size_t)po].name;
    if(prevBackend<0)prevBackend=(int)devices[(size_t)po].backend;}}
  devices=engine.listAllDevices(); inputBox.clear(juce::dontSendNotification); outputBox.clear(juce::dontSendNotification);
- auto wanted=(mn::BackendKind)juce::jlimit(0,3,backendBox.getSelectedId()-1);
+ if(!validBackendIdInt(backendBox.getSelectedId())){
+  // Backend Unknown/ngoai mien tu load: khong liet ke/map sang WinMM/ASIO.
+  inputBox.addItem(juce::String::fromUTF8("Chưa rõ đường âm thanh (Unknown)"),999);
+  outputBox.addItem(juce::String::fromUTF8("Chưa rõ đường âm thanh (Unknown)"),999);
+  inputBox.setSelectedId(999,juce::dontSendNotification);
+  outputBox.setSelectedId(999,juce::dontSendNotification);
+  status.setText(juce::String::fromUTF8("Đường âm thanh Unknown — chọn ASIO/WASAPI/Wave trong I-O, chưa tự đổi backend"),juce::dontSendNotification);
+  result.setText(status.getText(),juce::dontSendNotification);return;}
+ auto wanted=(mn::BackendKind)(backendBox.getSelectedId()-1);
  auto lockedBackend=wanted; bool ioFellBack=false; int fbIn=-1,fbOut=-1;
  juce::String lockedInId=prevInId.isNotEmpty()?prevInId:persistedInputId;
  juce::String lockedOutId=prevOutId.isNotEmpty()?prevOutId:persistedOutputId;
@@ -5388,6 +5746,10 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
   result.setText(status.getText(),juce::dontSendNotification);
   return juce::Result::fail(status.getText());}
  mn::StreamConfig cfg; cfg.input=devices[(size_t)inIdx]; cfg.output=devices[(size_t)outIdx];
+ if(!mn::isKnownBackend(cfg.input.backend)||!mn::isKnownBackend(cfg.output.backend)){
+  status.setText(juce::String::fromUTF8("Thiết bị chưa rõ đường âm thanh (Unknown) — chọn thiết bị ASIO/WASAPI/Wave khác"),juce::dontSendNotification);
+  result.setText(status.getText(),juce::dontSendNotification);
+  return juce::Result::fail(status.getText());}
  // Mot thiet bi chung: khai cong moi o I-O thi moi engine theo cong moi,
  // khong de engine san (deviceId cu) chan mo thiet bi trong im lang.
  for(int i=0;i<4;++i)engine.tfSettings[i].deviceId=cfg.input.id;
@@ -5437,8 +5799,17 @@ void MainComponent::timerCallback(){
  if(showTimer){timerElapsedSec=juce::Time::getMillisecondCounterHiRes()/1000.0-timerStartSec;
   int sec=(int)timerElapsedSec;static int lastSec=-1;
   if(sec!=lastSec){lastSec=sec;timerLabel.setText(juce::String(sec/60).paddedLeft('0',2)+":"+juce::String(sec%60).paddedLeft('0',2),juce::dontSendNotification);}}
- if(displayPaused){repaint();return;}
- if(feedbackDemo||irDemo||captureDemo){repaint();return;} // anh CI mau: giu khung mau, khong de timer xoa
+ if(displayPaused||feedbackDemo||irDemo||captureDemo){
+  // Pause/demo: dt SPL khong tinh khoang nghi/mau; baseline doi theo
+  // tick de tick live dau tien chi tinh dt that sau khi tiep tuc.
+  double pauseNowMs=juce::Time::getMillisecondCounterHiRes();
+  (void)splLiveDtSec(pauseNowMs,lastSplTickMs,false); lastSplDt=0;
+  juce::String splState=displayPaused
+   ?juce::String::fromUTF8(" • TẠM DỪNG hiển thị — không cộng Leq")
+   :juce::String::fromUTF8(" • DỮ LIỆU MẪU — không cộng Leq");
+  juce::String t=splMeter.summary()+splCalLabel()+splState;
+  if(t!=splLabel.getText())splLabel.setText(t,juce::dontSendNotification);
+  repaint();return;}
  static int tickEngine=0; int sel=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1);
  // Engine dang chon tinh moi tick (muot), engine con lai luan phien 1/tick giam tai UI thread.
  specFrames[sel]=engine.spectrum(engine.tfSettings[sel].specBands,sel);
@@ -5556,20 +5927,42 @@ void MainComponent::timerCallback(){
     result.setText(juce::String::fromUTF8(
      "Chống hú: dấu đỏ đã tắt (quá 3 giây không còn đỉnh hẹp bền đạt -18 dB); detector vẫn tự chạy khi RTA nhảy"),
      juce::dontSendNotification);}}}
- if(engine.meters().running.load()&&rawDisplayFrame.valid){
+ {const bool splRunning=engine.meters().running.load();
+  const double splDt=splLiveDtSec(nowMs,lastSplTickMs,splRunning);
+  lastSplDt=splDt;
+  // Doi engine/kenh/thiet bi: reset Leq/histogram/peak, khong cong
+  // tiep Leq cua nguon cu. Cal/weight/fast theo kenh moi.
+  static int lastSplSel=-1,lastSplChan=-1; static juce::String lastSplKey;
+  const int splSel=sel; const int splChan=splChannel();
+  juce::String splKey=splDeviceKey(splChan);
+  if(splRunning&&splSourceChanged(splSel,splChan,splKey,lastSplSel,lastSplChan,lastSplKey)){
+   double co=calOffsetCh[splChan];int w=splMeter.weight;bool fa=splMeter.fast;
+   splMeter.reset();splMeter.calOffset=co;splMeter.weight=w;splMeter.fast=fa;
+   calOffsetEditor.setText(juce::String(co,1),juce::dontSendNotification);
+   splLeqEnergy=0;splLeqTimeSec=0;splLeqCount=0;splPeakA=-120;
+   lastSplSel=splSel;lastSplChan=splChan;lastSplKey=splKey;}
+  if(splRunning){
   auto splFrame=rawDisplayFrame;
-  if(micCorrOn){mn::applyMicCorrection(splFrame,micCurve);
+  if(micCorrOn&&rawDisplayFrame.valid){mn::applyMicCorrection(splFrame,micCurve);
    // Chuan hoa mic correction tai 1kHz: calibrator 94/114dB o 1k la
    // moc tuyet doi, cong nguyen curve(1k) vao SPL lam lech dung c dB.
    double c1k=mn::curveDbAt(micCurve,1000.0);
    if(std::isfinite(c1k))for(auto&db:splFrame.bandDb)if(db>-119.999)db-=c1k;}
-  splMeter.update(splFrame.bandDb,splFrame.centerHz,0.05,
+  // dt that giua hai tick (gap>2s SplMeter tu khong cong Leq);
+  // clipped tu peak frame tho >=-0,1dBFS, valid tu frame that.
+  splMeter.update(splFrame.bandDb,splFrame.centerHz,splDt,
    [this](double f){double want=splMeter.weight==1?mn::SpectrumEngine::aWeightDb(f)
      :(splMeter.weight==2?mn::SpectrumEngine::cWeightDb(f):0.0);
     int sw=engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].specWeight;
     double have=sw==1?mn::SpectrumEngine::aWeightDb(f):(sw==2?mn::SpectrumEngine::cWeightDb(f):0.0);
-    return want-have;});}
- {juce::String t=splMeter.summary()+splCalLabel();if(t!=splLabel.getText())splLabel.setText(t,juce::dontSendNotification);}
+    return want-have;},
+   rawDisplayFrame.peakDbfs>=-0.1,rawDisplayFrame.valid);}}
+ {juce::String splState;
+  if(!engine.meters().running.load())splState=juce::String::fromUTF8(" • chưa chạy — không cộng Leq");
+  else if(!rawDisplayFrame.valid)splState=juce::String::fromUTF8(" • frame KHÔNG HỢP LỆ — giữ số cũ, không cộng Leq");
+  else if(rawDisplayFrame.peakDbfs>=-0.1)splState=juce::String::fromUTF8(" • CLIP (peak ≥ -0,1 dBFS) — không cộng Leq");
+  juce::String t=splMeter.summary()+splCalLabel()+splState;
+  if(t!=splLabel.getText())splLabel.setText(t,juce::dontSendNotification);}
  bool sweepDone=engine.sweepFinished();
  {int gt=engine.generatorType();bool sweeping=engine.pinkEnabled()&&(gt==4||gt==6);
   // Luot chi song khi dung generation + loai + view + mode va khong
@@ -5618,11 +6011,13 @@ void MainComponent::timerCallback(){
   juce::String mx="Max "+juce::String(readoutPeakMax,1);
   if(mx!=readoutMax.getText())readoutMax.setText(mx,juce::dontSendNotification);}
  if(readoutSpl)cursorLabel.setText(splLabel.getText(),juce::dontSendNotification);
- if(engine.meters().running.load()&&rawDisplayFrame.valid&&std::isfinite(splMeter.current)){
+ if(engine.meters().running.load()&&rawDisplayFrame.valid&&std::isfinite(splMeter.current)
+    &&lastSplDt>0&&lastSplDt<=2.0&&rawDisplayFrame.peakDbfs<-0.1){ // invalid/clip/pause/demo dt=0: khong cong
   double rel=splMeter.current-splMeter.calOffset;
-  if(rel>-119.0){splLeqEnergy+=std::pow(10.0,rel/10.0);
+  if(rel>-119.0){splLeqEnergy+=std::pow(10.0,rel/10.0)*lastSplDt;
    splPeakA=juce::jmax(splPeakA,rel);}
-  ++splLeqCount;} // sentinel im lang: tinh thoi gian, nang luong 0
+  splLeqTimeSec+=lastSplDt;
+  splLeqCount=(long)std::llround(splLeqTimeSec/0.05);} // quy ve tick 50ms cho GraphPaint
  repaint();}
 juce::String MainComponent::tfCursorText(double hz){
  if(!lastTF.valid||lastTF.centerHz.empty())
@@ -5986,7 +6381,7 @@ void MainComponent::paint(juce::Graphics& g){
  s.tfFrameType[0]=s.tfTopMode==0?0:(s.tfTopMode==1?3:4);
  s.irDemo=irDemo||(captureDemo&&tfView);s.tfEngineCount=tfEngineCount;
  s.dbTop=dbTop; s.dbBottom=dbBottom; s.fMin=fMin; s.fMax=fMax;
- s.lockedHz=lockedHz; s.splLeqEnergy=splLeqEnergy; s.splLeqCount=splLeqCount;
+ s.lockedHz=lockedHz; s.splLeqEnergy=splLeqEnergy/0.05; s.splLeqCount=splLeqCount;
  s.splPeakA=splPeakA; s.splCalOffset=splMeter.calOffset; s.splChannel=splChannel(); s.splCalibrated=splCalState.calibratedFor(splChannel(),splDeviceKey(splChannel())); s.resultY=result.getY();
  s.menuArea=menuArea; s.tabArea=tabArea; s.dataArea=dataArea;
  s.centreArea=centreArea; s.ctrlArea=ctrlArea; s.commandArea=commandArea;
@@ -6080,7 +6475,7 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
   obj->setProperty("inChanUse"+juce::String(i),inChanUse[i]);
   if(i<2)obj->setProperty("outChanUse"+juce::String(i),outChanUse[i]);}
  for(int i=0;i<9;++i){obj->setProperty("outputPreset"+juce::String(i),outputPresetNames[i]);obj->setProperty("configName"+juce::String(i),configNames[i]);obj->setProperty("configValid"+juce::String(i),configValid[i]);obj->setProperty("configMode"+juce::String(i),configMode[i]);obj->setProperty("configTf"+juce::String(i),configTf[i]);}
- obj->setProperty("backend",selId(backendBox,1,4,1));
+ obj->setProperty("backend",validBackendIdInt(backendBox.getSelectedId())?backendBox.getSelectedId():5); // Unknown giu 5 khi luu settings
  obj->setProperty("rate",desiredRateId(rateBox)); obj->setProperty("buffer",desiredBufferId(bufferBox));
  for(int i=0;i<4;++i){obj->setProperty("tfDelay"+juce::String(i),engine.tfSettings[i].delayMs);
   obj->setProperty("tfAvg"+juce::String(i),engine.tfSettings[i].avgDepth);
@@ -6345,9 +6740,15 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
   genBox.setSelectedId(gt+1,juce::dontSendNotification);
   genFreqEditor.setText(juce::String(gf,0),juce::dontSendNotification);
   genLevelEditor.setText(juce::String(gl,std::abs(gl-std::round(gl))<0.05?0:1)+" dB",juce::dontSendNotification);
+  {double rmsL=engine.generatorLevelDb(),peakCrestL=engine.crestDbForType(gt);
+  double trimL=mn::effectiveTrimDbForActualRmsCapped(rmsL,engine.generatorTrimCrestDb(),
+   juce::jmax(engine.outputTrimDb(0),engine.outputTrimDb(1)),engine.generatorHoldOutputDb());
   genLabel.setText(juce::String::fromUTF8("Yêu cầu ")+juce::String(gl,1)
-   +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(engine.generatorLevelDb(),1)
-   +juce::String::fromUTF8(" dBFS, không tự phát"),juce::dontSendNotification);}
+   +juce::String::fromUTF8(" dB • RMS thật ")+juce::String(rmsL,1)
+   +juce::String::fromUTF8(" dBFS • peak ")+juce::String(rmsL+peakCrestL+trimL,1)
+   +juce::String::fromUTF8(" • Trim hiệu dụng ")+juce::String(trimL,1)+" dB"
+   +(engine.levelCappedByCrest()?juce::String::fromUTF8(" • kẹp crest: RMS tối đa ")+juce::String(-0.1-peakCrestL,1)+juce::String::fromUTF8(" dBFS"):juce::String())
+   +juce::String::fromUTF8(", không tự phát"),juce::dontSendNotification);}}
  tfDelaySlider.setValue(engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].delayMs,juce::dontSendNotification);
  {auto*vo2=v.getDynamicObject();
   bool hasIn=vo2!=nullptr&&vo2->hasProperty("inputDeviceId")
@@ -6359,7 +6760,7 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
   backendChoiceLocked=mn::settingsBackendChoiceLocked(
    hasIn,hasOut,(bool)v.getProperty("ioInTicked",false),
    (bool)v.getProperty("ioOutTicked",false));}
- backendBox.setSelectedId(juce::jlimit(1,4,(int)v.getProperty("backend",4)),juce::dontSendNotification);
+ {int bid=0;backendBox.setSelectedId(validBackendIdValue(v.getProperty("backend",juce::var()),bid)?bid:0,juce::dontSendNotification);} // Unknown de trong
  rateBox.setSelectedId(juce::jlimit(1,3,(int)v.getProperty("rate",2)),juce::dontSendNotification);
  bufferBox.setSelectedId(juce::jlimit(1,4,(int)v.getProperty("buffer",3)),juce::dontSendNotification);
  {auto ap=v.getProperty("asioPair",0);persistedPairStart=ap.isBool()?0:juce::jlimit(0,6,(int)ap);
