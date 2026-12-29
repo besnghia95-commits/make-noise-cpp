@@ -104,7 +104,11 @@ static TraceGrid traceGrid(const PeqTraceInput& t,
     const auto& f=t.frame;
     if(!finiteTrace(f)){g.reason=U("dữ liệu TF không hợp lệ (kích thước/NaN/Hz không tăng)");return g;}
     if(f.centerHz.size()<16){g.reason=U("dữ liệu TF quá ít");return g;}
-    const double lo1k=1000.0/std::pow(2.0,1.0/6.0),hi1k=1000.0*std::pow(2.0,1.0/6.0);
+    // Cua so Ref +-1/3 oct: TF mac dinh 6 dai/oct (diem quanh 1kHz
+    // cach nhau 1/6 oct) chi co 2 diem trong +-1/6 oct, cua so hep
+    // loai moi Capture that. +-1/3 oct gom >=3 diem o 6 dai/oct va
+    // >=2 diem o 3 dai/oct, van la vung trung quanh 1kHz.
+    const double lo1k=1000.0/std::pow(2.0,1.0/3.0),hi1k=1000.0*std::pow(2.0,1.0/3.0);
     double sum=0; int cnt=0;
     for(size_t i=0;i<f.centerHz.size();++i)
         if(f.centerHz[i]>=lo1k&&f.centerHz[i]<=hi1k&&f.coherence[i]>=0.5){
