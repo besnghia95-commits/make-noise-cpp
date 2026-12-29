@@ -352,6 +352,24 @@ static bool parseSzsNumber(const juce::String& text, double& value) {
     return std::isfinite(value);
 }
 
+static juce::String cleanSzsField(juce::String s, bool commaToo) {
+    s = s.replaceCharacter(';', ' ').replaceCharacter('\r', ' ')
+            .replaceCharacter('\n', ' ').replaceCharacter('\t', ' ');
+    if (commaToo) s = s.replaceCharacter(',', ' ');
+    juce::String out;
+    bool lastSpace = true;
+    for (auto c : s) {
+        if (c == ' ') {
+            if (!lastSpace) out += ' ';
+            lastSpace = true;
+        } else {
+            out += c;
+            lastSpace = false;
+        }
+    }
+    return out.trim();
+}
+
 juce::String CaptureStore::serializeSessionSzs() const {
     juce::String out =
         "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp\r\n";
@@ -361,9 +379,9 @@ juce::String CaptureStore::serializeSessionSzs() const {
         if (n < 2) continue;
         juce::String name = h < histMeta.size() ? histMeta[h] : juce::String();
         if (name.isEmpty()) name = kindLabel(kindAt((int)h)) + " Capture";
-        name = name.replaceCharacter(';', ' ').replaceCharacter(',', ' ').replaceCharacter('\r', ' ').replaceCharacter('\n', ' ').trim();
+        name = cleanSzsField(name, true);
         juce::String stamp = h < histStamp.size() ? histStamp[h] : juce::String();
-        stamp = stamp.replaceCharacter(';', ' ').replaceCharacter('\r', ' ').replaceCharacter('\n', ' ').trim();
+        stamp = cleanSzsField(stamp, false);
         for (size_t i = 0; i < n; ++i) {
             if (!std::isfinite(fr.centerHz[i]) || fr.centerHz[i] <= 0
                 || !std::isfinite(fr.magDb[i]))
@@ -638,6 +656,7 @@ bool captureKindSelfTest(juce::String& log) {
               && szsBack.history[1].phaseDeg[0] == 45.0
               && std::abs(szsBack.history[1].coherence[1] - 0.99) < 0.001
               && szsText.contains(";5.46;2026-12-28 16:30 00") && !szsText.contains("TF;X")
+              && szsText.contains("TF X Y #2;") && szsBack.histMeta[1] == "TF X Y"
               && std::abs(szsBack.histDelayMs[1] - 5.46) < 0.001
               && szsBack.histStamp[1] == "2026-12-28 16:30 00"
               && std::isnan(szsBack.histDelayMs[0])
