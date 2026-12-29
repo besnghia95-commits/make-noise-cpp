@@ -81,6 +81,18 @@ static bool stringIn(const juce::var& root, const juce::String& key, int maxLen,
     return true;
 }
 
+static bool idStringIn(const juce::var& root, const juce::String& key,
+                       int maxLen, juce::String* error) {
+    if (!stringIn(root, key, maxLen, true, error)) return false;
+    const auto value = root.getProperty(key, "").toString();
+    if (value.isNotEmpty() && value.trim().isEmpty()) {
+        if (error) *error = juce::String::fromUTF8("Trường ") + key
+            + juce::String::fromUTF8(" không được chỉ gồm khoảng trắng");
+        return false;
+    }
+    return true;
+}
+
 static bool boolIn(const juce::var& root, const juce::String& key, juce::String* error) {
     if (!root.getProperty(key, juce::var()).isBool()) {
         if (error) *error = juce::String::fromUTF8("Trường ") + key + juce::String::fromUTF8(" phải là true/false");
@@ -119,15 +131,23 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         != (int)root.getProperty("captureHistorySize", -2))
         return fail(juce::String::fromUTF8("sessionTraces và captureHistorySize không khớp"));
     if (!stringIn(root, "sessionSavedAt", 64, false, error)) return false;
-    if (!stringIn(root, "inputDeviceId", 512, true, error)) return false;
-    if (!stringIn(root, "outputDeviceId", 512, true, error)) return false;
+    if (!idStringIn(root, "inputDeviceId", 512, error)) return false;
+    if (!idStringIn(root, "outputDeviceId", 512, error)) return false;
     if (!boolIn(root, "ioInTicked", error)) return false;
     if (!boolIn(root, "ioOutTicked", error)) return false;
+    // Tick thiet bi ma ID rong la trang thai I-O gia: da khai cong
+    // thi phai co dinh danh thiet bi that.
+    if ((bool)root.getProperty("ioInTicked", false)
+        && root.getProperty("inputDeviceId", "").toString().trim().isEmpty())
+        return fail(juce::String::fromUTF8("ioInTicked=true nhưng inputDeviceId rỗng"));
+    if ((bool)root.getProperty("ioOutTicked", false)
+        && root.getProperty("outputDeviceId", "").toString().trim().isEmpty())
+        return fail(juce::String::fromUTF8("ioOutTicked=true nhưng outputDeviceId rỗng"));
     // ASIO/Driver v0630 giu nguyen so, khong bia backend/device id.
-    if (!stringIn(root, "asioDriver", 512, true, error)) return false;
-    if (!stringIn(root, "asioClsid", 512, true, error)) return false;
+    if (!idStringIn(root, "asioDriver", 512, error)) return false;
+    if (!idStringIn(root, "asioClsid", 512, error)) return false;
     if (!intOneOf(root, "asioPair", {0, 2, 4, 6}, error)) return false;
-    if (!stringIn(root, "legacyDriver", 512, true, error)) return false;
+    if (!idStringIn(root, "legacyDriver", 512, error)) return false;
 
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
@@ -143,8 +163,13 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return fail(juce::String::fromUTF8("Trường tfOn") + s + juce::String::fromUTF8(" phải là true/false"));
         if (!intIn(root, "tfMeaCh" + s, 0, 7, error)) return false;
         if (!intIn(root, "tfRefCh" + s, 0, 7, error)) return false;
+        if ((int)root.getProperty("tfMeaCh" + s, -1)
+            == (int)root.getProperty("tfRefCh" + s, -2))
+            return fail(juce::String::fromUTF8("tfMeaCh") + s
+                + juce::String::fromUTF8(" và tfRefCh") + s
+                + juce::String::fromUTF8(" trùng kênh tuyệt đối In1-In8"));
         if (!intOneOf(root, "specBands" + s, {3, 6, 12, 24, 48}, error)) return false;
-        if (!stringIn(root, "tfDeviceId" + s, 512, true, error)) return false;
+        if (!idStringIn(root, "tfDeviceId" + s, 512, error)) return false;
         if (!intIn(root, "specWeight" + s, 0, 4, error)) return false; // Z/A/C/InvA/InvC v0630
         if (!intIn(root, "specChan" + s, 0, 7, error)) return false; // In1..In8 v0630
         if (!intOneOf(root, "specAvg" + s, {-1, 1, 2, 4, 8, 16, 32, 64}, error)) return false;
@@ -382,7 +407,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "tfPhaseSmooth" + s, 0, 64, error)) return false;
         if (!intIn(root, "tfMagSmooth" + s, 0, 64, error)) return false;
         if (!stringIn(root, "tfWeighting" + s, 64, true, error)) return false;
-        if (!stringIn(root, "tfRefDeviceId" + s, 512, true, error)) return false;
+        if (!idStringIn(root, "tfRefDeviceId" + s, 512, error)) return false;
         if (!stringIn(root, "specDeviceName" + s, 512, true, error)) return false;
     }
 
@@ -437,7 +462,8 @@ static juce::var defaultSettings() {
                          i == 0 ? "Left" : i == 1 ? "Right"
                                                   : "Ch " + juce::String(i + 1));
         obj->setProperty("calOffsetCh" + s, 0.0);
-        obj->setProperty("inChanUse" + s, true);
+        // Use mac dinh false: chi tick/khai cong moi bat kenh vao.
+        obj->setProperty("inChanUse" + s, false);
     }
     for (int i = 0; i < 2; ++i) {
         juce::String s(i);
@@ -581,17 +607,59 @@ std::map<juce::String, juce::String> legacyKv(const juce::String& text) {
     }
     return kv;
 }
+// Parser so legacy tron chuoi: "--1", "1abc", "1.2.3", "NaN",
+// "Infinity" deu bi tu choi, khong lay tien to hop le thanh so that.
+bool legacyParseNum(const juce::String& text, double& value) {
+    const auto s = text.trim().replace(",", ".");
+    if (s.isEmpty()) return false;
+    int i = 0;
+    if (s[i] == '+' || s[i] == '-') ++i;
+    bool digit = false;
+    while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+        digit = true; ++i;
+    }
+    if (i < s.length() && s[i] == '.') {
+        ++i;
+        while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+            digit = true; ++i;
+        }
+    }
+    if (!digit) return false;
+    if (i < s.length() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.length() && (s[i] == '+' || s[i] == '-')) ++i;
+        bool expDigit = false;
+        while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+            expDigit = true; ++i;
+        }
+        if (!expDigit) return false;
+    }
+    if (i != s.length()) return false;
+    value = s.getDoubleValue();
+    return std::isfinite(value);
+}
+bool legacyParseInt(const juce::String& text, int& value) {
+    double v = 0;
+    // Kiem mien/so nguyen tren double truoc khi cast: cast 1e20 sang
+    // int la UB tran, ke ca khi sau do moi kiem mien.
+    if (!legacyParseNum(text, v)
+        || v < -2147483648.0 || v > 2147483647.0
+        || std::trunc(v) != v)
+        return false;
+    value = (int)v;
+    return true;
+}
 bool legacyNum(const std::map<juce::String, juce::String>& kv,
                const char* key, double& value) {
     auto it = kv.find(key);
-    if (it == kv.end() || it->second.isEmpty()) return false;
-    const auto s = it->second.replace(",", ".");
-    // getDoubleValue tra 0 cho chuoi khong phai so: kiem ky tu dau.
-    if (!juce::CharacterFunctions::isDigit(s[0]) && s[0] != '-'
-        && s[0] != '+' && s[0] != '.')
-        return false;
-    value = s.getDoubleValue();
-    return std::isfinite(value);
+    if (it == kv.end()) return false;
+    return legacyParseNum(it->second, value);
+}
+bool legacyNum(const std::map<juce::String, juce::String>& kv,
+               const juce::String& key, double& value) {
+    auto it = kv.find(key);
+    if (it == kv.end()) return false;
+    return legacyParseNum(it->second, value);
 }
 int legacyOct(const juce::String& s, int fallback) {
     for (int v : {3, 6, 12, 24, 48})
@@ -731,32 +799,37 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         set("tfName" + s, name);
         set("tfMeaCh" + s, mea == "Right" ? 1 : 0);
         set("tfRefCh" + s, ref == "Right" ? 1 : 0);
-        const int col = p[3].trim().getIntValue();
+        int col = -1;
+        legacyParseInt(p[3], col);
         set("tfColor" + s, col >= 0 && col <= 3 ? col : tfCount % 4);
-        // Delay v0630 -100..100, schema C++ -5..15: kep, ghi ro gioi han.
-        set("tfDelay" + s,
-            juce::jlimit(-100.0, 100.0,
-                         p[4].trim().replace(",", ".").getDoubleValue()));
+        // Delay legacy parse tron chuoi; hong thi giu mac dinh,
+        // khong lay tien to "--1"/"1abc" thanh so that.
+        double delay = 0;
+        if (legacyParseNum(p[4], delay))
+            set("tfDelay" + s, juce::jlimit(-100.0, 100.0, delay));
         set("tfOn" + s, false); // nap lai khong tu Run nhu v0630 Use=false
         if (p.size() >= 7) set("tfDeviceId" + s, p[6].trim());
         if (p.size() >= 8) set("tfRefDeviceId" + s, p[7].trim().substring(0, 512));
         if (p.size() >= 17) {
-            const int fft = p[9].trim().getIntValue();
-            if (fft >= 0 && fft <= 65536) set("tfFft" + s, fft);
+            int fft = -1;
+            if (legacyParseInt(p[9], fft) && fft >= 0 && fft <= 65536)
+                set("tfFft" + s, fft);
             set("tfAvgType" + s, p[10].trim().substring(0, 64));
             set("tfPlot" + s, p[11].trim().substring(0, 64));
             set("tfInvert" + s, p[12].trim() == "1");
-            const int ps = p[13].trim().getIntValue();
-            if (ps >= 0 && ps <= 64) set("tfPhaseSmooth" + s, ps);
-            const int ms = p[14].trim().getIntValue();
-            if (ms >= 0 && ms <= 64) set("tfMagSmooth" + s, ms);
+            int ps = -1, ms = -1;
+            if (legacyParseInt(p[13], ps) && ps >= 0 && ps <= 64)
+                set("tfPhaseSmooth" + s, ps);
+            if (legacyParseInt(p[14], ms) && ms >= 0 && ms <= 64)
+                set("tfMagSmooth" + s, ms);
             set("tfWeighting" + s, p[15].trim().substring(0, 64));
             set("tfFollow" + s, p[16].trim() == "1");
         }
         if (p.size() >= 9) {
-            const int av = p[8].trim().getIntValue();
-            if (av == 2 || av == 4 || av == 6 || av == 8 || av == 16
-                || av == 32)
+            int av = -1;
+            if (legacyParseInt(p[8], av)
+                && (av == 2 || av == 4 || av == 6 || av == 8 || av == 16
+                    || av == 32))
                 set("tfAvg" + s, av);
         }
         ++tfCount;
@@ -775,8 +848,10 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         int chan = -1;
         if (ch == "Left") chan = 0;
         else if (ch == "Right") chan = 1;
-        else if (ch.startsWith("In "))
-            chan = ch.substring(3).trim().getIntValue() - 1;
+        else if (ch.startsWith("In ")) {
+            int inNo = -1;
+            if (legacyParseInt(ch.substring(3), inNo)) chan = inNo - 1;
+        }
         if (name.isEmpty() || chan < 0 || chan > 7) continue;
         bool dup = false;
         for (int i = 0; i < specCount; ++i)
@@ -787,21 +862,24 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         const juce::String s(specCount);
         set("specName" + s, name);
         set("specChan" + s, chan);
-        const int col = p[3].trim().getIntValue();
+        int col = -1;
+        legacyParseInt(p[3], col);
         set("specColor" + s, col >= 0 && col <= 3 ? col : specCount % 4);
         set("specDeviceName" + s, p[1].trim().substring(0, 512));
         if (p.size() >= 6) set("specShow" + s, p[5].trim() != "0");
         if (p.size() >= 7) {
-            const int slot = p[6].trim().getIntValue();
-            if (slot >= 0 && slot <= 7) set("specSlot" + s, slot);
+            int slot = -1;
+            if (legacyParseInt(p[6], slot) && slot >= 0 && slot <= 7)
+                set("specSlot" + s, slot);
         }
         if (p.size() >= 13) {
-            const int fft = p[7].trim().getIntValue();
-            if (fft == 4096 || fft == 8192 || fft == 16384)
+            int fft = -1, av = 0;
+            if (legacyParseInt(p[7], fft)
+                && (fft == 4096 || fft == 8192 || fft == 16384))
                 set("specFft" + s, fft);
-            const int av = p[9].trim().getIntValue();
-            if (av == -1 || av == 1 || av == 2 || av == 4 || av == 8
-                || av == 16 || av == 32)
+            if (legacyParseInt(p[9], av)
+                && (av == -1 || av == 1 || av == 2 || av == 4 || av == 8
+                    || av == 16 || av == 32))
                 set("specAvg" + s, av); // giu dung so v0630, khong lam tron
             const auto w = p[11].trim();
             set("specWeight" + s, w == "A" ? 1 : w == "C" ? 2
@@ -829,10 +907,38 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         set("inputDeviceId", io.at("InWasapiId").substring(0, 512));
     if (io.count("OutWasapiId"))
         set("outputDeviceId", io.at("OutWasapiId").substring(0, 512));
-    if (io.count("Use")) set("ioInTicked", io.at("Use") == "1");
+    // Use=1 nhung khong co InWasapiId (vd ASIO cu) thi chua khai
+    // duoc cong WASAPI: tick false, khong tao trang thai I-O gia.
+    if (io.count("Use"))
+        set("ioInTicked", io.at("Use") == "1"
+            && out.getProperty("inputDeviceId", "").toString().trim().isNotEmpty());
     if (legacyNum(io, "Cal", v) && v >= -50 && v <= 150) {
         set("calOffsetCh0", v);
         set("calOffsetCh1", v);
+    }
+    // I-O 8 kenh v0652: InNUse/InNName/InNCal (N=1..8) ghi de Cal
+    // chung tung kenh. Cal chi nhan trong mien schema C++ -50..150,
+    // ngoai mien giu mac dinh chu khong kep am tham.
+    for (int i = 0; i < 8; ++i) {
+        const juce::String n(i + 1), s(i);
+        const auto useKey = "In" + n + "Use";
+        if (io.count(useKey)) {
+            const auto useVal = io.at(useKey).trim();
+            if (useVal == "1" || useVal == "0")
+                set("inChanUse" + s, useVal == "1");
+        }
+        const auto nameKey = "In" + n + "Name";
+        if (io.count(nameKey)) {
+            auto name = io.at(nameKey).trim()
+                .replace(";", " ").replace("=", " ")
+                .replace("\r", " ").replace("\n", " ")
+                .substring(0, 64).trim();
+            if (name.isNotEmpty()) set("inChanName" + s, name);
+        }
+        double cal = 0;
+        if (legacyNum(io, "In" + n + "Cal", cal)
+            && cal >= -50.0 && cal <= 150.0)
+            set("calOffsetCh" + s, cal);
     }
     if (io.count("AsioDriver"))
         set("asioDriver", io.at("AsioDriver").substring(0, 512));
@@ -945,14 +1051,53 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
     for (int i = 0; i < defProps.size(); ++i)
         if (!obj->hasProperty(defProps.getName(i)))
             obj->setProperty(defProps.getName(i), defProps.getValueAt(i));
+    // ID cu chi gom khoang trang khong phai dinh danh thiet bi:
+    // chuan hoa ve rong de bo tick, validate thang van tu choi dang nay.
+    for (auto* key : {"inputDeviceId", "outputDeviceId", "asioDriver",
+                      "asioClsid", "legacyDriver"}) {
+        auto v = obj->getProperty(key);
+        if (v.isString() && v.toString().isNotEmpty()
+            && v.toString().trim().isEmpty())
+            obj->setProperty(key, "");
+    }
+    for (int i = 0; i < 4; ++i) {
+        for (auto* prefix : {"tfDeviceId", "tfRefDeviceId"}) {
+            const auto key = juce::String(prefix) + juce::String(i);
+            auto v = obj->getProperty(key);
+            if (v.isString() && v.toString().isNotEmpty()
+                && v.toString().trim().isEmpty())
+                obj->setProperty(key, "");
+        }
+        // Settings cu Mea=Ref: giu Mea, dua Ref sang kenh ke tiep
+        // thay vi bao corrupt toan bo settings. Validate thang cho
+        // settings moi van tu choi Mea=Ref.
+        auto mea = obj->getProperty("tfMeaCh" + juce::String(i));
+        auto ref = obj->getProperty("tfRefCh" + juce::String(i));
+        if (mea.isInt() && ref.isInt()
+            && (int)mea >= 0 && (int)mea <= 7
+            && (int)ref >= 0 && (int)ref <= 7
+            && (int)mea == (int)ref)
+            obj->setProperty("tfRefCh" + juce::String(i),
+                             ((int)mea + 1) % 8);
+    }
     // Settings cu chua co tick I-O: da co id thiet bi = da khai tu
     // truoc, mo I-O tick san + hien cong; chua co id thi chua tick.
     if (!root.getDynamicObject()->hasProperty("ioInTicked"))
         obj->setProperty("ioInTicked",
-            obj->getProperty("inputDeviceId").toString().isNotEmpty());
+            obj->getProperty("inputDeviceId").toString().trim().isNotEmpty());
     if (!root.getDynamicObject()->hasProperty("ioOutTicked"))
         obj->setProperty("ioOutTicked",
-            obj->getProperty("outputDeviceId").toString().isNotEmpty());
+            obj->getProperty("outputDeviceId").toString().trim().isNotEmpty());
+    // Settings cu tick=true ma ID rong: bo tick khi chuyen doi,
+    // validate thang van tu choi trang thai gia nay.
+    if (obj->getProperty("ioInTicked").isBool()
+        && (bool)obj->getProperty("ioInTicked")
+        && obj->getProperty("inputDeviceId").toString().trim().isEmpty())
+        obj->setProperty("ioInTicked", false);
+    if (obj->getProperty("ioOutTicked").isBool()
+        && (bool)obj->getProperty("ioOutTicked")
+        && obj->getProperty("outputDeviceId").toString().trim().isEmpty())
+        obj->setProperty("ioOutTicked", false);
     // Settings cu chua tach Spectrum/TF engine: ca hai lay tu engines
     // cu (Main nap cung fallback legacy nay); chi dien truong thieu,
     // truong da co giu nguyen ke ca khi lech engines. engines sai
@@ -982,7 +1127,8 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
         auto pair = obj->getProperty("asioPair");
         if (pair.isBool()) obj->setProperty("asioPair", 0);
         else if (pair.isDouble() && std::isfinite((double)pair)
-                 && (double)pair == (int)(double)pair)
+                 && ((double)pair == 0.0 || (double)pair == 2.0
+                     || (double)pair == 4.0 || (double)pair == 6.0))
             obj->setProperty("asioPair", (int)(double)pair);
     }
     // - Tên kênh cũ tối đa 256: quá 64 thì về tên mặc định như Main
@@ -1019,8 +1165,9 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
     }
     // Settings cu chua tach Capture Spectrum/TF: capture cu deu la TF,
     // mau theo thu tu, offset 0 — giu nguyen du lieu, khong bao corrupt.
-    int histN = juce::jlimit(0, CaptureStore::maxHistory,
-                             (int)obj->getProperty("captureHistorySize"));
+    auto histVar = obj->getProperty("captureHistorySize");
+    int histN = histVar.isInt()
+        ? juce::jlimit(0, CaptureStore::maxHistory, (int)histVar) : 0;
     for (int h = 0; h < histN; ++h) {
         juce::String hs(h);
         if (!obj->hasProperty("histKind" + hs))
@@ -1451,6 +1598,99 @@ bool settingsSelfTest(juce::String& log) {
         juce::var legacyEmpty;
         check(juce::String::fromUTF8("nap txt v0630 rong lay mac dinh hop le"),
               SettingsStore::importLegacyV0630("", "", "", "", legacyEmpty));
+    }
+    {
+        // Mea=Ref trung kenh tuyet doi va tick thiet bi ID rong bi tu choi.
+        auto meaRef = makeGoodSettings(2);
+        meaRef.getDynamicObject()->setProperty("tfMeaCh0", 3);
+        meaRef.getDynamicObject()->setProperty("tfRefCh0", 3);
+        auto tickNoId = makeGoodSettings(2);
+        tickNoId.getDynamicObject()->setProperty("ioInTicked", true);
+        tickNoId.getDynamicObject()->setProperty("inputDeviceId", "");
+        auto tickOutNoId = makeGoodSettings(2);
+        tickOutNoId.getDynamicObject()->setProperty("ioOutTicked", true);
+        tickOutNoId.getDynamicObject()->setProperty("outputDeviceId", "  ");
+        check(juce::String::fromUTF8("tfMeaCh=tfRefCh va tick ID rong bi tu choi"),
+              !SettingsStore::validate(meaRef)
+                  && !SettingsStore::validate(tickNoId)
+                  && !SettingsStore::validate(tickOutNoId));
+        {
+            auto whitespaceId = makeGoodSettings(2);
+            whitespaceId.getDynamicObject()->setProperty("ioInTicked", false);
+            whitespaceId.getDynamicObject()->setProperty("inputDeviceId", "   ");
+            juce::var migratedOld;
+            const bool migratedOk =
+                SettingsStore::migrateLegacy(meaRef, migratedOld);
+            auto oldWhitespace = makeGoodSettings(2);
+            oldWhitespace.getDynamicObject()->setProperty("inputDeviceId", "   ");
+            oldWhitespace.getDynamicObject()->setProperty("ioInTicked", true);
+            juce::var migratedWhitespace;
+            const bool migratedWhitespaceOk =
+                SettingsStore::migrateLegacy(oldWhitespace, migratedWhitespace);
+            check(juce::String::fromUTF8("ID khoang trang validate tu choi, migrate cu chuan hoa; Mea=Ref cu khong corrupt"),
+                  !SettingsStore::validate(whitespaceId)
+                      && migratedOk
+                      && (int)migratedOld.getProperty("tfMeaCh0", -1) == 3
+                      && (int)migratedOld.getProperty("tfRefCh0", -1) == 4
+                      && migratedWhitespaceOk
+                      && migratedWhitespace.getProperty("inputDeviceId", "x")
+                             .toString().isEmpty()
+                      && !(bool)migratedWhitespace.getProperty("ioInTicked", true));
+            juce::var hugeLegacy;
+            const bool hugeOk = SettingsStore::importLegacyV0630(
+                "", "TF A;Left;Right;1e20;0;1;dev;dev;16;1e20;MTW;Polar;1;1e20;6;None;1\n",
+                "", "", hugeLegacy);
+            check(juce::String::fromUTF8("legacy int 1e20 bi tu choi truoc cast, giu mac dinh"),
+                  hugeOk
+                      && (int)hugeLegacy.getProperty("tfColor0", -1) == 0
+                      && (int)hugeLegacy.getProperty("tfFft0", -1) == 0);
+        }
+        // Parser legacy tron chuoi + import In1-In8 Use/Name/Cal.
+        juce::var io8; juce::String io8Err;
+        const bool io8Ok = SettingsStore::importLegacyV0630(
+            "GenLevel=--1\n",
+            "TF A;Left;Right;1abc;1abc;1\n",
+            "",
+            "Cal=10\n"
+            "In1Use=1\nIn1Name=Mic chinh\nIn1Cal=11.5\n"
+            "In3Use=0\nIn3Name=Sub mic\nIn3Cal=-2.25\n"
+            "In8Use=1\nIn8Name=Ref xa\nIn8Cal=149.5\n"
+            "In5Cal=999\nIn6Cal=NaN\nIn7Cal=Infinity\nIn4Use=2\n",
+            io8, &io8Err);
+        check(juce::String::fromUTF8("legacy GenLevel=--1/delay 1abc khong thanh so, In1-In8 Use/Name/Cal giu nguyen"),
+              io8Ok
+                  && (double)io8.getProperty("genLevelDb", 0) == -48.0
+                  && (double)io8.getProperty("tfDelay0", -999) == 0.0
+                  && (bool)io8.getProperty("inChanUse0", false)
+                  && io8.getProperty("inChanName0", "").toString() == "Mic chinh"
+                  && (double)io8.getProperty("calOffsetCh0", 0) == 11.5
+                  && !(bool)io8.getProperty("inChanUse2", true)
+                  && io8.getProperty("inChanName2", "").toString() == "Sub mic"
+                  && (double)io8.getProperty("calOffsetCh2", 0) == -2.25
+                  && (bool)io8.getProperty("inChanUse7", false)
+                  && io8.getProperty("inChanName7", "").toString() == "Ref xa"
+                  && (double)io8.getProperty("calOffsetCh7", 0) == 149.5
+                  && (double)io8.getProperty("calOffsetCh4", -1) == 0.0
+                  && (double)io8.getProperty("calOffsetCh5", -1) == 0.0
+                  && (double)io8.getProperty("calOffsetCh6", -1) == 0.0);
+        for (const char* bad : {"GenLevel=1abc\n", "GenLevel=1.2.3\n",
+                                "GenLevel=NaN\n", "GenLevel=Infinity\n"}) {
+            juce::var badOut;
+            check(juce::String::fromUTF8("legacy so hong giu mac dinh -48: ") + bad,
+                  SettingsStore::importLegacyV0630(bad, "", "", "", badOut)
+                      && (double)badOut.getProperty("genLevelDb", 0) == -48.0);
+        }
+        // In3-In8 qua save/load giu nguyen.
+        SettingsStore io8Store(dir.getChildFile("settings-io8.json"));
+        juce::var io8Back;
+        const bool io8RoundTrip = io8Ok && io8Store.save(io8, false)
+            && io8Store.load().root.isObject();
+        if (io8RoundTrip) io8Back = io8Store.load().root;
+        check(juce::String::fromUTF8("In3-In8 Use/Name/Cal qua save/load"),
+              io8RoundTrip
+                  && !(bool)io8Back.getProperty("inChanUse2", true)
+                  && io8Back.getProperty("inChanName7", "").toString() == "Ref xa"
+                  && (double)io8Back.getProperty("calOffsetCh7", 0) == 149.5);
     }
     check(juce::String::fromUTF8("thiếu trường bị từ chối"),
           !SettingsStore::validate(juce::JSON::parse("{\"engines\":2}")));
@@ -1918,7 +2158,7 @@ bool settingsSelfTest(juce::String& log) {
               legacyMainOut.getProperty("inChanName0", "").toString() == "Left"
                   && legacyMainOut.getProperty("inChanName7", "").toString() == "Ch 8"
                   && legacyMainOut.getProperty("outChanName1", "").toString() == "Right"
-                  && (bool)legacyMainOut.getProperty("inChanUse0", false)
+                  && !(bool)legacyMainOut.getProperty("inChanUse0", true)
                   && (double)legacyMainOut.getProperty("calOffsetCh0", -1) == 0.0
                   && (double)legacyMainOut.getProperty("trimDb0", -1) == 0.0
                   && legacyMainOut.getProperty("friendlyIn", "x").toString().isEmpty()

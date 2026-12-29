@@ -48,7 +48,8 @@ void CommandBar::applySkin(bool light) {
         b.setColour(juce::TextButton::buttonOnColourId,
                     light ? juce::Colour(0xffcfd8e3) : juce::Colour(buttonSelected));
         b.setColour(juce::TextButton::textColourOffId, txt);
-        b.setColour(juce::TextButton::textColourOnId, txt);
+        b.setColour(juce::TextButton::textColourOnId,
+                    light ? txt : juce::Colours::black);
     }
 }
 } // namespace mn::ui

@@ -1,4 +1,5 @@
 #pragma once
+#include <memory>
 #include "AudioTypes.h"
 namespace mn {
 std::unique_ptr<IAudioBackend> makeWinMmBackend();

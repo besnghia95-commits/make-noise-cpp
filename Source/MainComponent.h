@@ -221,6 +221,11 @@ private:
  bool captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride={});
  // v0631: dong bang du lieu luc bam Chup, hoi ten, Huy khong luu
  std::vector<mn::SpectrumFrame> frozenSpec; std::vector<mn::TFFrame> frozenTf; bool useFrozen=false; bool sweepCaptureFresh=false; juce::Point<int> lastMousePos{-10000,-10000}; bool sweepAccumActive=false; int sweepEngine=-1; mn::TFFrame sweepAccum; mn::AudioEngine::SweepRecord lastSweepRecord;
+ // Generation luot Sweep: doi loai/view/mode/Stop/discontinuity
+ // (xrun timestamp) huy luot, ket qua stale khong duoc Capture.
+ uint64_t sweepGeneration=0,sweepRunGen=0,sweepXrunBase=0;
+ int sweepGenType=-1,sweepMode=-1; bool sweepViewTf=false;
+ void cancelSweepRun(bool notify);
  void captureCurrentView(bool all); void captureSweepTf(int lockedEngine);
  void copyTrace(int); void newDataFolder();
  bool showSpectroFrame=false,draggingDbScale=false; double dragDbStartTop=0,dragDbStartBottom=0; int dragDbStartY=0;
@@ -249,18 +254,20 @@ private:
  bool ioIncompleteDeclared=false; // khai I-O thieu cap: refresh khong tu dien mac dinh
  bool backendChoiceLocked=false; // chon tay/settings/snapshot/I-O hop le: uu tien ASIO khong ghi de
  bool ioInTicked=false,ioOutTicked=false; juce::String persistedInputId,persistedOutputId; int persistedPairStart=0; // da tick o tab Input/Output: moi hien cong duoi
- bool specCardRunning[4]{true,true,true,true},tfCardRunning[4]{true,true,true,true};
+ // Mac dinh false: the chi chay sau khai cong (khai dat true) hoac
+ // settings da luu true; khong tu hien/chay truoc khi khai.
+ bool specCardRunning[4]{false,false,false,false},tfCardRunning[4]{false,false,false,false};
  int tfDelayStatus[4]{0,0,0,0}; // 0 chua khoa 1 da khoa 2 coh yeu 3 chua chay 4 mau CI
  void invalidateTfDelayLocks(int status=3);
  juce::TextButton trackButton{"Track"};
  juce::String friendlyInName,friendlyOutName,inChanName[8]{"Left","Right","Ch 3","Ch 4","Ch 5","Ch 6","Ch 7","Ch 8"},outChanName[2]{"Left","Right"};
- double calOffsetCh[8]{}; mn::SplCalState splCalState; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[8]{true,true,true,true,true,true,true,true},outChanUse[2]{true,true}; uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
- bool genWarnPending=false,genTrimWarnPending=false; double genPendingLevel=-48,genPendingFreq=1000; int genPendingType=-1; uint64_t genTrimSeq=0;
+ double calOffsetCh[8]{}; mn::SplCalState splCalState; juce::String splCalLoadWarning; int splChannel() const; juce::String splCalLabel() const; juce::String splDeviceKey(int ch) const; bool inChanUse[8]{false,false,false,false,false,false,false,false},outChanUse[2]{true,true}; /* in Use mac dinh false, tick/khai cong moi true */ uint64_t genPlaySeq=0; // huy Play async cu khi Stop/doi muc-loai
+ bool genWarnPending=false,genTrimWarnPending=false; double genPendingLevel=-48; int genPendingType=-1; // genPendingFreq/genTrimSeq da go: chi ghi, khong doc (grep toan Main)
  double genConfirmedOutDb=-1e9,genConfirmedSquareOutDb=-1e9; // tran dau ra da xac nhan + tran Vuong rieng theo muc, khong mo cheo Trim/muc/Pink
  double genPendingTrim[2]{0,0}; // Trim cho xac nhan: cap nhat gia tri moi nhat, callback khong ap gia tri cu
  // Khoa pending theo phien: Stop/Play moi/doi thiet bi/WAV/snapshot
  // huy moi hop canh bao cu, callback cu khong xac nhan phien sau.
- void invalidateGenPending(){++genPlaySeq;++genTrimSeq;
+ void invalidateGenPending(){++genPlaySeq;
   genWarnPending=false;genTrimWarnPending=false;genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;
   // Nap WAV/Stop/Play moi: pending Trim cu huy han ca gia tri, hop
   // cu (seq cu) khong ap Trim phien cu len WAV/phien moi.

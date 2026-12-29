@@ -73,6 +73,7 @@ struct CalibratorSession {
 };
 // Trang thai da hieu chuan theo tung kenh, luu file rieng
 // spl-calibration.json (khong chen schema settings dem dung so truong).
+enum class SplCalLoadStatus { missing, ok, partial, corrupt };
 struct SplCalState {
     bool calibrated[8]{};
     double targetDb[8]{94,94,94,94,94,94,94,94};
@@ -82,13 +83,15 @@ struct SplCalState {
     // backend/rate thi khoa khac -> khong con calibrated. Gain ngoai app
     // (nut gain soundcard) app khong doc duoc: doi gain phai hieu chuan lai.
     juce::String deviceKey[8];
-    bool calibratedFor(int ch, const juce::String& key) const {
-        return ch >= 0 && ch <= 7 && calibrated[ch] && key.isNotEmpty()
-            && deviceKey[ch] == key;
-    }
+    SplCalLoadStatus loadStatus = SplCalLoadStatus::missing;
+    juce::String loadError;
+    bool calibratedFor(int ch, const juce::String& key) const;
     void invalidate(int ch) { if (ch >= 0 && ch <= 7) calibrated[ch] = false; }
     static juce::File defaultFile();
-    bool load(const juce::File& f);
+    // Tra true chi khi file tot hoan toan (status ok). File mot
+    // phan hong tra false, status partial, kenh tot van doc duoc
+    // nhung caller phai bao nguoi dung; file hong status corrupt.
+    bool load(const juce::File& f, juce::String* error = nullptr);
     bool save(const juce::File& f) const;
 };
 // Khoa ap dung: chi luu khi khoa thiet bi luc mo wizard (keyAtOpen) van
@@ -112,7 +115,14 @@ inline const char* splGainWarning() {
 // khong luu gi. lockOk kiem tra khoa thiet bi/kenh/engine dang chay:
 // khoa vo giua chung thi mau da do bi xoa, bat do lai.
 struct CalSample { double rmsDbfs = -120, peakDbfs = -120, band1kDb = -120, dominantHz = 0; };
-void showSplCalibratorWizard(juce::Component* parent, int channel,
+// Kiem tham so wizard: kenh 0..7 va du sample/onApply/lockOk.
+// Thieu khoa thiet bi thi khong mo wizard, khong ap offset mu.
+inline bool splWizardArgsValid(int channel, bool hasSample,
+                               bool hasOnApply, bool hasLockOk) {
+    return channel >= 0 && channel <= 7 && hasSample && hasOnApply
+        && hasLockOk;
+}
+bool showSplCalibratorWizard(juce::Component* parent, int channel,
                              std::function<CalSample()> sample,
                              std::function<bool(double, double, int)> onApply,
                              std::function<bool()> lockOk = nullptr);
