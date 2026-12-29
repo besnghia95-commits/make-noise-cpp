@@ -409,7 +409,7 @@ struct SubMapCanvas final:juce::Component{
    // Chu Mic nam ngoai vong tron: phai neu du cho, khong thi trai;
    // nen den mo de chu khong bi heatmap/vong de o DPI150.
    int micTx=(mp.x+10+32<=a.getRight())?(int)mp.x+10:(int)mp.x-42;
-   micTx=juce::jlimit(a.getX(),juce::jmax(a.getX(),a.getRight()-32),micTx);
+   micTx=(int)juce::jlimit(a.getX(),juce::jmax(a.getX(),a.getRight()-32),(float)micTx);
    int micTy=(int)juce::jlimit(a.getY(),juce::jmax(a.getY(),a.getBottom()-14),mp.y-7);
    g.setColour(juce::Colours::black.withAlpha(0.65f));g.fillRect(micTx,micTy,32,14);
    g.setColour(juce::Colours::white);
