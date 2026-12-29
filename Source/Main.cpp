@@ -40,11 +40,17 @@ static int skinOverrideFromCmd(const juce::String& cmd) {
     if (dark < 0 && light < 0) return -1;
     return light > dark ? 1 : 0;
 }
+
+static juce::File runtimeLogFile(){auto d=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Make Noise");d.createDirectory();return d.getChildFile("runtime.log");}
+static void runtimeLog(const juce::String& msg){try{auto f=runtimeLogFile();if(f.getSize()>1024*1024){auto old=f.getSiblingFile("runtime.old.log");old.deleteFile();f.moveFileTo(old);}f.appendText(juce::Time::getCurrentTime().toISO8601(true)+" "+msg+"\n");}catch(...){}}
 class MakeNoiseApplication final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "Make Noise"; }
     const juce::String getApplicationVersion() override { return "0.9.0"; }
-    void initialise(const juce::String& cmd) override {
+    bool moreThanOneInstanceAllowed() override { return juce::JUCEApplication::getCommandLineParameters().contains("selftest")||juce::JUCEApplication::getCommandLineParameters().contains("--view")||juce::JUCEApplication::getCommandLineParameters().contains("--ci-shot"); }
+    void anotherInstanceStarted(const juce::String&) override { if(mainWindow){mainWindow->setMinimised(false);mainWindow->toFront(true);} }
+    void unhandledException(const std::exception* e,const juce::String&,int) override { runtimeLog(juce::String("unhandledException ")+(e?e->what():"unknown")); }
+    void initialise(const juce::String& cmd) override { runtimeLog("start");
         if (cmd.contains("selftest")) {
             juce::String log;
             // Moi suite mot marker SELFTEST SUITE PASS/FAIL <ten> de CI
@@ -148,7 +154,7 @@ public:
         juce::Desktop::getInstance().setGlobalScaleFactor((float)scale);
         mainWindow.reset(new MainWindow(getApplicationName(), scale, skinOverrideFromCmd(cmd), viewFromCmd(cmd)));
     }
-    void shutdown() override { mainWindow = nullptr; }
+    void shutdown() override { runtimeLog("shutdown"); mainWindow = nullptr; }
     void systemRequestedQuit() override { quit(); }
 private:
     class MainWindow final : public juce::DocumentWindow {
