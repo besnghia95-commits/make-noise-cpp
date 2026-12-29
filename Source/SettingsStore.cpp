@@ -178,11 +178,12 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!doubleIn(root, "uiFMax", 20.0, 40000.0, error)) return false;
     if ((double)root.getProperty("uiFMax", 0) <= (double)root.getProperty("uiFMin", 0) * 2.0)
         return fail(juce::String::fromUTF8("uiFMax phải lớn hơn 2 lần uiFMin"));
+    // Dropdown khung theo Main: 1 Phase, 2 Magnitude, 5 RTA,
+    // 6 Spectrograph; giu 0/3/4 cu de settings cu van nap duoc.
     for (int i = 0; i < 2; ++i)
-        if (!intIn(root, "specFrameType" + juce::String(i), 0, 1, error)) return false;
-    // Khung tren TF: 0 Lin, 3 Log, 4 ETC; settings cu doi cho khung
-    // 0..2 van nap duoc roi MainComponent chuan hoa Phase/Magnitude.
-    if (!intIn(root, "tfFrameType0", 0, 4, error)) return false;
+        if (!intOneOf(root, "specFrameType" + juce::String(i),
+                      {0, 1, 2, 5, 6}, error)) return false;
+    if (!intOneOf(root, "tfFrameType0", {0, 1, 2, 3, 4, 5, 6}, error)) return false;
     // Dropdown khung Phase/Magnitude theo Main: 1 Phase, 2 Magnitude,
     // 5 RTA, 6 Spectrograph; giu 0/3 cu de settings cu van nap duoc.
     for (int i = 1; i < 3; ++i)
@@ -300,7 +301,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         juce::String s(h);
         if (h >= hist) {
             for (auto* key : {"histMag", "histHz", "histPhase", "histCoh", "histMeta", "histVisible",
-                              "histKind", "histColour", "histOffset", "histDelayMs"})
+                              "histKind", "histColour", "histOffset", "histDelayMs", "histStamp"})
                 if (obj->hasProperty(juce::String(key) + s))
                     return fail(juce::String::fromUTF8("Trường lịch sử thừa ") + juce::String(key) + s);
             continue;
@@ -315,6 +316,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!intIn(root, "histColour" + s, 0, CaptureStore::numColours - 1, error)) return false;
         if (!doubleIn(root, "histOffset" + s, -60.0, 60.0, error)) return false;
         if (!doubleIn(root, "histDelayMs" + s, -100.0, 100.0, error)) return false; // CaptureStore bfd0201b
+        if (!stringIn(root, "histStamp" + s, 64, true, error)) return false;
         juce::String capError;
         if (!CaptureStore::validateFrameStrings(
                 root.getProperty("histMag" + s, "").toString(),
@@ -374,10 +376,12 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // spectro/archived/tfMag/tfSlotVisible/dataFolderCount +
     // traceFolder/traceArchived x32) + dataFolderCount tên thư mục
     // + 9 trường/trace lịch sử.
-    int expected = 286 + 226 + dataFolderCount + 10 * hist; // +histDelayMs/trace // +4 ASIO/Driver +82 Ui/engine v0630
-    if (obj->getProperties().size() != expected)
+    int expected = 286 + 226 + dataFolderCount + 11 * hist; // +histDelayMs+histStamp/trace // +4 ASIO/Driver +82 Ui/engine v0630
+    // Truong la (Main/Capture ban moi ghi them) duoc giu nguyen khi
+    // luu/nap, khong lam hong settings; chi chan thieu truong schema.
+    if (obj->getProperties().size() < expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
-                    + juce::String::fromUTF8(" trường, schema yêu cầu đúng ") + juce::String(expected));
+                    + juce::String::fromUTF8(" trường, schema yêu cầu tối thiểu ") + juce::String(expected));
     return true;
 }
 
@@ -890,6 +894,8 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
             obj->setProperty("histOffset" + hs, 0.0);
         if (!obj->hasProperty("histDelayMs" + hs))
             obj->setProperty("histDelayMs" + hs, 0.0);
+        if (!obj->hasProperty("histStamp" + hs))
+            obj->setProperty("histStamp" + hs, "");
     }
     out = juce::var(obj);
     return validate(out, error);
@@ -1223,7 +1229,11 @@ bool settingsSelfTest(juce::String& log) {
 
     auto good = makeGoodSettings(2);
     juce::String error;
-    check(juce::String::fromUTF8("schema tốt được chấp nhận"), SettingsStore::validate(good, &error));
+    {
+        const bool schemaOk = SettingsStore::validate(good, &error);
+        check(juce::String::fromUTF8("schema tốt được chấp nhận")
+                  + (schemaOk ? juce::String() : " [" + error + "]"), schemaOk);
+    }
     {
         juce::var legacy; juce::String legacyErr;
         const bool legacyOk = SettingsStore::importLegacyV0630(
@@ -1520,7 +1530,7 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("doc dạng Main ghi qua validate (426+2 thư mục+18 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)
                   && mainShaped.getDynamicObject()->getProperties().size()
-                         == 286 + 140 + 2 + 10 * 2);
+                         == 286 + 140 + 2 + 11 * 2);
         check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
         auto mainLoaded = store.load();
         auto& mr = mainLoaded.root;
