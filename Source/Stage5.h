@@ -122,7 +122,7 @@ struct Generator {
     double activeCachedCrestDb() const {return cachedCrest.load();}
     double crestForType(int t) const {return t==5&&wavData?wavData->crestDb:(t==1?4.77:crestDb(t));}
     std::shared_ptr<const WavData> wavSnapshot() const {return wavData;}
-    void restoreWavSnapshot(std::shared_ptr<const WavData> w){wavData=w;wav=w?w->samples:std::vector<float>{};wavRate=w?w->rate:48000;wavNorm=w?w->norm:1;wavGen.fetch_add(1); // khong ghi de cachedCrest dang phat/fade; callback next cap nhat}
+    void restoreWavSnapshot(std::shared_ptr<const WavData> w){wavData=w;wav=w?w->samples:std::vector<float>{};wavRate=w?w->rate:48000;wavNorm=w?w->norm:1;wavGen.fetch_add(1);} // khong ghi de cachedCrest dang phat/fade, callback next cap nhat
     void setWavData(std::vector<float> s,double rate){auto w=std::make_shared<WavData>();w->samples=s;w->rate=rate;
         double peak=0,ms=0;for(float v:s){peak=std::max(peak,(double)std::abs(v));ms+=(double)v*v;}
         double rms=s.empty()?0:std::sqrt(ms/s.size());w->crestDb=(peak>0&&rms>0)?20*std::log10(peak/rms):12;w->norm=rms>0?1.0/rms:1;
