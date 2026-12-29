@@ -1,0 +1,1255 @@
+#include "Backends.h"
+#if JUCE_WINDOWS
+#include <windows.h>
+#include <mmsystem.h>
+#include <cstdint>
+#include <mutex>
+#include <thread>
+#pragma comment(lib,"winmm.lib")
+namespace mn {
+namespace {
+juce::String U(const char* t){ return juce::String::fromUTF8(t); }
+
+// Identity WinMM chi la MODEL (wMid/wPid + ten szPname bi cat 32 ky tu
+// cua WinMM): nhieu chiec cung model cho identity giong nhau, KHONG
+// chung minh cung mot chiec/clock (strongIdentity() trong AudioTypes
+// cung khong coi "winmm:" la manh). id mo thiet bi van la index
+// winmm-in/out:<index> va index DOI khi cam/rut thiet bi khac, nen
+// open() doi chieu caps tai index voi identity+ten+kenh da khai,
+// lech la loi ro, khong mo nham im lang.
+juce::String winMmIdentity(WORD mid,WORD pid,const juce::String& name){
+ return "winmm:"+juce::String((int)mid)+":"+juce::String((int)pid)+":"+name;
+}
+bool parseWinMmId(const juce::String& s,const char* prefix,UINT maxDev,UINT& out){
+ if(!s.startsWith(prefix)) return false;
+ auto t=s.fromFirstOccurrenceOf(":",false,false).trim();
+ if(t.isEmpty()||t.length()>6||!t.containsOnly("0123456789")) return false;
+ out=(UINT)t.getIntValue();
+ return out<maxDev;
+}
+
+// Hang doi su kien callback -> worker: ring MPSC bounded, lock-free
+// (CAS claim o producer, mot consumer duy nhat la worker). Callback
+// driver chi push ma hoa (index buffer + msg + generation) roi
+// SetEvent; khong DSP, khong waveInAddBuffer/waveOutWrite, khong cap
+// phat/khoa/file/UI trong callback. Suc chua 64 >> 4 buffer moi
+// chieu (moi buffer chi hoan thanh mot lan truoc khi worker xep lai)
+// nen tran ring chi xay ra khi loi vong doi; tran thi dem xrun+gap,
+// khong ghi de su kien chua xu ly.
+struct EventRing{
+ static constexpr uint32_t capacity=64;
+ static constexpr uint32_t emptyCode=0xFFFFFFFFu;
+ std::atomic<uint32_t> head{0},tail{0};
+ std::atomic<uint32_t> slots[capacity];
+ EventRing(){ for(auto& s:slots) s.store(emptyCode,std::memory_order_relaxed); }
+ bool push(uint32_t code){
+  uint32_t pos=head.load(std::memory_order_acquire);
+  for(;;){
+   if(pos-tail.load(std::memory_order_acquire)>=capacity) return false;
+   if(head.compare_exchange_weak(pos,pos+1,std::memory_order_acq_rel,
+                                 std::memory_order_acquire)) break;
+  }
+  slots[pos&(capacity-1)].store(code,std::memory_order_release);
+  return true;
+ }
+ bool pop(uint32_t& code){
+  uint32_t pos=tail.load(std::memory_order_relaxed);
+  uint32_t v=slots[pos&(capacity-1)].load(std::memory_order_acquire);
+  if(v==emptyCode) return false;
+  slots[pos&(capacity-1)].store(emptyCode,std::memory_order_relaxed);
+  tail.store(pos+1,std::memory_order_release);
+  code=v;
+  return true;
+ }
+ bool isEmpty() const{
+  return head.load(std::memory_order_acquire)
+      ==tail.load(std::memory_order_acquire);
+ }
+};
+
+// Toan bo trang thai stream nam trong State dung shared_ptr: callback
+// driver nhan con tro State qua dwInstance. Neu close() het timeout ma
+// callback/worker van ket (inFlight>0 hoac worker khong xong), backend
+// CO Y leak mot shared_ptr giu State song mai thay vi huy State dang
+// bi callback cham vao (use-after-free). Gioi han nen tang ghi ro:
+// neu driver goi callback sau waveInClose/waveOutClose (khong dung
+// chuan WinMM) thi khong co cach nao an toan tuyet doi; o day giam
+// bang accepting=false + generation doi khi close + chi unprepare/
+// close sau khi worker join va inFlight ve 0, va leak State khi ket.
+struct WinMmState{
+ static constexpr int numBuffers=4;
+ static constexpr int drainTimeoutMs=2000;
+
+ StreamConfig config;
+ AudioCallback callback;
+ AudioCallbackMulti callbackMulti;
+ HWAVEIN inHandle=nullptr;
+ HWAVEOUT outHandle=nullptr;
+ UINT inId=0,outId=0;
+ juce::String expectedInIdentity,expectedOutIdentity;
+ juce::String expectedInName,expectedOutName;
+ int framesPerBuffer=512;
+
+ std::atomic<bool> accepting{false};   // callback chi xep hang khi true
+ std::atomic<bool> running{false};
+ std::atomic<bool> opened{false};
+ std::atomic<bool> lostFlag{false};
+ std::atomic<bool> gapPending{false};
+ std::atomic<uint32_t> generation{1};  // epoch 24-bit: bump moi stop/start/close (N3)
+ std::atomic<int> inFlight{0};         // callback dang chay trong driver
+ std::atomic<int> workerBusy{0};       // worker dang xu ly mot buffer thu
+ std::atomic<int> outIndex{0};
+ std::atomic<uint64_t> frameCounter{0};
+ std::atomic<uint64_t> xrunCount{0};
+ std::atomic<bool> outInUse[numBuffers]{};
+ // Trang thai buffer thu: 0 stranded/free, 1 queued (INQUEUE),
+ // 2 pending (WIM_DATA da xep hang cho worker), 3 processing (N2).
+ std::atomic<int> inState[numBuffers]{};
+ std::atomic<uint32_t> lastInCallbackMs32{0}; // timeGetTime, wrap-aware (7)
+ std::atomic<bool> exhaustionGap{false};     // can buffer: gap sau pending (3)
+ std::atomic<bool> exhaustionReported{false};
+ std::atomic<uint64_t> pendingDroppedFrames{0};
+ std::atomic<uint32_t> inSubmitGen[numBuffers]{};  // submit-epoch tung buffer (2)
+ std::atomic<uint32_t> outSubmitGen[numBuffers]{};
+ std::atomic<bool> inEventQueued[numBuffers]{};
+ std::atomic<bool> outEventQueued[numBuffers]{};
+ std::atomic<uint64_t> inStateSinceMs[numBuffers]{};
+ std::atomic<uint64_t> outSubmitMs[numBuffers]{};
+ std::atomic<bool> closedClean{false};
+ std::atomic<bool> stallGapReported{false};
+ std::atomic<bool> startedOnce{false};
+ // N1: vi tri driver luc start de doi chieu frame da giao.
+ std::atomic<bool> posBaselineValid{false};
+ std::atomic<uint32_t> posBaseline{0};
+ uint32_t posLastRaw=0; uint64_t posUnwrapped=0,posBaselineUnwrapped=0;
+ UINT posUnit=0; // TIME_SAMPLES/TIME_BYTES da luu (7), worker-only
+ std::atomic<uint64_t> lastPosXrunMs{0};
+
+ EventRing inRing,outRing;
+ HANDLE wakeEvent=nullptr;
+ // wakeEvent CO Y khong CloseHandle: callback muon co the SetEvent
+ // sau close; dong handle tao race SetEvent/CloseHandle. Leak 1
+ // handle moi lan mo, khai ro o bao cao (2).
+ std::thread worker;
+ std::atomic<bool> workerStop{false};
+ std::atomic<bool> workerDone{false};
+ std::thread::id workerId{};
+ std::atomic<int> consecutiveInErrors{0};   // N2: counter rieng tung chieu
+ std::atomic<int> consecutiveOutErrors{0};
+ std::atomic<uint64_t> lastWatchdogMs{0};
+
+ std::vector<int16_t> inData[numBuffers],outData[numBuffers];
+ std::vector<float> insBuf[8],outL,outR,zeroR;
+ WAVEHDR inHdr[numBuffers]{},outHdr[numBuffers]{};
+
+ mutable std::mutex statusMutex;
+ juce::String statusText{U("WinMM chưa mở")};
+ std::atomic<bool> closeAborted{false}; // close ket: retry duoc khi quiescent (N5)
+ bool workerDetached=false;
+ std::mutex lifecycleMutex;            // start/stop/close khong chen nhau (N5)
+
+ ~WinMmState(){
+  if(worker.joinable()) worker.detach();
+  // wakeEvent khong dong (xem tren): callback muon van SetEvent an toan.
+ }
+ void setStatus(const juce::String& s){
+  std::lock_guard<std::mutex> lock(statusMutex);
+  statusText=s;
+ }
+ juce::String status() const{
+  juce::String s;
+  { std::lock_guard<std::mutex> lock(statusMutex); s=statusText; }
+  if(closedClean.load(std::memory_order_acquire)) return s;
+  if(opened.load(std::memory_order_acquire))
+   s+=U(" | đệm ")+juce::String(framesPerBuffer)+"x"+juce::String(numBuffers)
+     +U(" frame (tổng đệm thu xếp hàng ")
+     +juce::String(framesPerBuffer*numBuffers)+")";
+  if(xrunCount.load()) s+=" | xrun "+juce::String((int64_t)xrunCount.load());
+  if(lostFlag.load()) s+=U(" | MẤT THIẾT BỊ (deviceLost)");
+  if(closeAborted.load(std::memory_order_acquire))
+   s+=U(" | ĐÓNG KẸT: thread/handle cũ còn bị chiếm, gọi đóng lại để thử lại"
+        " khi callback/worker đã xong; mở thiết bị khác sẽ leak trạng thái"
+        " cũ (giữ lost/xrun) và thiết bị cũ có thể vẫn bị chiếm");
+  return s;
+ }
+ // latencyFrames = tong dem thu xep hang (framesPerBuffer x
+ // numBuffers): phan dem backend tu xep, KHONG gom dem driver/USB
+ // cua WinMM (khong doc duoc), nen la can duoi cua do tre thu that.
+ int latencyFrames() const{
+  return opened.load(std::memory_order_acquire)
+       ? framesPerBuffer*numBuffers : 0;
+ }
+
+ // dwInstance tro toi StateRef leak co chu y (nho, moi lan mo mot
+ // cai): callback lock weak_ptr, State da huy thi lock fail va
+ // thoat, khong dereference con tro da huy; lock thanh cong thi
+ // shared_ptr giu State song suot callback (2).
+ struct StateRef{ std::weak_ptr<WinMmState> weak; };
+ static std::shared_ptr<WinMmState> lockRef(DWORD_PTR inst){
+  auto* ref=(StateRef*)inst;
+  return ref?ref->weak.lock():nullptr;
+ }
+ // ---- Callback driver: CHI xep hang + SetEvent ----
+ // Khong DSP/processBuffer, khong waveInAddBuffer/waveOutWrite, khong
+ // cap phat/khoa/file/UI. dwUser cua header ma hoa index+generation
+ // luc prepare; callback muon cua lan mo truoc (generation khac) hoac
+ // sau stop (accepting=false) bi bo, chi dem inFlight roi thoat.
+ static void CALLBACK inProc(HWAVEIN,UINT msg,DWORD_PTR inst,DWORD_PTR p1,DWORD_PTR){
+  auto holder=lockRef(inst); if(!holder) return;
+  WinMmState* self=holder.get();
+  self->inFlight.fetch_add(1,std::memory_order_acq_rel);
+  if(msg==WIM_DATA&&p1){
+   uint32_t idx=(uint32_t)((WAVEHDR*)p1)->dwUser&0xFFu; // dwUser chi index
+   if(idx<(uint32_t)numBuffers){
+    // Submit-epoch cua chinh buffer nay (2): callback xep hang tu
+    // luot cu doc epoch luc submit, khong bi ghi de epoch moi.
+    uint32_t gen=self->inSubmitGen[idx].load(std::memory_order_acquire);
+    if(self->accepting.load(std::memory_order_acquire)
+       &&gen==(self->generation.load(std::memory_order_acquire)&0xFFFFFFu)){
+     self->inState[idx].store(2,std::memory_order_release);
+     self->inStateSinceMs[idx].store((uint64_t)timeGetTime(),std::memory_order_relaxed);
+     self->lastInCallbackMs32.store((uint32_t)timeGetTime(),std::memory_order_relaxed);
+     self->inEventQueued[idx].store(true,std::memory_order_release);
+     if(!self->inRing.push(idx|(gen<<8))){
+      self->inEventQueued[idx].store(false,std::memory_order_release);
+      self->inState[idx].store(0,std::memory_order_release);
+      self->xrunCount.fetch_add(1,std::memory_order_relaxed);
+      self->exhaustionGap.store(true,std::memory_order_release);
+     }else if(self->queuedInCount()==0
+              &&!self->exhaustionReported.exchange(true)){
+      // (3) buffer cuoi cung hoan thanh, driver khong con buffer
+      // xep hang: mau tiep theo bi bo toi luc worker xep lai.
+      // Gap ap SAU cac buffer pending lien tuc nay, khong danh
+      // dau som vao buffer chua bi bo.
+      self->xrunCount.fetch_add(1,std::memory_order_relaxed);
+      self->exhaustionGap.store(true,std::memory_order_release);
+     }
+     if(self->wakeEvent) SetEvent(self->wakeEvent);
+    }else{
+     // Callback epoch cu/stop: buffer da tra ve, danh dau stranded
+     // de start/watchdog xep lai voi submit-epoch moi.
+     if(self->inState[idx].load(std::memory_order_acquire)==1)
+      self->inState[idx].store(0,std::memory_order_release);
+     self->xrunCount.fetch_add(1,std::memory_order_relaxed);
+     self->gapPending.store(true,std::memory_order_release);
+     if(self->wakeEvent) SetEvent(self->wakeEvent);
+    }
+   }
+  }
+  self->inFlight.fetch_sub(1,std::memory_order_acq_rel);
+ }
+ static void CALLBACK outProc(HWAVEOUT,UINT msg,DWORD_PTR inst,DWORD_PTR p1,DWORD_PTR){
+  auto holder=lockRef(inst); if(!holder) return;
+  WinMmState* self=holder.get();
+  self->inFlight.fetch_add(1,std::memory_order_acq_rel);
+  if(msg==WOM_DONE&&p1){
+   uint32_t idx=(uint32_t)((WAVEHDR*)p1)->dwUser&0xFFu;
+   if(idx<(uint32_t)numBuffers){
+    uint32_t gen=self->outSubmitGen[idx].load(std::memory_order_acquire);
+    if(self->accepting.load(std::memory_order_acquire)
+       &&gen==(self->generation.load(std::memory_order_acquire)&0xFFFFFFu)){
+     self->outEventQueued[idx].store(true,std::memory_order_release);
+     if(!self->outRing.push(idx|(gen<<8))){
+      self->outEventQueued[idx].store(false,std::memory_order_release);
+      self->xrunCount.fetch_add(1,std::memory_order_relaxed);
+      self->gapPending.store(true,std::memory_order_release);
+     }
+     if(self->wakeEvent) SetEvent(self->wakeEvent);
+    }
+    // WOM_DONE epoch cu: bo, khong xoa outInUse luot moi; reconcile
+    // theo dwFlags+grace se giai phong neu that lac (4).
+   }
+  }
+  self->inFlight.fetch_sub(1,std::memory_order_acq_rel);
+ }
+
+ // ---- Worker: processBuffer + xep lai buffer + watchdog ----
+ void noteIoError(const char* what,bool isInput){
+  // N2: loi chieu nay khong bi thanh cong chieu kia reset.
+  auto& counter=isInput?consecutiveInErrors:consecutiveOutErrors;
+  int errors=counter.fetch_add(1,std::memory_order_relaxed)+1;
+  xrunCount.fetch_add(1,std::memory_order_relaxed);
+  gapPending.store(true,std::memory_order_release);
+  // WinMM khong co notification mat thiet bi chuan: phat hien qua loi
+  // AddBuffer/Write lien tiep o day va watchdog caps o duoi. Chua
+  // chung minh tren may that (rut USB giua luc chay).
+  if(errors>=numBuffers&&!lostFlag.exchange(true)){
+   setStatus(U("WinMM mất thiết bị: lỗi ")+U(what)
+             +U(" liên tiếp — kiểm tra cáp/USB rồi mở lại thiết bị"));
+  }
+ }
+ void noteIoOk(bool isInput){
+  (isInput?consecutiveInErrors:consecutiveOutErrors)
+   .store(0,std::memory_order_relaxed);
+ }
+ int queuedInCount() const{
+  int n=0;
+  for(auto& st:inState) if(st.load(std::memory_order_acquire)==1) ++n;
+  return n;
+ }
+ // Xep buffer thu voi submit-epoch hien tai ghi truoc AddBuffer (2).
+ bool queueInBuffer(int i){
+  inSubmitGen[i].store(generation.load(std::memory_order_acquire)&0xFFFFFFu,
+                       std::memory_order_release);
+  inEventQueued[i].store(false,std::memory_order_release);
+  if(waveInAddBuffer(inHandle,&inHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR)
+   return false;
+  inState[i].store(1,std::memory_order_release);
+  inStateSinceMs[i].store((uint64_t)timeGetTime(),std::memory_order_relaxed);
+  if(queuedInCount()>0) exhaustionReported.store(false,std::memory_order_release);
+  return true;
+ }
+ // N2: phuc hoi buffer thu stranded (PREPARED, khong INQUEUE, khong
+ // pending/processing). Goi tu worker (watchdog/drain), khong callback.
+ void retryStrandedIn(){
+  if(!running.load(std::memory_order_acquire)
+     ||lostFlag.load(std::memory_order_acquire)||!inHandle) return;
+  for(int i=0;i<numBuffers;++i){
+   if(inState[i].load(std::memory_order_acquire)!=0) continue;
+   if(!(inHdr[i].dwFlags&WHDR_PREPARED)||(inHdr[i].dwFlags&WHDR_INQUEUE))
+    continue;
+   if(queueInBuffer(i)){
+    noteIoOk(true);
+   }else{
+    noteIoError("waveInAddBuffer (phục hồi buffer stranded)",true);
+   }
+  }
+  int pendingOrProcessing=0;
+  for(auto& st:inState){
+   int v=st.load(std::memory_order_acquire);
+   if(v==2||v==3) ++pendingOrProcessing;
+  }
+  if(queuedInCount()==0&&pendingOrProcessing==0&&!lostFlag.exchange(true)){
+   gapPending.store(true,std::memory_order_release);
+   setStatus(U("WinMM mất thiết bị: không còn buffer thu xếp được "
+               "(stranded toàn bộ) — đóng/mở lại thiết bị"));
+  }
+ }
+ // (4) Reconcile moi buffer voi dwFlags + grace 250ms: callback
+ // lac khong ket vinh vien, WOM_DONE/WIM_DATA binh thuong (event
+ // dang xep hang) khong bi dem stranded.
+ void reconcileBuffers(){
+  uint64_t now=(uint64_t)timeGetTime();
+  auto aged=[&](uint64_t since){ return since!=0&&(uint32_t)(now-since)>250; };
+  if(running.load(std::memory_order_acquire)
+     &&!lostFlag.load(std::memory_order_acquire)){
+   for(int i=0;i<numBuffers;++i){
+    int st=inState[i].load(std::memory_order_acquire);
+    DWORD fl=inHdr[i].dwFlags;
+    if(st==1&&(fl&WHDR_DONE)&&!(fl&WHDR_INQUEUE)
+       &&aged(inStateSinceMs[i].load(std::memory_order_relaxed))){
+     // WIM_DATA lac: buffer da day, tu xep vao ring xu ly that.
+     inState[i].store(2,std::memory_order_release);
+     inStateSinceMs[i].store(now,std::memory_order_relaxed);
+     inEventQueued[i].store(true,std::memory_order_release);
+     uint32_t gen=inSubmitGen[i].load(std::memory_order_acquire);
+     if(!inRing.push((uint32_t)i|(gen<<8))){
+      inEventQueued[i].store(false,std::memory_order_release);
+      inState[i].store(0,std::memory_order_release);
+     }
+    }else if(st==2&&!inEventQueued[i].load(std::memory_order_acquire)
+             &&aged(inStateSinceMs[i].load(std::memory_order_relaxed))){
+     inEventQueued[i].store(true,std::memory_order_release);
+     uint32_t gen=inSubmitGen[i].load(std::memory_order_acquire);
+     if(!inRing.push((uint32_t)i|(gen<<8))){
+      inEventQueued[i].store(false,std::memory_order_release);
+      inState[i].store(0,std::memory_order_release);
+     }
+    }
+   }
+  }
+  for(int i=0;i<numBuffers;++i){
+   if(!outInUse[i].load(std::memory_order_acquire)) continue;
+   DWORD fl=outHdr[i].dwFlags;
+   if(fl&WHDR_INQUEUE) continue;
+   if(outEventQueued[i].load(std::memory_order_acquire)) continue;
+   if(!aged(outSubmitMs[i].load(std::memory_order_relaxed))) continue;
+   // DONE lac hoac khong INQUEUE/DONE: giai phong co gap (4).
+   outInUse[i].store(false,std::memory_order_release);
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+  }
+ }
+ void recoverStrandedOut(){ reconcileBuffers(); }
+ // N1: doc vi tri thu cua driver (frame). Tra false neu driver
+ // khong ho tro TIME_SAMPLES/TIME_BYTES.
+ bool driverPositionFrames(uint32_t& outPos,UINT& outUnit) const{
+  if(!inHandle) return false;
+  MMTIME mt{}; mt.wType=TIME_SAMPLES;
+  if(waveInGetPosition(inHandle,&mt,sizeof(mt))!=MMSYSERR_NOERROR)
+   return false;
+  if(mt.wType==TIME_SAMPLES){ outPos=mt.u.sample; outUnit=TIME_SAMPLES; return true; }
+  if(mt.wType==TIME_BYTES){
+   int nCh=config.inputChannelCount>0?config.inputChannelCount:1;
+   outPos=mt.u.cb/(uint32_t)(nCh*2); outUnit=TIME_BYTES; return true;
+  }
+  return false; // unit khac: khong doan (7)
+ }
+ // N1: driver chay truoc frame da giao + suc chua moi buffer qua
+ // mot dem thi mau da bi bo im lang (worker tre/can buffer): gap +
+ // xrun + nhay frameCounter bang so frame uoc tinh bi bo de
+ // timestamp khong lien tuc gia. Chi worker goi sau drain.
+ void checkDriverPosition(){
+  if(!running.load(std::memory_order_acquire)
+     ||!posBaselineValid.load(std::memory_order_acquire)) return;
+  uint32_t raw=0; UINT unit=0;
+  if(!driverPositionFrames(raw,unit)) return;
+  if(unit!=posUnit){ // doi unit: re-baseline, khong tinh dropped gia (7)
+   posUnit=unit; posLastRaw=raw; posUnwrapped=raw;
+   posBaselineUnwrapped=raw; return;
+  }
+  posUnwrapped+=(uint32_t)(raw-posLastRaw); // unwrap 32-bit (7)
+  posLastRaw=raw;
+  uint64_t driverFrames=posUnwrapped-posBaselineUnwrapped;
+  uint64_t delivered=frameCounter.load(std::memory_order_acquire);
+  // (3) pending/processing chua vao frameCounter + suc chua buffer
+  // dang xep hang (current-fill khong doc duoc, tinh ca suc chua
+  // la can tren nen dropped la can duoi, khong bao gia).
+  uint64_t pending=0; int nCh=config.inputChannelCount>0?config.inputChannelCount:1;
+  for(int i=0;i<numBuffers;++i){
+   int st=inState[i].load(std::memory_order_acquire);
+   if(st==2||st==3) pending+=inHdr[i].dwBytesRecorded/(DWORD)(nCh*2);
+  }
+  uint64_t queuedCap=(uint64_t)queuedInCount()*(uint64_t)framesPerBuffer;
+  uint64_t accounted=delivered+pending+queuedCap;
+  if(driverFrames<=accounted+(uint64_t)framesPerBuffer/2) return;
+  uint64_t dropped=driverFrames-accounted;
+  // Ap dropped sau khi pending lien tuc xu ly het (drainIn), khong
+  // nhay frameCounter truoc du lieu pending (3).
+  pendingDroppedFrames.fetch_add(dropped,std::memory_order_relaxed);
+  posBaselineUnwrapped+=dropped; // khong dem lai cung dropped
+  uint64_t now=(uint64_t)GetTickCount64();
+  if(now-lastPosXrunMs.load(std::memory_order_relaxed)>100){
+   lastPosXrunMs.store(now,std::memory_order_relaxed);
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   setStatus(U("WinMM bỏ mẫu: worker/driver trễ hơn tổng đệm, ước tính mất ít nhất ")
+             +juce::String((int64_t)dropped)
+             +U(" frame (gap đã đánh dấu) — tăng bộ đệm nếu lặp lại"));
+  }
+ }
+
+ bool drainOut(){
+  bool any=false;
+  uint32_t code=0;
+  while(outRing.pop(code)){
+   any=true;
+   uint32_t idx=code&0xFFu,gen=(code>>8)&0xFFFFFFu;
+   if(idx<(uint32_t)numBuffers) outEventQueued[idx].store(false,std::memory_order_release);
+   if(idx<(uint32_t)numBuffers
+      &&gen==(generation.load(std::memory_order_acquire)&0xFFFFFFu)
+      &&!(outHdr[idx].dwFlags&WHDR_INQUEUE))
+    outInUse[idx].store(false,std::memory_order_release);
+  }
+  return any;
+ }
+ bool drainIn(){ return drainInSlice(numBuffers); }
+ // (3) Drain theo lat: workerLoop xen checkDriverPosition/watchdog
+ // giua cac lat, drain dai khong lam doi gap/position/watchdog.
+ bool drainInSlice(int maxBuffers){
+  bool any=false; int done=0; uint32_t code=0;
+  while(done<maxBuffers&&inRing.pop(code)){
+   any=true; ++done;
+   uint32_t idx=code&0xFFu; uint32_t gen=(code>>8)&0xFFFFFFu;
+   if(idx>=(uint32_t)numBuffers) continue;
+   inEventQueued[idx].store(false,std::memory_order_release);
+   if(gen!=(generation.load(std::memory_order_acquire)&0xFFFFFFu)
+      ||!accepting.load(std::memory_order_acquire)
+      ||!running.load(std::memory_order_acquire)){
+    if(inState[idx].load(std::memory_order_acquire)==2)
+     inState[idx].store(0,std::memory_order_release);
+    continue;
+   }
+   stallGapReported.store(false,std::memory_order_release);
+   inState[idx].store(3,std::memory_order_release);
+   inStateSinceMs[idx].store((uint64_t)timeGetTime(),std::memory_order_relaxed);
+   processBuffer((int)idx);
+   if(accepting.load(std::memory_order_acquire)
+      &&running.load(std::memory_order_acquire)
+      &&!lostFlag.load(std::memory_order_acquire)&&inHandle){
+    if(queueInBuffer((int)idx)) noteIoOk(true);
+    else{ inState[idx].store(0,std::memory_order_release);
+          noteIoError("waveInAddBuffer",true); }
+   }else inState[idx].store(0,std::memory_order_release);
+   // Pending lien tuc het: ap exhaustion/dropped vao gap ke tiep (3).
+   if(inRing.isEmpty()){
+    uint64_t dropped=pendingDroppedFrames.exchange(0,std::memory_order_acq_rel);
+    if(dropped>0) frameCounter.fetch_add(dropped,std::memory_order_relaxed);
+    if(dropped>0||exhaustionGap.exchange(false,std::memory_order_acq_rel))
+     gapPending.store(true,std::memory_order_release);
+   }
+  }
+  return any;
+ }
+ void watchdog(){
+  if(!running.load(std::memory_order_acquire)) return;
+  uint64_t now=(uint64_t)GetTickCount64();
+  if(now-lastWatchdogMs.load(std::memory_order_relaxed)<500) return;
+  lastWatchdogMs.store(now,std::memory_order_relaxed);
+  reconcileBuffers();  // (4)
+  retryStrandedIn();   // N2
+  // N1: khong callback thu qua lau du dang chay (driver dung/worker
+  // ket) thi gap+xrun mot lan cho dot dung, khong im lang.
+  {
+   uint32_t last=lastInCallbackMs32.load(std::memory_order_relaxed);
+   uint32_t now32=(uint32_t)timeGetTime();
+   uint64_t totalMs=config.sampleRate>0
+    ?(uint64_t)numBuffers*(uint64_t)framesPerBuffer*1000
+      /(uint64_t)config.sampleRate:0;
+   uint64_t threshold=totalMs*3>250?totalMs*3:250;
+   if(last!=0&&(uint32_t)(now32-last)>threshold
+      &&!stallGapReported.exchange(true)){
+    xrunCount.fetch_add(1,std::memory_order_relaxed);
+    gapPending.store(true,std::memory_order_release);
+   }
+  }
+  bool gone=false;
+  WAVEINCAPSW ic{};
+  if(inId>=waveInGetNumDevs()
+     ||waveInGetDevCapsW(inId,&ic,sizeof(ic))!=MMSYSERR_NOERROR
+     ||winMmIdentity(ic.wMid,ic.wPid,juce::String(ic.szPname))!=expectedInIdentity)
+   gone=true;
+  WAVEOUTCAPSW oc{};
+  if(!gone&&(outId>=waveOutGetNumDevs()
+     ||waveOutGetDevCapsW(outId,&oc,sizeof(oc))!=MMSYSERR_NOERROR
+     ||winMmIdentity(oc.wMid,oc.wPid,juce::String(oc.szPname))!=expectedOutIdentity))
+   gone=true;
+  // Index doi khi cam/rut thiet bi khac cung lam identity tai index
+  // lech va watchdog bao mat: bao thu, khong doan thiet bi con dung.
+  if(gone&&!lostFlag.load(std::memory_order_acquire)
+     &&!lostFlag.exchange(true)){
+   gapPending.store(true,std::memory_order_release);
+   setStatus(U("WinMM mất thiết bị: thiết bị tại index thu/phát đã biến mất "
+               "hoặc đổi (cắm/rút USB) — mở lại thiết bị"));
+  }
+ }
+ void workerLoop(){
+  while(!workerStop.load(std::memory_order_acquire)){
+   if(wakeEvent) WaitForSingleObject(wakeEvent,100);
+   else Sleep(10);
+   // (1) workerBusy phu TOAN BO iteration: drainOut/drainIn/
+   // checkDriverPosition/watchdog/reconcile. stop/close cho
+   // workerBusy==0 moi coi quiescent, worker cu khong ghi state
+   // run moi sau stop/start.
+   workerBusy.fetch_add(1,std::memory_order_acq_rel);
+   for(;;){
+    bool any=drainOut();
+    any=drainInSlice(2)||any;      // lat 2 buffer (3)
+    checkDriverPosition();
+    watchdog();
+    if(!any&&inRing.isEmpty()&&outRing.isEmpty()) break;
+    if(workerStop.load(std::memory_order_acquire)) break;
+   }
+   if(wakeEvent) ResetEvent(wakeEvent);
+   for(;;){
+    bool any=drainOut();
+    any=drainInSlice(2)||any;
+    checkDriverPosition();
+    watchdog();
+    if(!any&&inRing.isEmpty()&&outRing.isEmpty()) break;
+    if(workerStop.load(std::memory_order_acquire)) break;
+   }
+   workerBusy.fetch_sub(1,std::memory_order_acq_rel);
+  }
+  workerDone.store(true,std::memory_order_release);
+ }
+
+ void processBuffer(int inIdx){
+  uint32_t procGen=generation.load(std::memory_order_acquire)&0xFFFFFFu;
+  WAVEHDR* hdr=&inHdr[inIdx];
+  int nCh=config.inputChannelCount; // 1..2, da chan o open, khong giam im lang
+  int frames=(int)(hdr->dwBytesRecorded/(DWORD)(nCh*2));
+  if(frames<=0) return;
+  if(frames>framesPerBuffer){
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+   frameCounter.fetch_add((uint64_t)frames,std::memory_order_relaxed);
+   return;
+  }
+  auto* src=(int16_t*)hdr->lpData;
+  for(int c=0;c<nCh;++c)
+   std::fill(insBuf[c].begin(),insBuf[c].begin()+frames,0.0f);
+  std::fill(outL.begin(),outL.begin()+frames,0.0f);
+  std::fill(outR.begin(),outR.begin()+frames,0.0f);
+  for(int i=0;i<frames;++i)
+   for(int c=0;c<nCh;++c)
+    insBuf[c][(size_t)i]=src[i*nCh+c]/32768.0f;
+  bool gap=gapPending.exchange(false,std::memory_order_acq_rel);
+  double ts=(double)frameCounter.fetch_add((uint64_t)frames,
+                                           std::memory_order_relaxed)
+            /(double)config.sampleRate;
+  if(callbackMulti){
+   const float* ptrs[8];
+   for(int c=0;c<nCh;++c) ptrs[c]=insBuf[c].data();
+   callbackMulti(ptrs,nCh,outL.data(),outR.data(),frames,ts,gap);
+  }else if(callback){
+   callback(insBuf[0].data(),nCh>1?insBuf[1].data():zeroR.data(),
+            outL.data(),outR.data(),frames,ts,nCh,gap);
+  }
+  drainOut(); // giai phong buffer phat da xong truoc khi chon
+  recoverStrandedOut();
+  int idx=-1;
+  for(int t=0;t<numBuffers;++t){
+   int cand=outIndex.fetch_add(1,std::memory_order_relaxed)%numBuffers;
+   // N3: khong bao gio dung lai header con WHDR_INQUEUE.
+   if(outHdr[cand].dwFlags&WHDR_INQUEUE) continue;
+   if(!outInUse[cand].exchange(true,std::memory_order_acq_rel)){
+    idx=cand;
+    break;
+   }
+  }
+  if(idx<0){
+   // Moi buffer phat chua xong/con INQUEUE: mat mot block phat that.
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+   return;
+  }
+  auto& dst=outData[idx];
+  for(int i=0;i<frames;++i){
+   // Sanitize finite truoc cast int16: NaN/inf -> 0, kep [-1,1];
+   // cast thang NaN sang int la UB.
+   float l=juce::jlimit(-1.0f,1.0f,sanitizeSample(outL[(size_t)i]));
+   float r=juce::jlimit(-1.0f,1.0f,sanitizeSample(outR[(size_t)i]));
+   dst[(size_t)i*2]=(int16_t)juce::jlimit(-32768,32767,(int)(l*32767.0f));
+   dst[(size_t)i*2+1]=(int16_t)juce::jlimit(-32768,32767,(int)(r*32767.0f));
+  }
+  outHdr[idx].dwBufferLength=(DWORD)(frames*4);
+  // (6) Recheck sau DSP, truoc waveOutWrite: stop/close/lost/
+  // generation doi trong luc DSP thi khong ghi block cu.
+  if(!running.load(std::memory_order_acquire)
+     ||!accepting.load(std::memory_order_acquire)
+     ||lostFlag.load(std::memory_order_acquire)
+     ||procGen!=(generation.load(std::memory_order_acquire)&0xFFFFFFu)){
+   outInUse[idx].store(false,std::memory_order_release);
+   gapPending.store(true,std::memory_order_release);
+   return;
+  }
+  outSubmitGen[idx].store(procGen,std::memory_order_release);
+  outEventQueued[idx].store(false,std::memory_order_release);
+  outSubmitMs[idx].store((uint64_t)timeGetTime(),std::memory_order_relaxed);
+  if(!outHandle
+     ||waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){
+   outInUse[idx].store(false,std::memory_order_release);
+   noteIoError("waveOutWrite",false);
+  }else{
+   noteIoOk(false);
+  }
+ }
+
+ bool waitQuiescent(int timeoutMs){
+  for(int waited=0;;waited+=1){
+   if(inFlight.load(std::memory_order_acquire)==0
+      &&workerBusy.load(std::memory_order_acquire)==0
+      &&inRing.isEmpty()&&outRing.isEmpty())
+    return true;
+   if(waited>=timeoutMs) return false;
+   Sleep(1);
+  }
+ }
+ bool waitInFlightZero(int timeoutMs){
+  for(int waited=0;;waited+=1){
+   if(inFlight.load(std::memory_order_acquire)==0) return true;
+   if(waited>=timeoutMs) return false;
+   Sleep(1);
+  }
+ }
+
+ // N4: doi chieu caps tai index voi identity/ten/kenh da khai.
+ bool capsStillMatch() const{
+  WAVEINCAPSW ic{};
+  if(inId>=waveInGetNumDevs()
+     ||waveInGetDevCapsW(inId,&ic,sizeof(ic))!=MMSYSERR_NOERROR
+     ||winMmIdentity(ic.wMid,ic.wPid,juce::String(ic.szPname))!=expectedInIdentity
+     ||juce::String(ic.szPname)!=expectedInName
+     ||(int)ic.wChannels!=config.input.inputChannels)
+   return false;
+  WAVEOUTCAPSW oc{};
+  if(outId>=waveOutGetNumDevs()
+     ||waveOutGetDevCapsW(outId,&oc,sizeof(oc))!=MMSYSERR_NOERROR
+     ||winMmIdentity(oc.wMid,oc.wPid,juce::String(oc.szPname))!=expectedOutIdentity
+     ||juce::String(oc.szPname)!=expectedOutName
+     ||(int)oc.wChannels!=config.output.outputChannels)
+   return false;
+  return true;
+ }
+ // N3: epoch moi + ghi lai dwUser moi header. Chi goi khi quiescent
+ // (start sau stop da cho ring/inFlight rong, hoac open chua chay).
+ uint32_t bumpEpoch(){
+  // (2) KHONG ghi de dwUser: submit-epoch tung buffer giu epoch luc
+  // submit, callback cu doc dung epoch cu va bi tu choi.
+  uint32_t gen=(generation.fetch_add(1,std::memory_order_acq_rel)+1)&0xFFFFFFu;
+  if(gen==0) gen=(generation.fetch_add(1,std::memory_order_acq_rel)+1)&0xFFFFFFu;
+  return gen;
+ }
+
+ juce::Result startInternal(){
+  if(std::this_thread::get_id()==workerId&&workerId!=std::thread::id())
+   return juce::Result::fail(U("WinMM start() từ callback audio — không hỗ trợ"));
+  std::lock_guard<std::mutex> lifecycle(lifecycleMutex);
+  return startLocked();
+ }
+ juce::Result startLocked(){
+  if(running.load(std::memory_order_acquire))
+   return juce::Result::fail(U("WinMM đang chạy — dừng trước khi chạy lại"));
+  if(!opened.load(std::memory_order_acquire)||!inHandle||!outHandle)
+   return juce::Result::fail(U("WinMM chưa mở"));
+  if(workerDone.load(std::memory_order_acquire))
+   return juce::Result::fail(U("WinMM worker đã dừng — mở lại thiết bị"));
+  if(inFlight.load(std::memory_order_acquire)>0)
+   return juce::Result::fail(U("WinMM callback cũ chưa xong — chờ rồi chạy lại"));
+  if(!inRing.isEmpty()||!outRing.isEmpty()
+     ||workerBusy.load(std::memory_order_acquire)>0)
+   return juce::Result::fail(U("WinMM hàng đợi cũ chưa rỗng — chờ rồi chạy lại"));
+  // N4: lost latch toi dong/mo lai. Start lai tren handle/index cu
+  // KHONG xoa lost/xrun/gap; caps lech cung giu lost.
+  if(lostFlag.load(std::memory_order_acquire))
+   return juce::Result::fail(U("WinMM đã mất thiết bị (deviceLost chốt) — "
+                               "đóng rồi mở lại thiết bị, Start lại không xóa cờ mất"));
+  if(!capsStillMatch()){
+   lostFlag.store(true,std::memory_order_release);
+   gapPending.store(true,std::memory_order_release);
+   setStatus(U("WinMM mất thiết bị: caps tại index thu/phát đã đổi "
+               "(cắm/rút USB) — đóng/mở lại thiết bị"));
+   return juce::Result::fail(U("WinMM thiết bị tại index đã đổi — "
+                               "đóng/mở lại thiết bị, không Start trên index cũ"));
+  }
+  // N3: buffer phat cu con INQUEUE thi reset + cho, van con thi chan
+  // start, khong dung lai header INQUEUE.
+  for(auto& h:outHdr){
+   if(h.dwFlags&WHDR_INQUEUE){
+    waveOutReset(outHandle);
+    waitInFlightZero(1000);
+    break;
+   }
+  }
+  for(auto& h:outHdr)
+   if(h.dwFlags&WHDR_INQUEUE)
+    return juce::Result::fail(U("WinMM buffer phát cũ còn xếp hàng (INQUEUE) — "
+                                "chờ/đóng-mở lại, không dùng lại header"));
+  // Buffer thu con INQUEUE tu luot cu mang submit-epoch cu: reset
+  // tra ve roi xep lai epoch moi, khong de completion bi tu choi
+  // roi mat buffer (2). Van INQUEUE sau reset thi chan start.
+  bool anyInQueued=false;
+  for(auto& h:inHdr) if(h.dwFlags&WHDR_INQUEUE) anyInQueued=true;
+  if(anyInQueued){
+   waveInReset(inHandle);
+   waitInFlightZero(1000);
+   for(auto& h:inHdr)
+    if(h.dwFlags&WHDR_INQUEUE)
+     return juce::Result::fail(U("WinMM buffer thu cũ còn xếp hàng (INQUEUE) — chờ/đóng-mở lại"));
+   for(int i=0;i<numBuffers;++i) inState[i].store(0,std::memory_order_release);
+  }
+  bumpEpoch(); // callback epoch cu khong lot luot nay
+  // Gap: luot chay sau timestamp reset ve 0 la dut quang that, giu
+  // gapPending cho block dau; khong xoa gap/lost vo dieu kien (N4).
+  if(startedOnce.load(std::memory_order_acquire))
+   gapPending.store(true,std::memory_order_release);
+  xrunCount.store(0,std::memory_order_release);
+  consecutiveInErrors.store(0,std::memory_order_relaxed);
+  consecutiveOutErrors.store(0,std::memory_order_relaxed);
+  stallGapReported.store(false,std::memory_order_release);
+  int queued=0;
+  for(int i=0;i<numBuffers;++i){
+   auto& h=inHdr[i];
+   if(h.dwFlags&WHDR_PREPARED){
+    if(queueInBuffer(i)){
+     ++queued;
+    }else{
+     inState[i].store(0,std::memory_order_release);
+     xrunCount.fetch_add(1,std::memory_order_relaxed);
+     gapPending.store(true,std::memory_order_release);
+    }
+   }else{
+    inState[i].store(0,std::memory_order_release);
+   }
+  }
+  if(queued==0)
+   return juce::Result::fail(U("WinMM không còn buffer thu xếp được — mở lại thiết bị"));
+  if(queued<numBuffers)
+   gapPending.store(true,std::memory_order_release);
+  for(auto& f:outInUse) f.store(false,std::memory_order_release);
+  outIndex.store(0,std::memory_order_release);
+  frameCounter.store(0,std::memory_order_release);
+  lastInCallbackMs32.store((uint32_t)timeGetTime(),std::memory_order_relaxed);
+  exhaustionGap.store(false,std::memory_order_release);
+  exhaustionReported.store(false,std::memory_order_release);
+  pendingDroppedFrames.store(0,std::memory_order_release);
+  closedClean.store(false,std::memory_order_release);
+  lastPosXrunMs.store(0,std::memory_order_relaxed);
+  {
+   uint32_t pos=0; UINT unit=0;
+   bool ok=driverPositionFrames(pos,unit);
+   posUnit=unit; posLastRaw=pos; posUnwrapped=pos;
+   posBaselineUnwrapped=pos;
+   posBaseline.store(pos,std::memory_order_release);
+   posBaselineValid.store(ok,std::memory_order_release);
+  }
+  lastWatchdogMs.store((uint64_t)GetTickCount64(),std::memory_order_relaxed);
+  running.store(true,std::memory_order_release);
+  accepting.store(true,std::memory_order_release);
+  if(waveInStart(inHandle)!=MMSYSERR_NOERROR){
+   accepting.store(false,std::memory_order_release);
+   running.store(false,std::memory_order_release);
+   bumpEpoch();
+   return juce::Result::fail(U("WinMM Start lỗi"));
+  }
+  startedOnce.store(true,std::memory_order_release);
+  return juce::Result::ok();
+ }
+
+ void stopInternal(){
+  if(std::this_thread::get_id()==workerId&&workerId!=std::thread::id()){
+   // stop() tu trong callback DSP (worker) khong the cho chinh minh;
+   // chi ha co + dung thu, lan stop/close tu thread ngoai se don not.
+   running.store(false,std::memory_order_release);
+   accepting.store(false,std::memory_order_release);
+   generation.fetch_add(1,std::memory_order_acq_rel);
+   if(inHandle) waveInStop(inHandle);
+   if(outHandle) waveOutReset(outHandle); // (6) stop tu worker reset output
+   return;
+  }
+  std::lock_guard<std::mutex> lifecycle(lifecycleMutex);
+  stopLocked();
+ }
+ void stopLocked(){
+  bool wasRunning=running.exchange(false,std::memory_order_acq_rel);
+  accepting.store(false,std::memory_order_release);
+  generation.fetch_add(1,std::memory_order_acq_rel); // N3: callback cu het epoch
+  if(inHandle) waveInStop(inHandle);
+  if(outHandle) waveOutReset(outHandle);
+  if(!waitQuiescent(drainTimeoutMs)){
+   lostFlag.store(true,std::memory_order_release);
+   setStatus(U("WinMM dừng bị kẹt: callback/worker chưa xong sau ")
+             +juce::String(drainTimeoutMs)
+             +U(" ms — giữ nguyên trạng thái, không hủy khi còn callback"));
+  }
+  // Diet block phat worker co the vua ghi trong luc stop.
+  if(outHandle) waveOutReset(outHandle);
+  (void)wasRunning;
+ }
+
+ // Tra true neu don sach; false neu ket (backend leak State, khong
+ // unprepare/close khi worker/callback con cham vao buffer).
+ bool closeInternal(){
+  if(std::this_thread::get_id()==workerId&&workerId!=std::thread::id()){
+   // close() tu trong callback DSP (worker): khong join chinh minh
+   // duoc; ha co, dung thu, bao ket de backend leak State an toan.
+   accepting.store(false,std::memory_order_release);
+   running.store(false,std::memory_order_release);
+   generation.fetch_add(1,std::memory_order_acq_rel);
+   if(inHandle) waveInStop(inHandle);
+   closeAborted.store(true,std::memory_order_release);
+   lostFlag.store(true,std::memory_order_release);
+   setStatus(U("WinMM close() gọi từ callback audio — không hỗ trợ, "
+               "giữ trạng thái, đóng lại từ thread ngoài để thử lại"));
+   return false;
+  }
+  std::lock_guard<std::mutex> lifecycle(lifecycleMutex);
+  return closeLocked();
+ }
+ // N5: close ket KHONG latch vinh vien: moi lan goi lai thu lai tu
+ // trang thai hien tai (worker detached xong/inFlight ve 0 thi don
+ // tiep duoc). Chi backend moi quyet leak khi bo State (mo thiet bi
+ // khac/destructor), va khi leak giu lost/xrun qua weak_ptr.
+ bool closeLocked(){
+  if(!opened.load(std::memory_order_acquire)&&!inHandle&&!outHandle
+     &&(workerDone.load(std::memory_order_acquire)||!worker.joinable())
+     &&!closeAborted.load(std::memory_order_acquire))
+   return true; // da dong sach truoc do
+  closeAborted.store(false,std::memory_order_release);
+  generation.fetch_add(1,std::memory_order_acq_rel);
+  stopLocked();
+  workerStop.store(true,std::memory_order_release);
+  if(wakeEvent) SetEvent(wakeEvent);
+  bool workerFinished=workerDone.load(std::memory_order_acquire);
+  if(worker.joinable()||workerDetached){
+   for(int waited=0;!workerDone.load(std::memory_order_acquire);++waited){
+    if(waited>=drainTimeoutMs){ workerFinished=false; break; }
+    Sleep(1);
+   }
+   workerFinished=workerDone.load(std::memory_order_acquire);
+   if(workerFinished&&worker.joinable()) worker.join();
+   else if(worker.joinable()){ worker.detach(); workerDetached=true; }
+  }else{
+   workerFinished=true;
+  }
+  if(!workerFinished||!waitInFlightZero(drainTimeoutMs)){
+   closeAborted.store(true,std::memory_order_release);
+   lostFlag.store(true,std::memory_order_release);
+   setStatus(U("WinMM đóng bị kẹt: worker/callback chưa xong — "
+               "giữ trạng thái, thread/handle/thiết bị cũ còn bị chiếm — gọi đóng lại để thử lại khi đã xong, không unprepare/close"));
+   return false;
+  }
+  if(inHandle){
+   waveInReset(inHandle); // tra buffer dang xep, callback muon bi bo
+   if(!waitInFlightZero(1000)){
+    closeAborted.store(true,std::memory_order_release);
+    lostFlag.store(true,std::memory_order_release);
+    setStatus(U("WinMM đóng bị kẹt sau waveInReset — giữ trạng thái, thread/handle còn bị chiếm — gọi đóng lại để thử lại, "
+                "không unprepare/close"));
+    return false;
+   }
+   for(auto& h:inHdr)
+    if(h.dwFlags&WHDR_PREPARED)
+     waveInUnprepareHeader(inHandle,&h,sizeof(WAVEHDR));
+   waveInClose(inHandle);
+   inHandle=nullptr;
+  }
+  if(outHandle){
+   waveOutReset(outHandle);
+   if(!waitInFlightZero(1000)){
+    closeAborted.store(true,std::memory_order_release);
+    lostFlag.store(true,std::memory_order_release);
+    setStatus(U("WinMM đóng bị kẹt sau waveOutReset — giữ trạng thái, thread/handle còn bị chiếm — gọi đóng lại để thử lại, "
+                "không unprepare/close"));
+    return false;
+   }
+   for(auto& h:outHdr)
+    if(h.dwFlags&WHDR_PREPARED)
+     waveOutUnprepareHeader(outHandle,&h,sizeof(WAVEHDR));
+   waveOutClose(outHandle);
+   outHandle=nullptr;
+  }
+  opened.store(false,std::memory_order_release);
+  closeAborted.store(false,std::memory_order_release);
+  closedClean.store(true,std::memory_order_release);
+  setStatus(U("WinMM đã đóng"));
+  return true;
+ }
+};
+
+// Doi chieu caps tai index voi cau hinh da khai. Lech identity/ten/
+// kenh = index da doi (cam/rut) hoac cau hinh cu: loi ro, khong mo.
+juce::Result checkCapsMatch(const StreamConfig& cfg,UINT inId,UINT outId){
+ WAVEINCAPSW ic{};
+ if(inId>=waveInGetNumDevs()
+    ||waveInGetDevCapsW(inId,&ic,sizeof(ic))!=MMSYSERR_NOERROR)
+  return juce::Result::fail(U("WinMM thiết bị thu tại index ")
+                            +juce::String((int)inId)
+                            +U(" không còn — Làm mới rồi chọn lại I-O"));
+ WAVEOUTCAPSW oc{};
+ if(outId>=waveOutGetNumDevs()
+    ||waveOutGetDevCapsW(outId,&oc,sizeof(oc))!=MMSYSERR_NOERROR)
+  return juce::Result::fail(U("WinMM thiết bị phát tại index ")
+                            +juce::String((int)outId)
+                            +U(" không còn — Làm mới rồi chọn lại I-O"));
+ juce::String inName(ic.szPname),outName(oc.szPname);
+ juce::String inIdentity=winMmIdentity(ic.wMid,ic.wPid,inName);
+ juce::String outIdentity=winMmIdentity(oc.wMid,oc.wPid,outName);
+ if(cfg.input.identity.isEmpty()||cfg.output.identity.isEmpty())
+  return juce::Result::fail(U("WinMM cấu hình chưa có identity thiết bị — "
+                              "Làm mới rồi chọn lại I-O, không mở theo index trần"));
+ if(cfg.input.identity!=inIdentity||cfg.input.name!=inName
+    ||cfg.input.inputChannels!=(int)ic.wChannels)
+  return juce::Result::fail(U("Chặn WinMM: thiết bị thu tại index đã đổi "
+                              "(cắm/rút làm đổi index) — khai: ")+cfg.input.name
+                            +U(" / tại index: ")+inName
+                            +U(" — Làm mới rồi chọn lại I-O, không mở nhầm"));
+ if(cfg.output.identity!=outIdentity||cfg.output.name!=outName
+    ||cfg.output.outputChannels!=(int)oc.wChannels)
+  return juce::Result::fail(U("Chặn WinMM: thiết bị phát tại index đã đổi "
+                              "(cắm/rút làm đổi index) — khai: ")+cfg.output.name
+                            +U(" / tại index: ")+outName
+                            +U(" — Làm mới rồi chọn lại I-O, không mở nhầm"));
+ return juce::Result::ok();
+}
+} // namespace
+
+class WinMmBackend final:public IAudioBackend{
+public:
+ ~WinMmBackend() override{
+  close();
+  if(snapshotState()) leakState();
+ }
+ BackendKind kind() const override{ return BackendKind::WinMM; }
+ std::vector<DeviceInfo> listDevices() override{
+  std::vector<DeviceInfo> out;
+  for(UINT i=0;i<waveInGetNumDevs();++i){
+   WAVEINCAPSW c{};
+   if(waveInGetDevCapsW(i,&c,sizeof(c))!=MMSYSERR_NOERROR) continue;
+   DeviceInfo d;
+   d.backend=kind();
+   d.id="winmm-in:"+juce::String((int)i);
+   d.name=juce::String(c.szPname);
+   d.identity=winMmIdentity(c.wMid,c.wPid,d.name);
+   d.inputChannels=(int)c.wChannels; // kenh that caps bao, khong cat
+   d.sampleRates.clear();
+   if(c.dwFormats&WAVE_FORMAT_4S16) d.sampleRates.push_back(44100);
+   if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
+   if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
+   d.note=(d.inputChannels==0?U("WinMM không đọc được kênh vào")
+          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate")
+            :U("Thu WinMM, rate dwFormats chỉ chứng minh stereo 16-bit")))
+          +U(" | index có thể đổi khi cắm/rút, identity chỉ là model "
+             "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc"
+             " | WinMM chỉ chứng minh In1/In2, In3-In8 cần ASIO");
+   out.push_back(d);
+  }
+  for(UINT i=0;i<waveOutGetNumDevs();++i){
+   WAVEOUTCAPSW c{};
+   if(waveOutGetDevCapsW(i,&c,sizeof(c))!=MMSYSERR_NOERROR) continue;
+   DeviceInfo d;
+   d.backend=kind();
+   d.id="winmm-out:"+juce::String((int)i);
+   d.name=juce::String(c.szPname);
+   d.identity=winMmIdentity(c.wMid,c.wPid,d.name);
+   d.outputChannels=(int)c.wChannels;
+   d.sampleRates.clear();
+   if(c.dwFormats&WAVE_FORMAT_4S16) d.sampleRates.push_back(44100);
+   if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
+   if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
+   d.note=(d.outputChannels==0?U("WinMM không đọc được kênh ra")
+          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate")
+            :U("Phát WinMM stereo Out1/Out2, rate dwFormats chỉ chứng minh stereo 16-bit")))
+          +U(" | index có thể đổi khi cắm/rút, identity chỉ là model "
+             "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc");
+   out.push_back(d);
+  }
+  return out;
+ }
+ juce::Result openMulti(const StreamConfig& cfg,AudioCallbackMulti cb) override{
+  if(!cb) return juce::Result::fail(U("WinMM openMulti: chưa có callback đa kênh"));
+  return openInternal(cfg,nullptr,std::move(cb));
+ }
+ juce::Result open(const StreamConfig& cfg,AudioCallback cb) override{
+  if(!cb) return juce::Result::fail(U("WinMM open: chưa có callback"));
+  return openInternal(cfg,std::move(cb),nullptr);
+ }
+ juce::Result start() override{
+  auto st=snapshotState();
+  if(!st) return juce::Result::fail(U("WinMM chưa mở"));
+  return st->startInternal();
+ }
+ void stop() override{ if(auto st=snapshotState()) st->stopInternal(); }
+ void close() override{
+  auto st=snapshotState(); if(!st) return;
+  if(st->closeInternal()){
+   std::lock_guard<std::mutex> lock(backendMutex);
+   if(state==st){ state.reset(); lastStatus=U("WinMM đã đóng"); }
+  }else{
+   std::lock_guard<std::mutex> lock(backendMutex);
+   if(state==st) lastStatus=st->status();
+  }
+ }
+ juce::String status() const override{
+  std::shared_ptr<WinMmState> st; juce::String base;
+  std::vector<LeakRecord> leaks;
+  { std::lock_guard<std::mutex> lock(backendMutex);
+    st=state; base=lastStatus; leaks=leakHistory; }
+  juce::String out=st?st->status():base;
+  // (5) Lich su leak tach khoi trang thai hien tai, ke ca nhieu leak.
+  for(size_t i=0;i<leaks.size();++i){
+   auto& r=leaks[i];
+   uint64_t x=r.xruns; bool lost=r.lost;
+   if(auto alive=r.weak.lock()){
+    x=alive->xrunCount.load(std::memory_order_acquire);
+    lost=alive->lostFlag.load(std::memory_order_acquire);
+   }
+   out+=U(" | leak cũ #")+juce::String((int)i+1)
+       +U(": xrun ")+juce::String((int64_t)x)
+       +(lost?U(", đã mất thiết bị"):U(""))
+       +U(" (lịch sử, không phải thiết bị hiện tại)");
+  }
+  return out;
+ }
+ int latencyFrames() const override{
+  auto st=snapshotState(); return st?st->latencyFrames():0;
+ }
+ uint64_t xruns() const override{
+  // (5) Chi xrun thiet bi hien tai; leak cu nam trong status lich su.
+  auto st=snapshotState();
+  return st?st->xrunCount.load(std::memory_order_acquire):0;
+ }
+ bool deviceLost() const override{
+  auto st=snapshotState();
+  return st?st->lostFlag.load(std::memory_order_acquire):false;
+ }
+private:
+ struct LeakRecord{
+  std::weak_ptr<WinMmState> weak;
+  uint64_t xruns=0; bool lost=false;
+ };
+ std::shared_ptr<WinMmState> snapshotState() const{
+  std::lock_guard<std::mutex> lock(backendMutex); return state;
+ }
+ bool calledFromWorker() const{
+  auto id=std::this_thread::get_id();
+  std::lock_guard<std::mutex> lock(backendMutex);
+  if(state&&state->workerId==id) return true;
+  for(auto& r:leakHistory)
+   if(auto a=r.weak.lock();a&&a->workerId==id) return true;
+  return false;
+ }
+ // N5: leak co chu y mot shared_ptr giu State song mai (callback
+ // muon con cham vao), nhung backend giu weak_ptr + snapshot de
+ // status/xruns/deviceLost van that sau leak, khong 0/false gia.
+ void leakState(){
+  std::shared_ptr<WinMmState> st;
+  { std::lock_guard<std::mutex> lock(backendMutex); st=state; state.reset(); }
+  if(!st) return;
+  LeakRecord r; r.weak=st;
+  r.xruns=st->xrunCount.load(std::memory_order_acquire);
+  r.lost=st->lostFlag.load(std::memory_order_acquire);
+  { std::lock_guard<std::mutex> lock(backendMutex);
+    leakHistory.push_back(r);
+    lastStatus=U("WinMM trạng thái cũ đã leak có chủ ý: thread/handle/"
+                 "thiết bị cũ có thể vẫn bị chiếm tới khi tiến trình kết thúc");
+  }
+  (void)new std::shared_ptr<WinMmState>(st); // giu State song mai (2/5)
+ }
+ juce::Result openInternal(const StreamConfig& cfg,AudioCallback cb,
+                           AudioCallbackMulti cbMulti){
+  if(calledFromWorker()) // (6) open/openMulti tu worker bi chan
+   return juce::Result::fail(U("WinMM open() từ callback audio — không hỗ trợ"));
+  // Chan kenh/buffer TRUOC khi dong stream cu, khong giam/nang im lang.
+  if(cfg.inputChannelCount>2)
+   return juce::Result::fail(U("Chặn WinMM: yêu cầu In1..In")
+                             +juce::String(cfg.inputChannelCount)
+                             +U(" nhưng WinMM chưa chứng minh In3-In8, cần ASIO"
+                                " — không cắt kênh im lặng"));
+  if(cfg.inputChannelCount<1)
+   return juce::Result::fail(U("WinMM số kênh vào yêu cầu không hợp lệ: ")
+                             +juce::String(cfg.inputChannelCount));
+  if(cfg.input.inputChannels<=0)
+   return juce::Result::fail(U("WinMM chưa xác lập số kênh vào thật: ")
+                             +cfg.input.name);
+  if(cfg.inputChannelCount>cfg.input.inputChannels)
+   return juce::Result::fail(U("Chặn WinMM: yêu cầu ")
+                             +juce::String(cfg.inputChannelCount)
+                             +U(" kênh vào nhưng thiết bị thu chỉ có ")
+                             +juce::String(cfg.input.inputChannels)
+                             +U(" kênh thật: ")+cfg.input.name);
+  if(cfg.pairStart!=0)
+   return juce::Result::fail(U("Chặn WinMM: chỉ chứng minh In1/In2 "
+                               "(pairStart phải 0), cặp kênh khác cần ASIO"));
+  if(cfg.output.outputChannels<2)
+   return juce::Result::fail(U("Chặn WinMM: thiết bị phát không phải stereo "
+                               "Out1/Out2: ")+cfg.output.name);
+  if(cfg.bufferFrames<64||cfg.bufferFrames>8192
+     ||(cfg.bufferFrames&(cfg.bufferFrames-1))!=0)
+   return juce::Result::fail(U("WinMM bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
+                             +juce::String(cfg.bufferFrames)
+                             +U(" — không tự nâng đệm im lặng"));
+  UINT inId=0,outId=0;
+  if(!parseWinMmId(cfg.input.id,"winmm-in:",waveInGetNumDevs(),inId)
+     ||!parseWinMmId(cfg.output.id,"winmm-out:",waveOutGetNumDevs(),outId))
+   return juce::Result::fail(U("WinMM ID thiết bị không hợp lệ — Làm mới rồi chọn lại I-O"));
+  if(auto r=checkCapsMatch(cfg,inId,outId);r.failed()) return r;
+
+  close(); // thu dong sach/retry dong ket truoc
+  if(state) leakState(); // van ket: leak co khai roi moi mo state moi
+  auto st=std::make_shared<WinMmState>();
+  { std::lock_guard<std::mutex> lock(backendMutex); state=st; }
+  st->config=cfg;
+  st->callback=std::move(cb);
+  st->callbackMulti=std::move(cbMulti);
+  st->inId=inId;
+  st->outId=outId;
+  st->expectedInIdentity=cfg.input.identity;
+  st->expectedOutIdentity=cfg.output.identity;
+  st->expectedInName=cfg.input.name;
+  st->expectedOutName=cfg.output.name;
+  // Dem that dung cfg.bufferFrames, ke ca <256: khong nang 256 im lang.
+  st->framesPerBuffer=cfg.bufferFrames;
+
+  auto fail=[this,st](const juce::String& msg){
+   st->setStatus(msg);
+   if(!st->closeInternal()){
+    bool isCurrent=false;
+    { std::lock_guard<std::mutex> lock(backendMutex); isCurrent=(state==st); }
+    if(isCurrent) leakState();
+    else{
+     LeakRecord r; r.weak=st;
+     r.xruns=st->xrunCount.load(std::memory_order_acquire);
+     r.lost=st->lostFlag.load(std::memory_order_acquire);
+     { std::lock_guard<std::mutex> lock(backendMutex); leakHistory.push_back(r); }
+     (void)new std::shared_ptr<WinMmState>(st);
+    }
+   }else{
+    st->setStatus(msg);
+    std::lock_guard<std::mutex> lock(backendMutex);
+    if(state==st){ state.reset(); lastStatus=msg; }
+   }
+   return juce::Result::fail(msg);
+  };
+
+  st->wakeEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+  if(!st->wakeEvent)
+   return fail(U("WinMM không tạo được event worker"));
+  st->worker=std::thread([st]{ st->workerLoop(); });
+  st->workerId=st->worker.get_id();
+  SetThreadPriority(st->worker.native_handle(),THREAD_PRIORITY_HIGHEST);
+
+  // Doi chieu lai ngay truoc khi mo, hep cua so index doi giua chung.
+  if(auto r=checkCapsMatch(cfg,inId,outId);r.failed())
+   return fail(r.getErrorMessage());
+
+  int nCh=cfg.inputChannelCount;
+  WAVEFORMATEX fmt{};
+  fmt.wFormatTag=WAVE_FORMAT_PCM;
+  fmt.nChannels=(WORD)nCh;
+  fmt.nSamplesPerSec=(DWORD)cfg.sampleRate;
+  fmt.wBitsPerSample=16;
+  fmt.nBlockAlign=(WORD)(nCh*2);
+  fmt.nAvgBytesPerSec=fmt.nSamplesPerSec*fmt.nBlockAlign;
+  if(waveInOpen(nullptr,inId,&fmt,0,0,WAVE_FORMAT_QUERY)!=MMSYSERR_NOERROR)
+   return fail(U("WinMM không hỗ trợ format thu đã chọn"));
+  WAVEFORMATEX fmtOut=fmt;
+  fmtOut.nChannels=2;
+  fmtOut.nBlockAlign=4;
+  fmtOut.nAvgBytesPerSec=fmtOut.nSamplesPerSec*4;
+  if(waveOutOpen(nullptr,outId,&fmtOut,0,0,WAVE_FORMAT_QUERY)!=MMSYSERR_NOERROR)
+   return fail(U("WinMM không hỗ trợ format phát stereo đã chọn"));
+
+  // StateRef leak co chu y (nho): callback muon lock weak_ptr (2).
+  auto* stateRef=new WinMmState::StateRef{st};
+  if(waveInOpen(&st->inHandle,inId,&fmt,(DWORD_PTR)&WinMmState::inProc,
+                (DWORD_PTR)stateRef,CALLBACK_FUNCTION)!=MMSYSERR_NOERROR)
+   return fail(U("Không mở được WinMM thu: ")+cfg.input.name);
+  if(waveOutOpen(&st->outHandle,outId,&fmtOut,(DWORD_PTR)&WinMmState::outProc,
+                 (DWORD_PTR)stateRef,CALLBACK_FUNCTION)!=MMSYSERR_NOERROR)
+   return fail(U("Không mở được WinMM phát: ")+cfg.output.name);
+
+  for(auto& b:st->insBuf) b.assign((size_t)st->framesPerBuffer,0.0f);
+  st->outL.assign((size_t)st->framesPerBuffer,0.0f);
+  st->outR.assign((size_t)st->framesPerBuffer,0.0f);
+  st->zeroR.assign((size_t)st->framesPerBuffer,0.0f);
+  for(int i=0;i<WinMmState::numBuffers;++i){
+   st->inData[i].assign((size_t)st->framesPerBuffer*(size_t)nCh,0);
+   st->outData[i].assign((size_t)st->framesPerBuffer*2,0);
+   st->inHdr[i]={};
+   st->inHdr[i].lpData=(LPSTR)st->inData[i].data();
+   st->inHdr[i].dwBufferLength=(DWORD)(st->inData[i].size()*sizeof(int16_t));
+   st->inHdr[i].dwUser=(DWORD_PTR)(uint32_t)i; // chi index (2)
+   if(waveInPrepareHeader(st->inHandle,&st->inHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR
+      ||!st->queueInBuffer(i))
+    return fail(U("WinMM chuẩn bị buffer thu lỗi"));
+   st->outHdr[i]={};
+   st->outHdr[i].lpData=(LPSTR)st->outData[i].data();
+   st->outHdr[i].dwBufferLength=(DWORD)(st->outData[i].size()*sizeof(int16_t));
+   st->outHdr[i].dwUser=(DWORD_PTR)(uint32_t)i;
+   if(waveOutPrepareHeader(st->outHandle,&st->outHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR)
+    return fail(U("WinMM chuẩn bị buffer phát lỗi"));
+  }
+  st->opened.store(true,std::memory_order_release);
+  st->setStatus(U("WinMM đã mở ")+juce::String(cfg.sampleRate)+U(" Hz, ")
+                +juce::String(nCh)+U(" kênh vào, đệm ")
+                +juce::String(st->framesPerBuffer)+"x"
+                +juce::String(WinMmState::numBuffers)
+                +(st->framesPerBuffer<256
+                  ?U(" | đệm nhỏ: nguy cơ gap/xrun WinMM cao, "
+                     "gap sẽ được đánh dấu khi bỏ mẫu")
+                  :juce::String()));
+  return juce::Result::ok();
+ }
+ mutable std::mutex backendMutex; // (6) state/leakHistory/lastStatus
+ std::shared_ptr<WinMmState> state;
+ std::vector<LeakRecord> leakHistory;
+ juce::String lastStatus{U("WinMM chưa mở")};
+};
+std::unique_ptr<IAudioBackend> makeWinMmBackend(){
+ return std::make_unique<WinMmBackend>();
+}
+} // namespace mn
+#else
+namespace mn{std::unique_ptr<IAudioBackend> makeWinMmBackend(){return nullptr;}}
+#endif
