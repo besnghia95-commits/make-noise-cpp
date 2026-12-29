@@ -2510,7 +2510,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
      genConfirmedOutDb=mn::genOutputDbCrest(lv,engine.generatorWarningCrestDbForType(gt0),juce::jmax(trim0,trim1));
      genConfirmedSquareOutDb=(gt0==3)?genConfirmedOutDb:-1e9;}
    else{genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;}
-   if(gt0==4||gt0==6){int se=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);sweepEngine=se;lastSweepRecord=AudioEngine::SweepRecord{};
+   if(gt0==4||gt0==6){int se=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);sweepEngine=se;lastSweepRecord=mn::AudioEngine::SweepRecord{};
      if(!engine.startSweepRecord(se)){result.setText(juce::String::fromUTF8("Không ghi được Mea/Ref: thiếu cặp kênh/sample rate — không phát quét"),juce::dontSendNotification);return;}}
    engine.setPinkEnabled(true,lv);updateButtons();};
   start();};
@@ -3136,8 +3136,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  setSize(1000,720); grabKeyboardFocus(); // mac dinh vua 1024x768, khong cat (run93)
  refreshDevices(); splCalState.load(mn::SplCalState::defaultFile()); loadSettings(true);
  if(capture.history.empty()&&initialView.isEmpty()){
-  auto autoFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-   .getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
+  auto autoDir=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Make Noise");autoDir.createDirectory();
+  auto autoFile=autoDir.getChildFile("NghiaRTA-autosave.szs");
+  if(!autoFile.existsAsFile())autoFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
   juce::String szsErr;
   if(autoFile.existsAsFile()
      &&capture.parseSessionSzs(autoFile.loadFileAsString(),&szsErr)){
@@ -3261,8 +3262,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
 }
 MainComponent::~MainComponent(){juce::LookAndFeel::setDefaultLookAndFeel(nullptr);setLookAndFeel(nullptr);
  if(!feedbackDemo&&!irDemo&&!captureDemo){saveSettings();
-  auto autoFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile)
-   .getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
+  auto autoDir=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Make Noise");autoDir.createDirectory();
+  auto autoFile=autoDir.getChildFile("NghiaRTA-autosave.szs");
+  if(!autoFile.existsAsFile())autoFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
   if(capture.history.empty())autoFile.deleteFile();
   else autoFile.replaceWithText(capture.serializeSessionSzs());}
  stopTimer(); engine.close();}
@@ -3319,8 +3321,8 @@ void MainComponent::showGraphSettings(){
  dlg->onOk=[this,dlg,i]{
   double t=dlg->dbTopEd.getText().getDoubleValue(),b=dlg->dbBottomEd.getText().getDoubleValue();
   double lo=dlg->fMinEd.getText().getDoubleValue(),hi=dlg->fMaxEd.getText().getDoubleValue();
-  if(t>b&&b>=-140&&t<=30){dbTop=t;dbBottom=b;}
-  if(lo>=10&&hi>lo*2&&hi<=40000){fMin=lo;fMax=hi;}
+  if(t>=b+6&&b>=-140&&t>=-60&&t<=30){dbTop=t;dbBottom=b;}
+  if(lo>=10&&lo<=19999&&hi>lo*2&&hi<=40000){fMin=lo;fMax=hi;}
   engine.tfSettings[i].avgDepth=juce::jlimit(1,64,dlg->avgEd.getText().getIntValue());
   octBox.setSelectedId(dlg->octBox2.getSelectedId());
   {double tt=dlg->tfTopEd.getText().getDoubleValue(),tb=dlg->tfBottomEd.getText().getDoubleValue();
@@ -5015,14 +5017,14 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
  if(mods.isAltDown()&&code=='X'){giaoThoaButton.triggerClick();return true;}
  if(mods.isAltDown()&&code=='H'){setMode(2);return true;}
  if(mods.isAltDown()&&(code=='S'||code=='T'||code=='I')){showGraphSettings();return true;}
- if(mods.isCtrlDown()&&(code=='='||code=='+')){double c=std::sqrt(fMin*fMax);fMin=juce::jmax(10.0,c/ std::sqrt(fMax/fMin)*0.7);fMax=juce::jmin(40000.0,c*std::sqrt(fMax/fMin)*0.7);repaint();return true;}
+ if(mods.isCtrlDown()&&(code=='='||code=='+')){double c=std::sqrt(fMin*fMax);fMin=juce::jmax(10.0,c/ std::sqrt(fMax/fMin)*0.7);fMax=juce::jmin(40000.0,c*std::sqrt(fMax/fMin)*0.7);if(fMax<=fMin*2)fMax=juce::jmin(40000.0,fMin*2+1);repaint();return true;}
  if(mods.isCtrlDown()&&code=='-'){double c=std::sqrt(fMin*fMax);double r=std::sqrt(fMax/fMin)/0.7;fMin=juce::jmax(10.0,c/r);fMax=juce::jmin(40000.0,c*r);repaint();return true;}
  if(!plain())return false;
  {juce::juce_wchar ch=k.getTextCharacter();
   if(ch>='1'&&ch<='9'){applyPreset(ch-'1',mods.isShiftDown());return true;}
   if(mods.isShiftDown()&&juce::String("!@#$%^&*(").containsChar(ch)){applyPreset(juce::String("!@#$%^&*(").indexOfChar(ch),true);return true;}}
- if(code=='='||code=='+'){double span=juce::jmax(6.0,(dbTop-dbBottom)*0.8),c=(dbTop+dbBottom)/2;dbTop=juce::jmin(30.0,c+span/2);dbBottom=dbTop-span;if(dbBottom<-140){dbBottom=-140;dbTop=dbBottom+span;}repaint();return true;}
- if(code=='-'){double span=juce::jmin(170.0,(dbTop-dbBottom)/0.8),c=(dbTop+dbBottom)/2;dbTop=juce::jmin(30.0,c+span/2);dbBottom=dbTop-span;if(dbBottom<-140){dbBottom=-140;dbTop=dbBottom+span;}repaint();return true;}
+ if(code=='='||code=='+'){double span=juce::jmax(6.0,(dbTop-dbBottom)*0.8),c=(dbTop+dbBottom)/2;dbTop=juce::jmin(30.0,c+span/2);dbBottom=dbTop-span;if(dbBottom<-140){dbBottom=-140;dbTop=dbBottom+span;}if(dbTop<-60){dbTop=-60;dbBottom=dbTop-span;}dbBottom=juce::jlimit(-140.0,dbTop-6.0,dbBottom);repaint();return true;}
+ if(code=='-'){double span=juce::jmin(170.0,(dbTop-dbBottom)/0.8),c=(dbTop+dbBottom)/2;dbTop=juce::jmin(30.0,c+span/2);dbBottom=dbTop-span;if(dbBottom<-140){dbBottom=-140;dbTop=dbBottom+span;}if(dbTop<-60){dbTop=-60;dbBottom=dbTop-span;}dbBottom=juce::jlimit(-140.0,dbTop-6.0,dbBottom);repaint();return true;}
  if(code==juce::KeyPress::leftKey||code==juce::KeyPress::rightKey){
    double f=code==juce::KeyPress::leftKey?0.85:1.18;
    if(fMin*f>=10&&fMax*f<=40000){fMin*=f;fMax*=f;}repaint();return true;}
@@ -5175,6 +5177,7 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
  cfg.sampleRate=rateBox.getText().getIntValue(); cfg.bufferFrames=bufferBox.getText().getIntValue();
  auto r=engine.open(cfg);
  juce::String msg=r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage();
+ if(persistedPairStart!=0&&cfg.pairStart==0)msg+=juce::String::fromUTF8(" | AsioPair ")+juce::String(persistedPairStart)+juce::String::fromUTF8(" không áp được (backend/kênh), dùng cặp 0");
  if(r.wasOk()&&cfg.inputChannelCount<2)msg+=juce::String::fromUTF8(" | Thiếu Ref: thiết bị chỉ 1 kênh vào, TF không đo được, Spectrum In1 vẫn đo");
  if(r.wasOk()){int sc=engine.tfSettings[juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1)].specChan,ac=engine.inputChannelsActual();
   if(ac>0&&sc>=ac)msg+=juce::String::fromUTF8(" | Thiếu In")+juce::String(sc+1)+juce::String::fromUTF8(": thiết bị chỉ có ")+juce::String(ac)+juce::String::fromUTF8(" kênh vào");}
@@ -5205,7 +5208,7 @@ void MainComponent::timerCallback(){
   // tick nay de khong con bong chu dropdown tren nut duoi.
   if(comboPopupWasActive&&!popup)repaintPanels();
   comboPopupWasActive=popup;}
- if(engine.isOpen()&&engine.deviceLost()){if(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};}
+ if(engine.isOpen()&&engine.deviceLost()){if(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=mn::AudioEngine::SweepRecord{};}
   invalidateGenPending(); // mat thiet bi: hop canh bao/Play cu khong ap phien sau
   engine.close(); invalidateTfDelayLocks(3); updateButtons();
   status.setText(juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại USB, bấm Làm mới thiết bị, Mở thiết bị, Chạy"),juce::dontSendNotification);
@@ -5344,7 +5347,7 @@ void MainComponent::timerCallback(){
    sweepEngine=sweepEngine>=0?sweepEngine:juce::jlimit(0,3,tfSelBox.getSelectedId()-1);}
   if(sweeping&&sweepEngine>=0&&lastTFs[sweepEngine].valid)
    sweepAccum=mn::mergeSweepCapture(sweepAccum,lastTFs[sweepEngine]);
-  if(!sweeping&&!sweepDone&&(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0)){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=AudioEngine::SweepRecord{};}}
+  if(!sweeping&&!sweepDone&&(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0)){engine.cancelSweepRecord();sweepAccumActive=false;sweepEngine=-1;lastSweepRecord=mn::AudioEngine::SweepRecord{};}}
  if(sweepDone){invalidateGenPending();engine.setPinkEnabled(false,engine.pinkLevelDbfs());
   int sweepSel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
   (void)sweepSel; sweepAccumActive=false; // dung accum cong don tung tick, khong gan lai frame cuoi
@@ -5808,6 +5811,10 @@ bool MainComponent::saveSettings(){ if(loadingSettings||initialView.isNotEmpty()
  friendlyOutName=friendlyOutName.substring(0,256);
  for(int i=0;i<8;++i)if(inChanName[i].length()>64)inChanName[i]="In"+juce::String(i+1);
  for(int i=0;i<2;++i)if(outChanName[i].length()>64)outChanName[i]=i==0?"Left":"Right";
+ for(auto&pr:presets){pr.dbTop=juce::jlimit(-60.0,30.0,std::isfinite(pr.dbTop)?pr.dbTop:-12.0);
+  pr.dbBottom=juce::jlimit(-140.0,pr.dbTop-6.0,std::isfinite(pr.dbBottom)?pr.dbBottom:-96.0);
+  pr.fMin=juce::jlimit(10.0,19999.0,std::isfinite(pr.fMin)?pr.fMin:20.0);
+  pr.fMax=juce::jlimit(pr.fMin*2.0+1.0,40000.0,std::isfinite(pr.fMax)?pr.fMax:20000.0);}
  if((int)tabs.size()>9)tabs.resize(9);
  activeTab=juce::jlimit(0,juce::jmax(0,(int)tabs.size()-1),activeTab);
  auto* obj=new juce::DynamicObject();
@@ -6108,17 +6115,17 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
  backendBox.setSelectedId(juce::jlimit(1,4,(int)v.getProperty("backend",4)),juce::dontSendNotification);
  rateBox.setSelectedId((int)v.getProperty("rate",2),juce::dontSendNotification);
  bufferBox.setSelectedId((int)v.getProperty("buffer",3),juce::dontSendNotification);
+ {auto ap=v.getProperty("asioPair",0);persistedPairStart=ap.isBool()?0:juce::jlimit(0,6,(int)ap);
+  if(persistedPairStart%2)persistedPairStart=0;}
  persistedInputId=v.getProperty("inputDeviceId","").toString();
+ bool derivedAsio=false;
  if(persistedInputId.isEmpty()){const auto clsid=v.getProperty("asioClsid","").toString();
   const auto drv=v.getProperty("asioDriver",v.getProperty("legacyDriver","")).toString();
   if(clsid.isNotEmpty())persistedInputId="asio:"+clsid;
   else if(drv.isNotEmpty())persistedInputId="asio:"+drv;
-  {auto ap=v.getProperty("asioPair",0);persistedPairStart=ap.isBool()?0:juce::jlimit(0,6,(int)ap);
-   if(persistedPairStart%2)persistedPairStart=0;}
-  if(persistedInputId.isNotEmpty()&&persistedOutputId.isEmpty())
-   persistedOutputId=persistedInputId;}
+  derivedAsio=persistedInputId.isNotEmpty();}
  {const auto outId=v.getProperty("outputDeviceId","").toString();
-  if(outId.isNotEmpty()||persistedOutputId.isEmpty())persistedOutputId=outId;}
+  persistedOutputId=outId.isNotEmpty()?outId:(derivedAsio?persistedInputId:juce::String());}
  refreshDevices();
  selectById(inputBox,persistedInputId);
  selectById(outputBox,persistedOutputId);

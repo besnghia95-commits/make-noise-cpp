@@ -51,14 +51,5 @@ private:
 // Gia tri khung tren TF tai ms: mode 0=Lin %, 1=Log dB, 2=ETC dB.
 // Ngoai cua so/ chua co IR tra NaN de readout ghi ro chua co du lieu.
 double irTopValueAtMs(const LiveIrResult& ir,int mode,double ms);
-
-// Sweep giai chap v0637: H=Y/X dieu hoa eps=max|X|^2*1e-6,
-// FFT 1048576, IR qua IFFT lien hop, bands 1/48 Oct bu delay dinh.
-struct SweepDeconvResult{
- bool valid=false; double peakMs=0; std::string note;
- std::vector<double> centerHz,magDb,phaseDeg,coherencePct,ir;
-};
-SweepDeconvResult sweepDeconv(const std::vector<float>& mea,
- const std::vector<float>& ref,int sampleRate=48000);
 bool liveIrSelfTest(std::string& log);
 } // namespace mn

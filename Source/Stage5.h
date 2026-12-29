@@ -14,6 +14,7 @@ namespace mn {
 // 0 Pink,1 White,2 Sine,3 Square,4 Sweep log one-shot,5 WAV,
 // 6 Quet nhieu hong 1 luot 10s (pink qua lowpass 1 cuc bam fr),7 SMPTE (60Hz+7kHz 4:1)
 
+inline double clampTrimDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,12.0,v):0.0;}
 inline double clampGenLevelDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,0.0,v):-48.0;}
 inline int clampGenType(int t){return juce::jlimit(0,7,t);}
 inline double clampGenFreqHz(double f){return std::isfinite(f)?juce::jlimit(10.0,20000.0,f):1000.0;}
