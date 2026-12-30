@@ -3247,6 +3247,36 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     return true;
 }
 
+// Fix277: xem hop dong o ConfigSnapshot.h. Chi neo duong dan tuong
+// doi vao thu muc du an, giu nguyen ten file (cham/an) tung ky tu.
+juce::String resolveConfigSnapshotPath(const juce::String& projectDir,
+                                       const juce::String& userPath) {
+    const auto user = userPath.trim();
+    if (user.isEmpty()) return {};
+    const auto c0 = user[0];
+    const bool absolute = c0 == '/' || c0 == '\\'
+        || (user.length() >= 2 && user[1] == ':'
+            && ((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z')));
+    if (absolute) return user;
+    auto dir = projectDir.trim();
+    if (dir.isEmpty()) return user;
+    while (dir.length() > 1
+           && (dir[dir.length() - 1] == '/'
+               || dir[dir.length() - 1] == '\\')
+           && !(dir.length() == 3 && dir[1] == ':'))
+        dir = dir.dropLastCharacters(1);
+    return dir + "/" + user;
+}
+
+bool ConfigSnapshotSession::restore(const ConfigSnapshotStore& store,
+                                    const juce::String& newPath) {
+    const auto doc = store.load();
+    if (doc.corrupt) return false; // giu nguyen current + path dang dung
+    current = doc.root;
+    path = newPath;
+    return true;
+}
+
 static juce::var sampleSnapshot(const juce::String& deviceId, int mode) {
     // Snapshot mau DAY DU truong that nhu captureConfigSnapshot ghi,
     // gia tri phan biet de round-trip kiem tung truong, khong mau rut gon.
@@ -4274,6 +4304,57 @@ bool configSnapshotSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("tên ô chữ gốc kèm dấu nguyên âm Indic hợp lệ"),
               store.saveSlot(3, juce::String::fromUTF8("\xe0\xa4\x95\xe0\xa4\xbe"),
                              sampleSnapshot("comb-u4", 0), &error));
+    }
+    {   // Fix277: khoi phuc/file loi khong ghi de dang dung, duong
+        // dan tuong doi neo thu muc du an, ten cham/an giu nguyen.
+        // Store rieng sach, khong phu thuoc trang thai cuoi cua store.
+        auto fixDir = dir.getChildFile("fix277");
+        fixDir.createDirectory();
+        ConfigSnapshotStore fixStore(fixDir.getChildFile("configs.json"));
+        ConfigSnapshotSession session;
+        const bool seeded =
+            fixStore.saveSlot(0, "DangDung",
+                              sampleSnapshot("fix277-in", 0), &error)
+            && session.restore(fixStore, "D:/DuAn/configs.json")
+            && ConfigSnapshotStore::slotName(session.current, 0)
+                   == "DangDung";
+        const auto keptRoot = juce::JSON::toString(session.current);
+        // File dang dung bi hong: khoi phuc loi giu nguyen hien tai.
+        fixDir.getChildFile("configs.json")
+            .replaceWithText("{hong phai json");
+        check("config snapshot: khoi phuc loi giu nguyen cau hinh hien tai",
+              seeded
+                  && !session.restore(fixStore, "D:/DuAn/configs.json")
+                  && session.path == "D:/DuAn/configs.json"
+                  && juce::JSON::toString(session.current) == keptRoot
+                  && ConfigSnapshotStore::slotName(session.current, 0)
+                         == "DangDung");
+        const auto badFile = fixDir.getChildFile("configs-hong.json");
+        badFile.replaceWithText("{hong phai json");
+        const auto badBytes = badFile.loadFileAsString();
+        ConfigSnapshotStore badStore(badFile);
+        check("config snapshot: file loi khong ghi de snapshot dang dung",
+              !session.restore(badStore, "D:/DuAn/configs-hong.json")
+                  && session.path == "D:/DuAn/configs.json"
+                  && juce::JSON::toString(session.current) == keptRoot
+                  && badFile.loadFileAsString() == badBytes);
+        check("config snapshot: duong dan tuong doi neo theo thu muc du an",
+              resolveConfigSnapshotPath("D:/DuAn", "snap/configs.json")
+                      == "D:/DuAn/snap/configs.json"
+                  && resolveConfigSnapshotPath("D:/DuAn/", "configs.json")
+                         == "D:/DuAn/configs.json"
+                  && resolveConfigSnapshotPath("D:/DuAn", "E:/Khac/c.json")
+                         == "E:/Khac/c.json");
+        check("config snapshot: ten file co dau cham giu nguyen",
+              resolveConfigSnapshotPath("D:/DuAn", "configs.2026.json")
+                      == "D:/DuAn/configs.2026.json"
+                  && resolveConfigSnapshotPath("D:/DuAn", "a.b.c")
+                         == "D:/DuAn/a.b.c");
+        check("config snapshot: ten file an giu nguyen",
+              resolveConfigSnapshotPath("D:/DuAn", ".configs.json")
+                      == "D:/DuAn/.configs.json"
+                  && resolveConfigSnapshotPath("D:/DuAn", ".hidden")
+                         == "D:/DuAn/.hidden");
     }
     dir.deleteRecursively();
     log += allOk ? "SELFTEST PASS config-snapshot\n" : "SELFTEST FAIL config-snapshot\n";

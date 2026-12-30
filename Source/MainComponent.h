@@ -4,6 +4,7 @@
 #include "CaptureStore.h"
 #include "SettingsStore.h"
 #include "ConfigSnapshot.h"
+#include "Stage5.h"
 #include "SplCalibrator.h"
 #include "UiTheme.h"
 #include "CommandBar.h"
@@ -110,11 +111,18 @@ struct EngineCard final:juce::Component{
   g.setColour(juce::Colours::black);g.fillRect(bar);
   g.setColour(colour);g.fillRect(bar.withWidth((int)(bar.getWidth()*juce::jlimit(0.0f,1.0f,level))));}
  void mouseDown(const juce::MouseEvent&e)override{
+  // CI277 ctrl-repaint: Ctrl+click/Ctrl+Shift+click chon the
+  // va repaint the dang chon ngay, khong roi vao Play/Menu
+  // theo vi tri bam; click thuong giu nguyen Play/Find Delay.
+  if(e.mods.isCtrlDown()||e.mods.isCommandDown()){
+   if(onSelect)onSelect();
+   repaint();return;}
   if(e.mods.isPopupMenu()){if(onMenu)onMenu();}
   else if(dualMeter&&findDelayBounds().contains(e.getPosition())){
    if(onFindDelay)onFindDelay();}
   else if(e.x>getWidth()-30&&e.y<24){if(onPlay)onPlay();}
-  else if(onSelect)onSelect();}
+  else if(onSelect)onSelect();
+  repaint();}
 };
 // The engine chi hien sau khi khai cong (+ Spectrum/+ TF Engine):
 // count 0 = chua khai, khong hien the nao o Ctrl tuong ung.
@@ -275,6 +283,10 @@ private:
   genPendingTrim[1]=engine.outputTrimDb(1);} // canh bao vuot nguong khi dang phat: giu muc an toan, khong dung tieng
  juce::String outputPresetNames[9]; int activeOutputPreset=0;
  juce::String configNames[9]; bool configValid[9]{}; int configMode[9]{}; bool configTf[9]{};
+ // CI277: trang thai preset/config dang dung chi doi khi nap/mo
+ // thanh cong; loi thi giu nguyen duong dan + cau hinh hien tai.
+ mn::PresetFileState presetFileState;
+ mn::ConfigSnapshotSession configSession;
  juce::String tfCursorText(double hz);
  void setMode(int); void applySkin(); void showGraphSettings(); void applyPreset(int,bool); void rebuildTraceList(); juce::TooltipWindow tooltipWindow{this,600}; double traceDbOffset[4]{0,0,0,0};
  JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

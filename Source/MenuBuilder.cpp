@@ -1,6 +1,7 @@
 #include "MenuBuilder.h"
 #include <algorithm>
 #include <set>
+#include <string>
 
 namespace mn::ui {
 // Bảng phân rã chuẩn (NFD) vòng R, đồng bộ nguyên văn bảng
@@ -368,6 +369,42 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // ngắn nên vòng replaceCharacter chỉ quét dài khi nhãn thật sự
   // khổng lồ, vẫn kẹp trong 65536.
   juce::String scan=raw.substring(0,65536);
+  // CI277 engine-card-visibility: tên tab dựng từ const char*
+  // UTF-8 qua juce::String ASCII thành mojibake Latin-1 từng
+  // byte ("Đo" -> U+00C4 U+0090 'o'), vệ sinh C1 thành khoảng
+  // trắng nên không còn trùng tên "Đo" đúng và mất hậu tố vị
+  // trí. Nhãn toàn codepoint <=0xFF, chứa C1, mà dãy byte của
+  // nó là UTF-8 chặt có ký tự nhiều byte thì giải mã lại đúng
+  // chữ gốc trước mọi vệ sinh; nhãn Latin-1 thật không tạo
+  // thành UTF-8 chặt chứa C1 nên giữ nguyên.
+  {
+   std::string bytes; bool hasC1=false,latin1=true;
+   for(int i=0;i<scan.length();++i){
+    const unsigned int c=(unsigned int)scan[i];
+    if(c>0xFF){latin1=false;break;}
+    if(c>=0x80&&c<=0x9F)hasC1=true;
+    bytes+=(char)c;}
+   if(latin1&&hasC1
+      &&bytes.find('\0')==std::string::npos){
+    bool valid=true,multibyte=false;
+    for(size_t i=0;i<bytes.size()&&valid;){
+     const unsigned char c=(unsigned char)bytes[i];
+     if(c<0x80){++i;continue;}
+     size_t len=0;unsigned int cp=0,minCp=0;
+     if((c&0xE0)==0xC0){len=2;cp=c&0x1F;minCp=0x80;}
+     else if((c&0xF0)==0xE0){len=3;cp=c&0x0F;minCp=0x800;}
+     else if((c&0xF8)==0xF0){len=4;cp=c&0x07;minCp=0x10000;}
+     else{valid=false;break;}
+     if(i+len>bytes.size()){valid=false;break;}
+     for(size_t k=1;k<len;++k){
+      const unsigned char t=(unsigned char)bytes[i+k];
+      if((t&0xC0)!=0x80){valid=false;break;}
+      cp=(cp<<6)|(t&0x3F);}
+     if(!valid||cp<minCp||cp>0x10FFFF
+        ||(cp>=0xD800&&cp<=0xDFFF))valid=false;
+     multibyte=true;i+=len;}
+    if(valid&&multibyte)
+     scan=juce::String::fromUTF8(bytes.c_str());}}
   // Vòng S: fullwidth U+FF01-U+FF5E dán từ web/Excel chuẩn hoá
   // về ASCII đồng bộ Stage7/Main/Stage5/GraphPaint/Capture/
   // AudioEngine S trước trim/vệ sinh/cắt 44: nhãn "１／６" và
@@ -440,6 +477,9 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   n=n.replaceCharacter((juce::juce_wchar)0x180E,' ');
   for(int c=0x206A;c<=0x206F;++c)n=n.replaceCharacter((juce::juce_wchar)c,' ');
   for(int c=0xFFF9;c<=0xFFFB;++c)n=n.replaceCharacter((juce::juce_wchar)c,' ');
+  // U+FFFD la dau vet JUCE bien surrogate/codepoint hong thanh
+  // ky tu thay the: sach nhu format vo hinh (CI277).
+  n=n.replaceCharacter((juce::juce_wchar)0xFFFD,' ');
   // Format vô hình miền Main M/AudioTypes N còn sót: combining
   // grapheme joiner U+034F, Khmer inherent U+17B4/U+17B5, braille
   // blank U+2800, Hangul filler U+3164/U+FFA0, shorthand format

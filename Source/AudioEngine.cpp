@@ -1,6 +1,8 @@
 #include "AudioEngine.h"
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 namespace mn {
 
 AudioEngine::AudioEngine(){analyzer.prepare(48000);for(auto&e:spectrumEngines)e.prepare(48000);for(auto&e:tfEngines)e.prepare(48000);}
@@ -43,7 +45,8 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   // Id/identity tho qua dai la du lieu hong (doi chuoi la doi danh
   // tinh, khong ve sinh duoc): bo. Ten/note chi la hien thi/mo ta:
   // backend loi tra ten/note hang MB khong duoc an ca endpoint that,
-  // cleanText ben duoi chi quet 8192 ky tu dau roi kep 256 nen khong
+  // cleanText ben duoi chi quet 8192 ky tu dau roi kep (ten WinMM
+  // 32, con lai 256) nen khong
   // treo UI Refresh (vong M; truoc day ten/note >4096 bi bo ca muc).
   if(d.id.length()>1024||d.identity.length()>1024)continue;
   // Danh sach rate khung khong an ca endpoint (vong N, cung nguyen
@@ -89,15 +92,21 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   // "UMC204HD" tren UI ma cfg khac nhau, va vong sau
   // validDeviceIdIdentity chan duoc ten ASIO khoang trang dau/cuoi
   // nhu WASAPI/WinMM (AudioTypes Q ghi no nay cho AudioEngine Q).
-  // Trim trong cleanText (bo khoang trang dau truoc khi kep 256,
-  // bo khoang trang cuoi khi tra) de tran 256 dem ky tu that.
+  // Trim trong cleanText (bo khoang trang dau truoc khi kep,
+  // bo khoang trang cuoi khi tra) de tran kep (32 ten WinMM,
+  // 256 con lai) dem ky tu that.
   // Note chi hien thi van giu khoang trang dau/cuoi/doi nhu hai
   // backend P validate cho phep.
   // Id/identity dieu khien/dai bat thuong van bo o
   // validDeviceIdIdentity/duoi (khong ve sinh id/identity: doi
   // chuoi la doi danh tinh).
+  // CI277: ten WinMM that la szPname[MAXPNAMELEN] toi da 32 ky tu
+  // (validDeviceIdIdentity AudioTypes S/U chan ten WinMM >32 va
+  // identity phan ten lech ten). Kep ten WinMM o 32 ngay tai
+  // sanitize de endpoint ten khung khong bi loai ca muc; WASAPI/
+  // ASIO/note van kep 256 nhu cu.
   auto cleanText=[](const juce::String& t,bool collapseSpaces,
-                    bool trimEdges=false){
+                    bool trimEdges=false,int cap=256){
    std::vector<int> out;int scanned=0;
    bool atStartOrSpace=true;
    for(auto ch:t){
@@ -113,7 +122,7 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
       ||(isCombiningMarkChar(c)&&atStartOrSpace);
     int oc=space?' ':c;
     atStartOrSpace=space;
-    if(out.size()>=256){
+    if((int)out.size()>=cap){
      // Ky tu ke tiep la dau to hop bam chu cuoi da kep: lui ca
      // cum chu+dau o bien thay vi giu chu mat dau, tru cum chiem
      // tron tran (chu goc o dau chuoi): giu phan da cat, khong
@@ -132,7 +141,9 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
    juce::String c;
    for(int oc:out)c+=juce::String::charToString((juce::juce_wchar)oc);
    return c;};
-  d.name=cleanText(d.name,true,true);d.note=cleanText(d.note,false);
+  const int nameCap=d.backend==BackendKind::WinMM?32:256;
+  d.name=cleanText(d.name,true,true,nameCap);
+  d.note=cleanText(d.note,false);
   if(d.name.isEmpty()){
    // ASIO: ten driver nam ngay trong id (asio:<driver>), ten rong/
    // toan dieu khien thi lay suffix that thay vi an driver; suffix
@@ -253,7 +264,8 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   return juce::Result::fail(lastStatus);}
  auto trial=makeBackendForKind(cfg.input.backend);
  if(!trial){lastStatus=juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này");return juce::Result::fail(lastStatus);}
- bool hadOld=backend!=nullptr,wasRunning=meter.running.load(); StreamConfig old=config;
+ bool hadOld=backend!=nullptr,
+  wasRunning=streamRunning.load()||meter.running.load(); StreamConfig old=config;
  juce::String prevStatus=lastStatus;
  // Giu TOAN BO trang thai Generator/Pink qua doi cong + khoi phuc:
  // close() goi stop() tat Pink. Khoi phuc khong reset Generator,
@@ -278,14 +290,62 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   genOutMask=keep.outMask;trimDb[0]=keep.trim[0];trimDb[1]=keep.trim[1];
   loopbackOn=keep.loopback;};
  close(); // dong cu de tranh Exclusive/ASIO tu chan chinh minh khi mo thu
- auto r=trial->openMulti(cfg,[this](const float* const* ins,int inCount,float* c,float* d,int n,double t,bool disc){processMulti(ins,inCount,c,d,n,t,disc);});
+ // CI277: driver loi nem ngoai le khi open (ASIO/WASAPI/WinMM)
+ // khong duoc lam sap UI hay de trang thai nua vo: bat loi thanh
+ // Result fail ro, roi khoi phuc thiet bi cu + chay lai nhu cu.
+ auto tryOpenMulti=[this](IAudioBackend& b,const StreamConfig& c){
+  callbackChannels.store(0,std::memory_order_release);
+  try{
+   return b.openMulti(c,[this](const float* const* ins,int inCount,
+     float* oL,float* oR,int n,double t,bool disc){
+     handleBackendCallback(ins,inCount,oL,oR,n,t,disc);});
+  }catch(const std::exception& ex){
+   return juce::Result::fail(
+     juce::String::fromUTF8("Backend mở thiết bị lỗi (driver/thread): ")
+     +juce::String(ex.what()));
+  }catch(...){
+   return juce::Result::fail(juce::String::fromUTF8(
+     "Backend mở thiết bị lỗi không xác định (driver/thread)"));}};
+ auto safeClose=[](IAudioBackend* b){
+  if(!b)return; try{b->close();}catch(...){}};
+ StreamConfig cfgUsed=cfg; juce::String openNote;
+ auto r=tryOpenMulti(*trial,cfgUsed);
+ if(r.failed()
+    &&cfg.input.backend==BackendKind::WasapiExclusive){
+  // CI277: WASAPI Exclusive loi (driver tu choi exclusive/format)
+  // thi fallback Shared CUNG endpoint thu/phat, bao ro trong
+  // status, khong mat thiet bi dang chon va khong gia danh
+  // Exclusive. Shared cung loi thi xuong duong khoi phuc cu.
+  juce::String exclusiveErr=r.getErrorMessage();
+  safeClose(trial.get());
+  StreamConfig sharedCfg=cfg;
+  sharedCfg.input.backend=BackendKind::WasapiShared;
+  sharedCfg.output.backend=BackendKind::WasapiShared;
+  auto sharedTrial=makeBackendForKind(BackendKind::WasapiShared);
+  juce::Result sr=sharedTrial?tryOpenMulti(*sharedTrial,sharedCfg)
+   :juce::Result::fail(juce::String::fromUTF8(
+      "WASAPI Shared không khả dụng trên hệ điều hành này"));
+  if(sr.wasOk()){
+   trial=std::move(sharedTrial);cfgUsed=sharedCfg;r=sr;
+   openNote=juce::String::fromUTF8(
+     "WASAPI Exclusive lỗi (")+exclusiveErr
+     +juce::String::fromUTF8(
+       ") — đã fallback WASAPI Shared giữ nguyên thiết bị thu/phát; ");
+  }else{
+   safeClose(sharedTrial.get());
+   r=juce::Result::fail(exclusiveErr
+     +juce::String::fromUTF8(" | fallback WASAPI Shared cũng lỗi: ")
+     +sr.getErrorMessage());
+  }
+ }
  if(r.failed()){
-  trial->close(); juce::String err=r.getErrorMessage();
+  safeClose(trial.get()); juce::String err=r.getErrorMessage();
   if(hadOld){auto restore=makeBackendForKind(old.input.backend);
-   juce::Result rr=restore?restore->openMulti(old,[this](const float* const* ins,int inCount,float* c,float* d,int n,double t,bool disc){processMulti(ins,inCount,c,d,n,t,disc);})
+   juce::Result rr=restore?tryOpenMulti(*restore,old)
                           :juce::Result::fail(juce::String::fromUTF8("backend cũ không khả dụng"));
    if(rr.wasOk()){
-    backend=std::move(restore);config=old;streamGen.fetch_add(1); restorePink();
+    backend=std::move(restore);config=old;streamGen.fetch_add(1);
+    streamError.store(0,std::memory_order_release);restorePink();
     syncConfigMirror();syncTfMirror();channelPresentMask=0;
     deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
     resetMeterLevels();
@@ -303,20 +363,23 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
     +juce::String::fromUTF8(". Kiểm tra USB rồi Làm mới, chọn lại I-O, bấm Chạy");
    return juce::Result::fail(lastStatus);}
   meter.running=false;lastStatus=err;return r;}
- backend=std::move(trial);config=cfg;streamGen.fetch_add(1);restorePink();
+ backend=std::move(trial);config=cfgUsed;streamGen.fetch_add(1);
+ streamError.store(0,std::memory_order_release);restorePink();
  syncConfigMirror();syncTfMirror();channelPresentMask=0;
  deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
  resetMeterLevels();
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0;lastCallbackMs=0;lastCallbackFrames=0;
- bool sameStream=hadOld&&old.input.id==cfg.input.id&&old.output.id==cfg.output.id
-  &&old.sampleRate==cfg.sampleRate&&old.input.backend==cfg.input.backend
-  &&old.output.backend==cfg.output.backend
-  &&old.input.inputChannels==cfg.input.inputChannels
-  &&old.output.outputChannels==cfg.output.outputChannels;
- if(!sameStream){analyzer.prepare(cfg.sampleRate);analyzer.clear();
-  for(auto&e:spectrumEngines)e.prepare(cfg.sampleRate);
-  for(auto&e:tfEngines)e.prepare(cfg.sampleRate);}
- lastStatus=backend->status(); return r;
+ bool sameStream=hadOld&&old.input.id==cfgUsed.input.id
+  &&old.output.id==cfgUsed.output.id
+  &&old.sampleRate==cfgUsed.sampleRate
+  &&old.input.backend==cfgUsed.input.backend
+  &&old.output.backend==cfgUsed.output.backend
+  &&old.input.inputChannels==cfgUsed.input.inputChannels
+  &&old.output.outputChannels==cfgUsed.output.outputChannels;
+ if(!sameStream){analyzer.prepare(cfgUsed.sampleRate);analyzer.clear();
+  for(auto&e:spectrumEngines)e.prepare(cfgUsed.sampleRate);
+  for(auto&e:tfEngines)e.prepare(cfgUsed.sampleRate);}
+ lastStatus=openNote+backend->status(); return r;
 }
 juce::Result AudioEngine::start(){
  std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
@@ -342,6 +405,8 @@ juce::Result AudioEngine::start(){
  gen.audibleAtomic.store(false,std::memory_order_release);
  gen.sweepDone=false;gen.sweepDoneEpoch=0;
  syncConfigMirror();syncTfMirror();channelPresentMask=0;
+ streamError.store(0,std::memory_order_release);
+ callbackChannels.store(0,std::memory_order_release);
  deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
  resetMeterLevels(); // muc cua luot chay cu khong phai muc hien tai
  lastTimestamp=-1.0;lastBlockFrames=0;lastCallbackMs=0;lastCallbackFrames=0; // timestamp reset theo luot chay moi
@@ -350,11 +415,26 @@ juce::Result AudioEngine::start(){
  for(auto&e:tfEngines)e.reset(); analyzer.clear(); ring.clear(); seenCallback=false;
  actualInputChannels=0; streamRunning=true; // callback co the den truoc start() tra ve
  streamStartMs=juce::Time::getMillisecondCounter()|1; // expire neu callback khong den
- auto r=backend->start(); meter.running=r.wasOk(); streamRunning=r.wasOk(); lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage(); return r;}
+ juce::Result r;
+ try{ r=backend->start(); }
+ catch(const std::exception& ex){
+  r=juce::Result::fail(juce::String::fromUTF8(
+    "Audio thread/backend start lỗi: ")+juce::String(ex.what())
+    +juce::String::fromUTF8(" — đã dừng an toàn, đóng/mở lại thiết bị"));
+ }catch(...){
+  r=juce::Result::fail(juce::String::fromUTF8(
+    "Audio thread/backend start lỗi không xác định — đã dừng an toàn, đóng/mở lại thiết bị"));
+ }
+ if(r.failed()){try{backend->stop();}catch(...){}}
+ meter.running=r.wasOk(); streamRunning=r.wasOk();
+ lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage();
+ return r;}
 void AudioEngine::stop(){
  std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
  analyzeGen->fetch_add(1,std::memory_order_release);
- cancelSweepRecord(); streamRunning=false; if(backend)backend->stop(); meter.running=false;
+ cancelSweepRecord(); streamRunning=false;
+ if(backend){try{backend->stop();}catch(...){}}
+ meter.running=false;
  ring.clear(); // callback da dung: scope khong hien song cu nhu live (vong N)
  lastCallbackMs=0;streamStartMs=0;
  resetMeterLevels(); // Stop: khong de muc block cuoi treo nhu live
@@ -368,7 +448,10 @@ void AudioEngine::stop(){
 void AudioEngine::close(){
  std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
  analyzeGen->fetch_add(1,std::memory_order_release);
- stop(); streamGen.fetch_add(1); if(backend){backend->close();backend.reset();}
+ stop(); streamGen.fetch_add(1);
+ if(backend){try{backend->close();}catch(...){}backend.reset();}
+ streamError.store(0,std::memory_order_release);
+ callbackChannels.store(0,std::memory_order_release);
  channelPresentMask=0;deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
  resetMeterLevels();
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0;lastCallbackMs=0;lastCallbackFrames=0; }
@@ -510,6 +593,56 @@ bool AudioEngine::analyzeLoopbackAsync(
  }catch(...){return false;}
  return true;}
 
+void AudioEngine::noteStreamError(int code){
+ // Giu loi dau tien (nguyen nhan goc), dung an toan ngay: tat
+ // Generator/Pink, running=false, ban ghi Sweep dang do bi huy
+ // (mat thiet bi giua luot), status/deviceLost bao ro o UI tick
+ // ke tiep. Chi ghi atomic, goi duoc tu audio callback.
+ int expected=0;
+ if(!streamError.compare_exchange_strong(
+      expected,code,std::memory_order_acq_rel))
+  return;
+ deviceLostCached.store(true,std::memory_order_release);
+ meter.running.store(false,std::memory_order_release);
+ streamRunning.store(false,std::memory_order_release);
+ pinkOn.store(false,std::memory_order_release);
+ gen.on.store(false,std::memory_order_release);
+ gen.audibleAtomic.store(false,std::memory_order_release);
+ if(recording.load(std::memory_order_acquire)
+    &&!sweepFinishedNatural())
+  invalidateSweepRecord(3);
+}
+void AudioEngine::handleBackendCallback(const float* const* ins,
+ int inCount,float* outL,float* outR,int frames,
+ double timestampSec,bool discontinuity){
+ auto silence=[&]{
+  if(outL&&frames>0)std::fill(outL,outL+frames,0.0f);
+  if(outR&&frames>0)std::fill(outR,outR+frames,0.0f);};
+ if(frames<=0||!outL||!outR)return;
+ if(streamError.load(std::memory_order_acquire)!=0){
+  silence();return;}
+ // Kenh vao doi giua chung (driver doi che do/rut cam doi so
+ // kenh): block dau tien lap moc kenh that cua luot mo nay, lech
+ // moc la dung an toan + bao loi, khong noi mau kenh khac thanh
+ // Mea/Ref gia. Rate doi giua chung do backend watchdog/status
+ // bao lost (WinMM caps, WASAPI stream error, ASIO driver
+ // callback phia Vibe); timestamp dut da danh discontinuity.
+ if(inCount<1||inCount>8||!ins){
+  noteStreamError(2);silence();return;}
+ int baseline=callbackChannels.load(std::memory_order_acquire);
+ if(baseline==0)
+  callbackChannels.store(inCount,std::memory_order_release);
+ else if(inCount!=baseline){
+  noteStreamError(2);silence();return;}
+ try{
+  processMulti(ins,inCount,outL,outR,frames,timestampSec,
+               discontinuity);
+ }catch(...){
+  // Callback loi (het bo nho/loi noi bo DSP): khong thoat ngoai
+  // le vao thread driver, dau ra im lang, dung an toan bao ro.
+  noteStreamError(1);silence();
+ }
+}
 void AudioEngine::processMulti(const float* const* ins,int inCount,
  float* outL,float* outR,int frames,double timestampSec,bool discontinuity){
  if(frames<=0||!outL||!outR) return;
@@ -687,6 +820,14 @@ juce::String AudioEngine::status() const{
  // UI thread: cap nhat cache cho callback (deviceLost/xruns backend)
  // de callback khong deref con tro backend.
  refreshBackendCounters();expireStaleMeterLevels();
+ if(streamError.load(std::memory_order_acquire)!=0)
+  return juce::String::fromUTF8(
+    streamError.load(std::memory_order_acquire)==2
+     ?"Kênh vào đổi giữa chừng — đã dừng an toàn (Generator tắt), "
+      "kiểm tra soundcard rồi Làm mới, Mở thiết bị, Chạy"
+     :"Callback audio lỗi — đã dừng an toàn (Generator tắt), "
+      "kiểm tra soundcard/driver rồi Làm mới, Mở thiết bị, Chạy")
+   +(backend?juce::String(" | ")+backend->status():juce::String());
  if(backend&&backend->deviceLost())
   return juce::String::fromUTF8("Thiết bị đã rút/mất kết nối — cắm lại rồi bấm Làm mới thiết bị, Mở thiết bị, Chạy");
  juce::String s=backend?lastStatus+" | "+backend->status():lastStatus;
@@ -868,6 +1009,11 @@ bool audioBackendSelfTest(juce::String& log){
  devs[1].identity="winmm:3409:4105:Speakers (UMC204HD 192k)";
  devs[2].identity="wasapi:{bbbbbbbb-cccc-dddd-eeee-ffffffffffff}";
  devs[3].identity=devs[2].identity;
+ // CI277: listed WinMM that luon co identity exact
+ // winmm:<mid>:<pid>:<ten caps> (AudioTypes S/U); fixture thieu
+ // identity lam fallback/XS/id synthetic FAIL oan.
+ devs[5].identity="winmm:1:1:Microphone";
+ devs[6].identity="winmm:1:1:Speakers";
  check(U("WinMM ghép thu->phát cùng UMC204HD"),findPairedDevice(devs,0,false)==1);
  check(U("WinMM ghép phát->thu cùng UMC204HD"),findPairedDevice(devs,1,true)==0);
  check(U("WASAPI không ghép chéo sang WinMM"),findPairedDevice(devs,2,false)==3);
@@ -889,8 +1035,10 @@ bool audioBackendSelfTest(juce::String& log){
   // mac dinh khi khong ASIO/Shared.
   std::vector<DeviceInfo> excl;
   {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:9";
-   d.name="Line (UMC204HD)";d.inputChannels=2;excl.push_back(d);
+   d.name="Line (UMC204HD)";d.inputChannels=2;
+   d.identity="winmm:3409:4105:Line (UMC204HD)";excl.push_back(d);
    d.id="winmm-out:9";d.name="Speakers (UMC204HD)";
+   d.identity="winmm:3409:4105:Speakers (UMC204HD)";
    d.inputChannels=0;d.outputChannels=2;excl.push_back(d);
    d.backend=BackendKind::WasapiExclusive;d.id="wasapi-in:{E}";
    d.name="Line (UMC204HD)";d.inputChannels=2;d.outputChannels=0;excl.push_back(d);
@@ -924,8 +1072,10 @@ bool audioBackendSelfTest(juce::String& log){
   // Khong cap hoan chinh: fallback backend con thiet bi, khong de ASIO trong.
   std::vector<DeviceInfo> noPair;
   {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:8";
-   d.name="Microphone";d.inputChannels=1;noPair.push_back(d);
+   d.name="Microphone";d.inputChannels=1;
+   d.identity="winmm:1:1:Microphone";noPair.push_back(d);
    d.id="winmm-out:8";d.name="Speakers";
+   d.identity="winmm:1:1:Speakers";
    d.inputChannels=0;d.outputChannels=2;noPair.push_back(d);}
   {BackendKind wanted=BackendKind::Asio;int fi=-1,fo=-1;bool fb=false;
    check(U("Không cặp hoàn chỉnh: fallback Wave/Win còn thiết bị"),
@@ -968,13 +1118,18 @@ bool audioBackendSelfTest(juce::String& log){
  // phat "Speakers (XS SoundCard)" -> phai ghep duoc, khong im lang khong mo.
  mk(BackendKind::WinMM,"winmm-in:2","Headset Microphone (XS SoundCar",2,0);
  mk(BackendKind::WinMM,"winmm-out:2","Speakers (XS SoundCard)",0,2);
+ devs[7].identity="winmm:2:2:Headset Microphone (XS SoundCar";
+ devs[8].identity="winmm:2:2:Speakers (XS SoundCard)";
  check(U("WinMM tên cắt XS SoundCar/SoundCard ghép thu->phát"),findPairedDevice(devs,7,false)==8);
  check(U("WinMM tên cắt XS ghép phát->thu"),findPairedDevice(devs,8,true)==7);
  check(U("XS không ghép nhầm UMC204HD"),findPairedDevice(devs,7,false)!=1);
  mk(BackendKind::WinMM,"winmm-in:3","Line (USB HD 192k)",2,0);
  mk(BackendKind::WinMM,"winmm-out:3","Speakers (USB HD 192k)",0,2);
+ devs[9].identity="winmm:3:3:Line (USB HD 192k)";
+ devs[10].identity="winmm:3:3:Speakers (USB HD 192k)";
  check(U("Token chung USB/HD/192k không ghép"),findPairedDevice(devs,9,false)==-1);
  mk(BackendKind::WinMM,"winmm-out:4","Speakers (XS SoundCard)",0,2);
+ devs[11].identity="winmm:2:2:Speakers (XS SoundCard)";
  check(U("Ghép mơ hồ hai ứng viên bị chặn"),findPairedDevice(devs,7,false)==-1);
  check(U("Một token hãng Behringer không ghép khác model"),!sameDeviceName("Line (Behringer)","Speakers (Behringer)"));
  check(U("Scarlett 2i2 không ghép Scarlett 4i4"),!sameDeviceName("Line (Scarlett 2i2)","Speakers (Scarlett 4i4)"));
@@ -1048,6 +1203,7 @@ bool audioBackendSelfTest(juce::String& log){
   raw.back().sampleRates={48000,48000,0,96000,999999};
   raw.push_back(raw.back()); // trung y het
   add(BackendKind::WinMM,"winmm-in:0","Line (Khac)",2,0); // trung id khac ten
+  raw.back().identity="winmm:3409:4105:Line (Khac)";
   add(BackendKind::WasapiShared,"wasapi-in:{0.0.1.00000000}.{11111111-2222-3333-4444-555555555555}","Line",2,0); // sai kind
   add(BackendKind::WinMM,"winmm-in:01","Line",2,0); // index khong chuan
   add(BackendKind::WinMM,"winmm-in:2|Line","Line",2,0);
@@ -1073,7 +1229,8 @@ bool audioBackendSelfTest(juce::String& log){
    &&clean2[0].sampleRates.empty()
    &&validDeclaredRates(clean2[0]));
   // C1/bidi/BOM trong ten/note ve sinh du mien AudioTypes J, khong
-  // an endpoint; ten dai kep 256; trung chi khac note khu mot ban;
+  // an endpoint; ten WinMM dai kep 32 (nhan case goc giu nguyen
+  // van "kep 256" de doi chieu CI277); trung chi khac note khu;
   // ASIO ten rong lay suffix driver trong id.
   std::vector<DeviceInfo> raw3;
   {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:6";
@@ -1086,13 +1243,14 @@ bool audioBackendSelfTest(juce::String& log){
    d.name="";d.inputChannels=2;d.outputChannels=2;raw3.push_back(d);
    DeviceInfo big;d=big;d.backend=BackendKind::WinMM;d.id="winmm-in:7";
    d.name=juce::String::repeatedString("A",300);
+   d.identity="winmm:1:2:"+juce::String::repeatedString("A",32);
    d.inputChannels=2;raw3.push_back(d);}
   auto clean3=AudioEngine::sanitizeDeviceList(raw3,BackendKind::WinMM);
   auto cleanAsio=AudioEngine::sanitizeDeviceList(raw3,BackendKind::Asio);
   check(U("Loc danh sach: C1/bidi/BOM ve sinh, kep 256, trung khac note khu, ASIO ten tu id"),
    clean3.size()==2&&!hasControlChar(clean3[0].name)
    &&!hasControlChar(clean3[0].note)
-   &&clean3[1].name.length()==256
+   &&clean3[1].name.length()==32
    &&cleanAsio.size()==1&&cleanAsio[0].name=="UMC204HD");
   // Vong K: rate ngoai ASIO chi san pham, ASIO giu rate driver kep
   // 64 + sap xep chuan hoa trung khac thu tu; ten tho qua dai/kenh
@@ -1108,13 +1266,15 @@ bool audioBackendSelfTest(juce::String& log){
    for(int i=0;i<100;++i)a.sampleRates.push_back(192000-i*1000);
    raw4.push_back(a);
    DeviceInfo big=raw4[0];big.id="winmm-in:9";
-   big.name=juce::String::repeatedString("A",5000);raw4.push_back(big);
+   big.name=juce::String::repeatedString("A",5000);
+   big.identity="winmm:3409:4105:"+juce::String::repeatedString("A",32);
+   raw4.push_back(big);
    DeviceInfo ch=raw4[0];ch.id="winmm-in:10";ch.inputChannels=65;
    raw4.push_back(ch);}
   auto clean4=AudioEngine::sanitizeDeviceList(raw4,BackendKind::WinMM);
   auto clean4a=AudioEngine::sanitizeDeviceList(raw4,BackendKind::Asio);
   check(U("Loc danh sach K: rate san pham chuan hoa, ASIO kep 64, ten khung kep, kenh khung bo"),
-   clean4.size()==2&&clean4[1].name.length()==256
+   clean4.size()==2&&clean4[1].name.length()==32
    &&clean4[0].sampleRates.size()==2
    &&clean4[0].sampleRates[0]==44100&&clean4[0].sampleRates[1]==48000
    &&validDeclaredRates(clean4[0])
@@ -1139,13 +1299,15 @@ bool audioBackendSelfTest(juce::String& log){
    &&clean5[0].name.contains("UMC204HD")
    &&clean5[1].sampleRates.size()==1
    &&clean5[1].sampleRates[0]==48000);}
- // Vong M: ten/note khung kep 256 khong an endpoint; trung khac
+ // Vong M: ten WinMM khung kep 32/note kep 256 khong an endpoint;
+ // trung khac
  // note giu note co thong tin; ASIO nhieu rate thap van giu 48k.
  {std::vector<DeviceInfo> raw6;
   DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:13";
   d.name=juce::String::repeatedString("B",5000);
   d.note=juce::String::repeatedString("n",5000);
-  d.inputChannels=2;d.identity="winmm:3409:4105:Line (UMC204HD)";
+  d.inputChannels=2;
+  d.identity="winmm:3409:4105:"+juce::String::repeatedString("B",32);
   raw6.push_back(d);
   DeviceInfo e;d=e;d.backend=BackendKind::WinMM;d.id="winmm-in:14";
   d.name="Line (UMC204HD)";d.inputChannels=2;
@@ -1158,7 +1320,7 @@ bool audioBackendSelfTest(juce::String& log){
   auto clean6=AudioEngine::sanitizeDeviceList(raw6,BackendKind::WinMM);
   auto clean6a=AudioEngine::sanitizeDeviceList(raw6,BackendKind::Asio);
   check(U("Loc danh sach M: ten/note khung kep, trung giu note, ASIO giu rate san pham"),
-   clean6.size()==2&&clean6[0].name.length()==256
+   clean6.size()==2&&clean6[0].name.length()==32
    &&clean6[0].note.length()==256
    &&clean6[1].note.contains("ASIO")
    &&clean6a.size()==1&&clean6a[0].sampleRates.size()==64
@@ -2311,6 +2473,57 @@ bool audioBackendSelfTest(juce::String& log){
   for(int i=0;i<200000&&!doneFlag->load();++i)std::this_thread::yield();
   check(U("Analyze async xong sau khi huy engine, khong valid gia"),
         doneFlag->load()&&!validFlag->load());}
+ // CI277 duong loi audio-backend (ca trong base vong U chua co;
+ // khong nới check cu, them check moi dung nhan FAIL CI277).
+ {struct ThrowStartBackend:IAudioBackend{
+   BackendKind kind() const override{return BackendKind::Asio;}
+   std::vector<DeviceInfo> listDevices() override{return{};}
+   juce::Result open(const StreamConfig&,AudioCallback) override{
+    throw std::runtime_error("driver loi");}
+   juce::Result start() override{
+    throw std::runtime_error("thread loi");}
+   void stop() override{} void close() override{}
+   juce::String status() const override{return "fake-throw";}};
+  auto eOwned=std::make_unique<AudioEngine>();AudioEngine&e=*eOwned;
+  e.backend=std::make_unique<ThrowStartBackend>();
+  e.streamRunning=false;e.meter.running=false;
+  auto sr=e.start();
+  check(U("Audio thread loi: khong treo, bao loi"),
+   sr.failed()&&!e.streamRunning.load()&&!e.meter.running.load()
+   &&e.status().contains(U("Audio thread")));
+  e.close();}
+ {auto eOwned=std::make_unique<AudioEngine>();AudioEngine&e=*eOwned;
+  e.config.input.inputChannels=2;e.syncConfigMirror();
+  e.streamRunning=true;e.meter.running=true;
+  e.setPinkEnabled(true,-20);
+  std::vector<float> a(512,0.1f),b(512,0.1f),oL(512,1.0f),oR(512,1.0f);
+  const float* ins2[2]={a.data(),b.data()};
+  e.handleBackendCallback(ins2,2,oL.data(),oR.data(),512,0.0,false);
+  bool firstOk=e.streamError.load()==0;
+  const float* ins1[1]={a.data()};
+  oL.assign(512,1.0f);oR.assign(512,1.0f);
+  e.handleBackendCallback(ins1,1,oL.data(),oR.data(),512,512/48000.0,false);
+  bool silent=true;
+  for(float v:oL)silent=silent&&v==0.0f;
+  for(float v:oR)silent=silent&&v==0.0f;
+  check(U("Audio channel doi giua chung: bao loi ro"),
+   firstOk&&e.streamError.load()==2&&e.deviceLost()
+   &&!e.streamRunning.load()&&!e.meter.running.load()
+   &&!e.pinkEnabled()&&silent
+   &&e.status().contains(U("Kênh vào đổi giữa chừng")));
+  e.close();}
+ {auto eOwned=std::make_unique<AudioEngine>();AudioEngine&e=*eOwned;
+  e.streamRunning=true;e.meter.running=true;
+  e.setPinkEnabled(true,-20);
+  e.noteStreamError(1);
+  check(U("ASIO callback loi: dung an toan, bao loi ro"),
+   e.streamError.load()==1&&e.deviceLost()
+   &&!e.streamRunning.load()&&!e.meter.running.load()
+   &&!e.pinkEnabled()
+   &&e.status().contains(U("Callback audio lỗi")));
+  e.close();
+  check(U("Audio device mat giua chung: dung an toan"),
+   !e.isOpen()&&!e.streamRunning.load()&&!e.meter.running.load());}
  return all;
 }
 }

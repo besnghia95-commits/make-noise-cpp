@@ -611,6 +611,9 @@ public:
         else if (code == 2)
             error = juce::String::fromUTF8(
                 "ASIO driver yêu cầu reset — dừng rồi mở lại thiết bị");
+        else if (code == 3)
+            error = juce::String::fromUTF8(
+                "ASIO callback lỗi — đã dừng an toàn, đóng rồi mở lại thiết bị");
         return statusText + " frames="
             + juce::String(static_cast<juce::int64>(framesDone.load()))
             + (lost.load() && error.isNotEmpty() ? " loi:" + error : "")
@@ -719,6 +722,20 @@ private:
             std::atomic<int>& count;
             ~CallbackGuard() { count.fetch_sub(1); }
         } guard { callbacksInFlight };
+        // CI277 ASIO callback loi: ngoai le trong callback (cap phat
+        // inMulti, doc/ghi mau, callbackMulti) khong duoc thoat vao
+        // thread driver. Dung an toan: ngung nhan callback, lost=true,
+        // status bao ro (code 3), owner dong/mo lai tu thread ngoai.
+        try {
+            onBufferSwitchInner(index);
+        } catch (...) {
+            acceptingCallbacks.store(false);
+            driverErrorCode.store(3);
+            lost.store(true);
+        }
+    }
+
+    void onBufferSwitchInner(long index) {
 
         if (!acceptingCallbacks.load() || driver == nullptr
             || bufferSize <= 0 || (index != 0 && index != 1))
@@ -835,7 +852,7 @@ private:
     // lastError is written/read on the UI thread only. Driver-thread
     // errors go through these atomics and are formatted in status().
     juce::String lastError;
-    std::atomic<int> driverErrorCode { 0 }; // 1=rate changed, 2=reset
+    std::atomic<int> driverErrorCode { 0 }; // 1=rate, 2=reset, 3=callback loi
     std::atomic<double> driverErrorRate { 0.0 };
     juce::String statusText {
         juce::String::fromUTF8("ASIO native chưa mở") };

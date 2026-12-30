@@ -726,6 +726,10 @@ struct SubMapCanvas final:juce::Component{
 };
 struct SubMapDialog final:juce::Component,juce::Timer{
  mn::SubMapConfig cfg; mn::SubMapMetrics metrics;
+ // CI277 stage5: trang thai preset dung chung cua MainComponent;
+ // nap loi/thiet bi loi khong ghi de preset dang mo.
+ mn::PresetFileState* presetState=nullptr;
+ std::function<bool()> deviceOkFn;
  bool hasA=false; mn::SubMapMetrics metricsA; juce::String nameA;
  SubMapCanvas canvas;
  juce::ComboBox countBox,layoutBox,objectiveBox;
@@ -739,7 +743,10 @@ struct SubMapDialog final:juce::Component,juce::Timer{
  juce::TextEditor stackDelayEd[2],stackGainEd[2];
  juce::Label subHead[7],stackHead[3],topHead[8];
  juce::ToggleButton stackPolTgl[2];
- explicit SubMapDialog(int initialCount){
+ explicit SubMapDialog(int initialCount,
+                       mn::PresetFileState* presetStateIn=nullptr,
+                       std::function<bool()> deviceOkIn={})
+  :presetState(presetStateIn),deviceOkFn(std::move(deviceOkIn)){
   auto U=[](const char*s){return juce::String::fromUTF8(s);};
   mn::applySubLayout(cfg,2,juce::jlimit(2,8,initialCount),1.0);
   canvas.cfg=&cfg;addAndMakeVisible(canvas);
@@ -825,12 +832,33 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    auto f=appDataFile("submap-preset.txt");
    auto presetText=mn::subMapSerialize(cfg); // invalid -> rong
    bool ok=presetText.isNotEmpty()&&writeAtomicText(f,presetText);
+   if(ok&&presetState)presetState->path=mn::resolvePresetPath(
+    f.getParentDirectory().getFullPathName(),f.getFileName());
    info.setText(ok?juce::String::fromUTF8("Đã lưu preset ")+f.getFullPathName():juce::String::fromUTF8("Lưu preset lỗi/cấu hình không hợp lệ — chưa ghi file"),
     juce::dontSendNotification);};
   loadPresetBtn.onClick=[this]{
-   auto f=appDataOrLegacy("submap-preset.txt");
+   // Duong dan tuong doi neo thu muc du lieu du an, ten file co
+   // dau cham giu nguyen; ban legacy CWD chi dung khi ban chinh
+   // chua co. Nap loi/thiet bi loi giu nguyen preset dang mo.
+   auto anchored=juce::File(mn::resolvePresetPath(
+    appDataFile("submap-preset.txt").getParentDirectory()
+     .getFullPathName(),"submap-preset.txt"));
+   auto f=anchored.existsAsFile()?anchored
+                                 :appDataOrLegacy("submap-preset.txt");
    mn::SubMapConfig loaded;
-   if(f.existsAsFile()&&mn::subMapParse(f.loadFileAsString(),loaded)){
+   const bool loadOk=f.existsAsFile()
+    &&mn::subMapParse(f.loadFileAsString(),loaded);
+   const bool deviceOk=!deviceOkFn||deviceOkFn();
+   if(loadOk&&presetState&&!presetState->loadPreset(
+       f.getParentDirectory().getFullPathName(),
+       f.getFullPathName(),true,deviceOk)){
+    info.setText(juce::String::fromUTF8(
+     "Thiết bị đang lỗi — giữ nguyên preset đang mở, chưa nạp preset mới"),
+     juce::dontSendNotification);return;}
+   if(!loadOk&&presetState)presetState->loadPreset(
+    f.getParentDirectory().getFullPathName(),
+    f.getFullPathName(),false,deviceOk); // loi: giu duong dan cu
+   if(loadOk){
     cfg=loaded;{int n=(int)cfg.subs.size();bool lr=n>8;lrTgl.setToggleState(lr,juce::dontSendNotification);
      countBox.setSelectedId(lr?(n+1)/2:n,juce::dontSendNotification);}
     layoutBox.setSelectedId((cfg.subs.size()>8&&cfg.subs.size()%2==1)?5:cfg.layout+1,juce::dontSendNotification);
@@ -1240,6 +1268,9 @@ struct AlignGraph final:juce::Component{
 };
 struct GiaoThoaDialog final:juce::Component{
  std::vector<mn::AlignTrace> traces;
+ // CI277 stage5: trang thai preset dung chung cua MainComponent.
+ mn::PresetFileState* presetState=nullptr;
+ std::function<bool()> deviceOkFn;
  std::function<mn::TFFrame()> liveTf;
  std::function<std::vector<mn::FeedbackMark>()> marksFn;
  mn::AlignPosition positions[4];
@@ -1313,8 +1344,12 @@ struct GiaoThoaDialog final:juce::Component{
    b->onChange=[this,k,b]{int sel=b->getSelectedId();if(sel>=2&&sel-2<(int)traces.size()){selectedTraceIds[k]=traceIdentity(traces[(size_t)sel-2]);int ord=0;for(int i=0;i<sel-2;++i)if(traceIdentity(traces[(size_t)i])==selectedTraceIds[k])++ord;selectedTraceOrdinals[k]=ord;}else{selectedTraceIds[k]=0;selectedTraceOrdinals[k]=-1;}};}}
  GiaoThoaDialog(std::vector<mn::AlignTrace> t,
                 std::function<mn::TFFrame()> live,
-                std::function<std::vector<mn::FeedbackMark>()> marks)
-   :traces(std::move(t)),liveTf(std::move(live)),marksFn(std::move(marks)){
+                std::function<std::vector<mn::FeedbackMark>()> marks,
+                mn::PresetFileState* presetStateIn=nullptr,
+                std::function<bool()> deviceOkIn={})
+   :traces(std::move(t)),presetState(presetStateIn),
+    deviceOkFn(std::move(deviceOkIn)),
+    liveTf(std::move(live)),marksFn(std::move(marks)){
   auto U=[](const char*s){return juce::String::fromUTF8(s);};
   for(int i=0;i<4;++i)positions[i].name=U("Vị trí ")+juce::String(i+1);
   for(int i=0;i<4;++i)posBox.addItem(U("Vị trí mic ")+juce::String(i+1),i+1);
@@ -1525,14 +1560,36 @@ struct GiaoThoaDialog final:juce::Component{
    std::vector<mn::AlignPosition> all(positions,positions+4);
    auto f=appDataFile("giaothoa-preset.txt");
    bool ok=writeAtomicText(f,mn::alignSessionSerialize(all,cfg));
+   if(ok&&presetState)presetState->path=mn::resolvePresetPath(
+    f.getParentDirectory().getFullPathName(),f.getFileName());
    info.setText(ok?juce::String::fromUTF8("Đã lưu preset ")+f.getFullPathName():juce::String::fromUTF8("Lưu preset lỗi"),
      juce::dontSendNotification);};
   loadBtn.onClick=[this]{
-   auto f=appDataOrLegacy("giaothoa-preset.txt");
+   // Neo duong dan tuong doi vao thu muc du lieu du an nhu
+   // SubMap; nap loi/thiet bi loi giu nguyen preset dang mo.
+   auto anchored=juce::File(mn::resolvePresetPath(
+    appDataFile("giaothoa-preset.txt").getParentDirectory()
+     .getFullPathName(),"giaothoa-preset.txt"));
+   auto f=anchored.existsAsFile()?anchored
+                                 :appDataOrLegacy("giaothoa-preset.txt");
    std::vector<mn::AlignPosition> all;
-   if(!f.existsAsFile()||!mn::alignSessionParse(f.loadFileAsString(),all,cfg)){
+   auto loadedCfg=cfg; // preset loi khong ghi de cau hinh dang mo
+   const bool loadOk=f.existsAsFile()
+    &&mn::alignSessionParse(f.loadFileAsString(),all,loadedCfg);
+   const bool deviceOk=!deviceOkFn||deviceOkFn();
+   if(loadOk&&presetState&&!presetState->loadPreset(
+       f.getParentDirectory().getFullPathName(),
+       f.getFullPathName(),true,deviceOk)){
+    info.setText(juce::String::fromUTF8(
+     "Thiết bị đang lỗi — giữ nguyên preset đang mở, chưa nạp preset mới"),
+     juce::dontSendNotification);return;}
+   if(!loadOk){
+    if(presetState)presetState->loadPreset(
+     f.getParentDirectory().getFullPathName(),
+     f.getFullPathName(),false,deviceOk); // loi: giu duong dan cu
     info.setText(juce::String::fromUTF8("Không nạp được giaothoa-preset.txt"),
       juce::dontSendNotification);return;}
+   cfg=loadedCfg;
    for(int i=0;i<4;++i)positions[i]=i<(int)all.size()?all[(size_t)i]:mn::AlignPosition();
    tempEd.setText(juce::String(cfg.tempC,1),juce::dontSendNotification);
    bandLoEd.setText(juce::String(cfg.bandLowHz,0),juce::dontSendNotification);
@@ -3033,7 +3090,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   juce::DialogWindow::LaunchOptions opts;
   auto* dialog=new GiaoThoaDialog(std::move(traces),
    [this]{return lastTF;},
-   [this]{auto ms=feedbackDetector.marks();for(auto&mk:ms)mk.notchGainDb=notchStepDb(mk.notchGainDb);return ms;});
+   [this]{auto ms=feedbackDetector.marks();for(auto&mk:ms)mk.notchGainDb=notchStepDb(mk.notchGainDb);return ms;},
+   &presetFileState,[this]{return !engine.deviceLost();});
   if(demo)dialog->seedDemoForScreenshot();
   mn::ui::applySkinToTree(*dialog,lightSkin,nullptr);
   opts.content.setOwned(dialog);
@@ -3047,7 +3105,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  subMapButton.setButtonText(juce::String::fromUTF8("SubMap"));subMapButton.setTooltip(juce::String::fromUTF8("SubMap 2D/3D (Alt+M)"));
  subMapButton.onClick=[this]{
   juce::DialogWindow::LaunchOptions opts;
-  opts.content.setOwned(new SubMapDialog(selId(subBox,2,8,4)));
+  opts.content.setOwned(new SubMapDialog(selId(subBox,2,8,4),
+   &presetFileState,[this]{return !engine.deviceLost();}));
   opts.dialogTitle=juce::String::fromUTF8("SubMap — mô hình điểm nguồn, nhập tay DSP, kiểm chứng TF");
   opts.dialogBackgroundColour=lightSkin?juce::Colour(0xffe8eaec):juce::Colour(0xff202326);
   opts.escapeKeyTriggersCloseButton=true;
@@ -5587,6 +5646,9 @@ void MainComponent::showManageConfigurations(){
     if(name.isEmpty())name=configNames[i].isNotEmpty()?configNames[i]:U("Cấu hình ")+juce::String(i+1);
     juce::String error;
     if(store.saveSlot(i,name,captureConfigSnapshot(),&error)){
+     configSession.restore(store,mn::resolveConfigSnapshotPath(
+      store.file().getParentDirectory().getFullPathName(),
+      store.file().getFileName())); // phien dang dung = file moi luu
      configValid[i]=true;configMode[i]=mode;configTf[i]=tfView;configNames[i]=name;
      bool settingsOk=saveSettings();
      result.setText((settingsOk?U("Đã lưu snapshot toàn bộ ")+name+U(" (thiết bị/engine/tab/Generator/SPL/skin)"):U("Đã lưu snapshot ")+name+U(" nhưng không lưu được settings"))
@@ -5594,8 +5656,22 @@ void MainComponent::showManageConfigurations(){
     else result.setText(U("Không lưu được snapshot: ")+error,juce::dontSendNotification);}
    else if(id>=100){int i=id-100;auto& d=currentDoc;
     auto snap=mn::ConfigSnapshotStore::slotSnapshot(d.root,i);
+    // CI277 config-snapshot: khoi phuc tu file loi giu nguyen cau
+    // hinh dang dung. Duong dan tuong doi neo thu muc du an, ten
+    // file giu nguyen. Ngoai le duy nhat: o da cuu tung phan
+    // (doc.corrupt kem snapshot o hop le) van nap duoc o cuu do.
+    const auto configPath=mn::resolveConfigSnapshotPath(
+     store.file().getParentDirectory().getFullPathName(),
+     store.file().getFileName());
+    const bool restored=configSession.restore(store,configPath);
+    if(!restored&&!(d.corrupt&&snap.isObject())){
+     result.setText(U("configs.json lỗi: ")+d.error
+      +U(" — giữ nguyên cấu hình hiện tại, không nạp"),
+      juce::dontSendNotification);return;}
     if(snap.isObject()){juce::String note;
      if(applyConfigSnapshot(snap,note)){
+      if(!restored){configSession.current=d.root;
+       configSession.path=configPath;} // o cuu: ghi nhan dang dung
       configNames[i]=mn::ConfigSnapshotStore::slotName(d.root,i);
       configValid[i]=true;configMode[i]=mode;configTf[i]=tfView;bool settingsOk=saveSettings();
       result.setText(U("Đã nạp ")+configNames[i]+U(": ")+note+(settingsOk?juce::String():U(" — không lưu được settings"))
@@ -5730,6 +5806,35 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
  if(dynamic_cast<juce::TextEditor*>(origin)!=nullptr) return false;
  auto mods=k.getModifiers(); int code=k.getKeyCode();
  auto plain=[&]{return !mods.isCtrlDown()&&!mods.isAltDown()&&!mods.isCommandDown();};
+ // CI277 ctrl-repaint: Ctrl+Tab/Ctrl+Shift+Tab/Ctrl+so chuyen
+ // tab, Ctrl+W dong tab; moi duong deu repaint the engine dang
+ // chon + thanh tab ngay (tabBox.onChange chi repaint toan cua
+ // so, the con trong Ctrl viewport giu bong chon cu). Mot tab
+ // duy nhat van repaint the dang chon, khong nuot phim im lang.
+ // Khong cuop phim cu: 1-9 thuong la View Preset, Alt+1..5 zoom
+ // Hz, Ctrl+W/Ctrl+Tab truoc day khong co chuc nang nao.
+ auto repaintSelectedCard=[this]{
+  refreshEngineCards();
+  const int sel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
+  specCards[sel].repaint();tfCards[sel].repaint();
+  tabBox.repaint();repaint();};
+ auto selectTab=[this,&repaintSelectedCard](int n){
+  if(n<0||n>=(int)tabs.size()){repaintSelectedCard();return;}
+  if(n==activeTab){repaintSelectedCard();return;}
+  tabBox.setSelectedId(n+1); // onChange: luu tab cu, resized, repaint
+  repaintSelectedCard();};
+ if(mods.isCtrlDown()&&code==juce::KeyPress::tabKey){
+  const int count=(int)tabs.size();
+  if(count>0){
+   const int step=mods.isShiftDown()?-1:1;
+   selectTab(((activeTab+step)%count+count)%count);}
+  else repaintSelectedCard();
+  return true;}
+ if(mods.isCtrlDown()&&code>='1'&&code<='9'){
+  selectTab(code-'1');return true;}
+ if(mods.isCtrlDown()&&code=='W'){
+  if(tabs.size()>1)handleMenuId(310); // dong tab, chon the con lai
+  repaintSelectedCard();return true;}
  if(code==juce::KeyPress::F1Key){showMenu(6);return true;}
  if(code==juce::KeyPress::F2Key){renameTrace(captureIdxBox.getSelectedId()-1);return true;}
  if(code==juce::KeyPress::deleteKey){confirmDeleteTrace(captureIdxBox.getSelectedId()-1);return true;}
@@ -5938,11 +6043,13 @@ void MainComponent::refreshDevices(){
 juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet bi huy hop cu
  int inIdx=inputBox.getSelectedId()-1,outIdx=outputBox.getSelectedId()-1;
  if(inIdx<0||outIdx<0||inIdx>=(int)devices.size()||outIdx>=(int)devices.size()){
+  presetFileState.selectDevice({},false); // mo that bai: giu preset cu
   status.setText(juce::String::fromUTF8("Chưa chọn đủ thiết bị thu/phát"),juce::dontSendNotification);
   result.setText(status.getText(),juce::dontSendNotification);
   return juce::Result::fail(status.getText());}
  mn::StreamConfig cfg; cfg.input=devices[(size_t)inIdx]; cfg.output=devices[(size_t)outIdx];
  if(!mn::isKnownBackend(cfg.input.backend)||!mn::isKnownBackend(cfg.output.backend)){
+  presetFileState.selectDevice(cfg.input.id,false);
   status.setText(juce::String::fromUTF8("Thiết bị chưa rõ đường âm thanh (Unknown) — chọn thiết bị ASIO/WASAPI/Wave khác"),juce::dontSendNotification);
   result.setText(status.getText(),juce::dontSendNotification);
   return juce::Result::fail(status.getText());}
@@ -5953,6 +6060,9 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
  cfg.pairStart=(cfg.input.backend==mn::BackendKind::Asio&&(persistedPairStart==0||persistedPairStart==2||persistedPairStart==4||persistedPairStart==6)&&persistedPairStart+2<=cfg.inputChannelCount)?persistedPairStart:0;
  cfg.sampleRate=desiredRate(rateBox);cfg.bufferFrames=desiredBuffer(bufferBox);
  auto r=engine.open(cfg);
+ // Chon thiet bi chi ghi nhan khi mo thanh cong; that bai giu
+ // nguyen thiet bi + duong dan preset dang mo (CI277 stage5).
+ presetFileState.selectDevice(cfg.input.id,r.wasOk());
  juce::String msg=r.wasOk()?engine.status()+juce::String::fromUTF8(" — bấm Chạy để đo"):r.getErrorMessage();
  if(persistedPairStart!=0&&cfg.pairStart==0)msg+=juce::String::fromUTF8(" | AsioPair ")+juce::String(persistedPairStart)+juce::String::fromUTF8(" không áp được (backend/kênh), dùng cặp 0");
  if(r.wasOk()&&cfg.inputChannelCount<2)msg+=juce::String::fromUTF8(" | Thiếu Ref: thiết bị chỉ 1 kênh vào, TF không đo được, Spectrum In1 vẫn đo");
@@ -5962,6 +6072,15 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
  return r;
 }
 void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; static bool lastTfView=false;
+ // Mo/dong/rut thiet bi doi visibility the engine ngay, khong
+ // cho resize cua so moi an/hien (CI277 engine-card-visibility).
+ static int lastDeviceOpen=-1;
+ const int deviceOpenNow=(engine.isOpen()||captureDemo||irDemo
+  ||feedbackDemo)?1:0;
+ if(lastDeviceOpen!=deviceOpenNow){
+  const bool first=lastDeviceOpen<0;
+  lastDeviceOpen=deviceOpenNow;
+  if(!first)resized();}
  if(lastHist!=capture.history.size()||lastTfView!=tfView){
   lastHist=capture.history.size();lastTfView=tfView;rebuildTraceList();}
  static int lastBtnState=-1;int btnState=(tfView?1:0)|(engine.pinkEnabled()?2:0);
@@ -6367,8 +6486,15 @@ void MainComponent::resized(){
               (juce::Component*)&genOutputBox,(juce::Component*)&genMinusButton,
               (juce::Component*)&genPlusButton,(juce::Component*)&genFreqEditor,(juce::Component*)&genWavButton,(juce::Component*)&genLabel,(juce::Component*)&tfAvgBox,
               (juce::Component*)&trackButton,(juce::Component*)&engineEmptyHint})c->setVisible(true);
-  for(int i=0;i<4;++i){specCards[i].setVisible(!tfView&&i<specEngineCount);
-   tfCards[i].setVisible(tfView&&i<tfEngineCount);}
+  // CI277 engine-card-visibility: the engine an khi chua mo
+  // thiet bi (ke ca da khai tu settings), chi hien khi engine
+  // da mo that hoac anh mau CI demo; chua mo thi hint noi ro
+  // o khoi the ben duoi thay vi the chay gia.
+  const bool deviceOpen=engine.isOpen()||captureDemo||irDemo
+   ||feedbackDemo;
+  for(int i=0;i<4;++i){
+   specCards[i].setVisible(deviceOpen&&!tfView&&i<specEngineCount);
+   tfCards[i].setVisible(deviceOpen&&tfView&&i<tfEngineCount);}
   timerLabel.setVisible(showTimer);
   // run156: Ctrl chay doc mot chieu, khong neo View/Generator theo day
   // (DPI150 ch~404 tung de +Engine len Signal Generator). Cao thu gon
@@ -6406,11 +6532,15 @@ void MainComponent::resized(){
     ctrlGearButton.setBounds(6+2*w/3,y,w-2*w/3-3,rowH);}
    else{trackButton.setVisible(false);
     timerButton.setBounds(6,y,w/2-3,rowH);ctrlGearButton.setBounds(6+w/2,y,w/2-3,rowH);}}
-  {int cnt=visibleEngineCardCount(tfView,specEngineCount,tfEngineCount);
+  {const int declared=visibleEngineCardCount(tfView,specEngineCount,tfEngineCount);
+   const int cnt=deviceOpen?declared:0;
    engineEmptyHint.setVisible(cnt==0);
-   if(cnt==0){engineEmptyHint.setText(juce::String::fromUTF8(tfView
-     ?"Chưa khai TF Engine — bấm + TF Engine để khai cổng"
-     :"Chưa khai Spectrum Engine — bấm + Spectrum Engine để khai cổng"),juce::dontSendNotification);
+   if(cnt==0){engineEmptyHint.setText(juce::String::fromUTF8(
+     declared>0
+      ?"Chưa mở thiết bị — mở I-O/chọn thiết bị rồi bấm Chạy để hiện thẻ engine"
+      :tfView
+       ?"Chưa khai TF Engine — bấm + TF Engine để khai cổng"
+       :"Chưa khai Spectrum Engine — bấm + Spectrum Engine để khai cổng"),juce::dontSendNotification);
     engineEmptyHint.setBounds(6,nextRow(compactCtrl?30:36),w,compactCtrl?30:36);}
    for(int i=0;i<cnt;++i){auto&card=tfView?tfCards[i]:specCards[i];
     // TF card: ten + 2 dong den Mea/Ref + hang Find Delay/so ms,
@@ -6418,7 +6548,7 @@ void MainComponent::resized(){
     int cardH=tfView?tfDelayCardHeight(compactCtrl):(compactCtrl?30:40);
     card.setBounds(6,nextRow(cardH),w,cardH);}
    addEngineButton.setButtonText(tfView?"+ TF Engine":"+ Spectrum Engine");
-   addEngineButton.setEnabled(cnt<4);
+   addEngineButton.setEnabled(declared<4);
    addEngineButton.setBounds(6,nextRow(rowH),w,rowH);}
   peakHoldButton.setVisible(false);engineBox.setVisible(false);
   if(showTimer)timerLabel.setBounds(6,nextRow(20),w,20);

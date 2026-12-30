@@ -96,6 +96,15 @@
 #ifndef MMSYSERR_ALLOCATED
 #define MMSYSERR_ALLOCATED 4
 #endif
+#ifndef MMSYSERR_INVALHANDLE
+#define MMSYSERR_INVALHANDLE 5
+#endif
+#ifndef MMSYSERR_NODRIVER
+#define MMSYSERR_NODRIVER 6
+#endif
+#ifndef MMSYSERR_NOMEM
+#define MMSYSERR_NOMEM 7
+#endif
 namespace mn {
 namespace {
 juce::String U(const char* t){ return juce::String::fromUTF8(t); }
@@ -204,7 +213,8 @@ bool isFullwidthCp(juce::juce_wchar c){
 }
 juce::String sanitizeDeviceName(const juce::String& raw){
  // szPname chi 32 ky tu nhung helper dung ca cho ten cfg/identity:
- // kep 256 nhu WASAPI, ten khong lo khong phinh cfg/UI/status.
+ // kep 256 nhu WASAPI o helper nay, ten khong lo khong phinh
+ // cfg/UI/status; ten listed WinMM kep 32 o sanitize AudioEngine.
  // Dem codepoint de gop khoang trang lien tiep va lui cum
  // chu+dau to hop o bien cat ma khong quet chuoi khong lo.
  juce::juce_wchar buf[256];
@@ -513,10 +523,17 @@ struct WinMmState{
    case 5:return "dừng bị kẹt (callback/worker chưa xong)";
    case 6:return "đóng bị kẹt (worker/callback chưa xong)";
    case 7:return "close gọi từ callback audio";
+   case 8:return "callback/worker audio lỗi, đã dừng an toàn";
+   case 9:return "buffer WinMM lỗi, đã dừng an toàn";
    default:return "chưa rõ lý do";}
  }
  // Ghi ly do lan dau mat (khong ghi de ly do goc bang loi he qua).
  bool markLost(int reason,int mmResult=0){
+  // CI277: mat thiet bi/loi stream giua chung dung an toan ngay
+  // (running=false), khong de worker/callback chay tiep tren
+  // handle/format cu; owner dong/mo lai tu thread ngoai.
+  running.store(false,std::memory_order_release);
+  accepting.store(false,std::memory_order_release);
   if(lostFlag.exchange(true)) return false;
   lostReason.store(reason,std::memory_order_release);
   lostMmResult.store(mmResult,std::memory_order_release);
@@ -686,7 +703,14 @@ struct WinMmState{
   // WinMM khong co notification mat thiet bi chuan: phat hien qua loi
   // AddBuffer/Write lien tiep o day va watchdog caps o duoi. Chua
   // chung minh tren may that (rut USB giua luc chay).
-  if(errors>=numBuffers&&markLost(1,mmResult)){
+  // CI277: buffer loi nghiem trong (handle khong hop le/khong
+  // driver/het bo nho) dung an toan ngay, khong cho lien tiep;
+  // loi tam thoi van dem xrun+gap va thu phuc hoi nhu cu.
+  if((mmResult==MMSYSERR_INVALHANDLE||mmResult==MMSYSERR_NODRIVER
+      ||mmResult==MMSYSERR_NOMEM)&&markLost(9,mmResult)){
+   setStatus(U("WinMM mất thiết bị: buffer ")+U(what)
+             +U(" lỗi, đã dừng an toàn — kiểm tra cáp/USB rồi mở lại thiết bị"));
+  }else if(errors>=numBuffers&&markLost(1,mmResult)){
    setStatus(U("WinMM mất thiết bị: lỗi ")+U(what)
              +U(" liên tiếp — kiểm tra cáp/USB rồi mở lại thiết bị"));
   }
@@ -958,6 +982,8 @@ struct WinMmState{
  }
  void workerLoop(){
   while(!workerStop.load(std::memory_order_acquire)){
+   bool busyCounted=false;
+   try{
    if(wakeEvent) WaitForSingleObject(wakeEvent,100);
    else Sleep(10);
    // (1) workerBusy phu TOAN BO iteration: drainOut/drainIn/
@@ -965,6 +991,7 @@ struct WinMmState{
    // workerBusy==0 moi coi quiescent, worker cu khong ghi state
    // run moi sau stop/start.
    workerBusy.fetch_add(1,std::memory_order_acq_rel);
+   busyCounted=true;
    for(;;){
     bool any=drainOut();
     any=drainInSlice(2)||any;      // lat 2 buffer (3)
@@ -983,6 +1010,15 @@ struct WinMmState{
     if(workerStop.load(std::memory_order_acquire)) break;
    }
    workerBusy.fetch_sub(1,std::memory_order_acq_rel);
+   busyCounted=false;
+   }catch(...){
+    // CI277: audio thread loi khong terminate/treo workerBusy:
+    // markLost dung an toan, bao ro, worker ket thuc sach.
+    if(busyCounted)workerBusy.fetch_sub(1,std::memory_order_acq_rel);
+    if(markLost(8))
+     setStatus(U("WinMM audio thread/callback lỗi — đã dừng an toàn, đóng/mở lại thiết bị"));
+    break;
+   }
   }
   workerDone.store(true,std::memory_order_release);
  }
@@ -1023,13 +1059,22 @@ struct WinMmState{
   double ts=(double)frameCounter.fetch_add((uint64_t)frames,
                                            std::memory_order_relaxed)
             /(double)config.sampleRate;
-  if(callbackMulti){
-   const float* ptrs[8];
-   for(int c=0;c<nCh;++c) ptrs[c]=insBuf[c].data();
-   callbackMulti(ptrs,nCh,outL.data(),outR.data(),frames,ts,gap);
-  }else if(callback){
-   callback(insBuf[0].data(),nCh>1?insBuf[1].data():zeroR.data(),
-            outL.data(),outR.data(),frames,ts,nCh,gap);
+  try{
+   if(callbackMulti){
+    const float* ptrs[8];
+    for(int c=0;c<nCh;++c) ptrs[c]=insBuf[c].data();
+    callbackMulti(ptrs,nCh,outL.data(),outR.data(),frames,ts,gap);
+   }else if(callback){
+    callback(insBuf[0].data(),nCh>1?insBuf[1].data():zeroR.data(),
+             outL.data(),outR.data(),frames,ts,nCh,gap);
+   }
+  }catch(...){
+   // CI277: callback loi dung an toan, dau ra im lang, buffer
+   // phat khong ghi block loi (recheck lost o duoi chan Write).
+   if(markLost(8))
+    setStatus(U("WinMM callback audio lỗi — đã dừng an toàn, đóng/mở lại thiết bị"));
+   std::fill(outL.begin(),outL.begin()+frames,0.0f);
+   std::fill(outR.begin(),outR.begin()+frames,0.0f);
   }
   drainOut(); // giai phong buffer phat da xong truoc khi chon
   recoverStrandedOut();
@@ -1868,6 +1913,7 @@ private:
    return juce::Result::fail(msg);
   };
 
+  try{
   st->wakeEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
   if(!st->wakeEvent)
    return fail(U("WinMM không tạo được event worker"));
@@ -1928,6 +1974,11 @@ private:
    st->outHdr[i].dwUser=(DWORD_PTR)(uint32_t)i;
    if(waveOutPrepareHeader(st->outHandle,&st->outHdr[i],sizeof(WAVEHDR))!=MMSYSERR_NOERROR)
     return fail(U("WinMM chuẩn bị buffer phát lỗi"));
+  }
+  }catch(...){
+   // CI277: khong tao duoc worker thread / cap phat buffer loi
+   // thanh loi mo ro, dong sach state vua tao, khong sap/treo.
+   return fail(U("WinMM không tạo được worker thread/buffer — đã dừng an toàn, thử mở lại thiết bị"));
   }
   st->opened.store(true,std::memory_order_release);
   st->setStatus(U("WinMM đã mở ")+juce::String(cfg.sampleRate)+U(" Hz, ")

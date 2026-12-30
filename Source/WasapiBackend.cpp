@@ -935,7 +935,11 @@ struct WasapiShared {
 // stop()/close() từ thread UI để join và Stop client.
 enum LostReason {
     LostNone = 0, LostDeviceRemoved, LostDeviceState, LostInactive,
-    LostCom, LostCapture, LostRender, LostReset, LostThread
+    LostCom, LostCapture, LostRender, LostReset, LostThread,
+    // CI277: callback nem ngoai le / thread audio loi / format
+    // (rate/kenh) doi giua chung deu dung an toan + bao ro, khong
+    // thoat ngoai le khoi thread (terminate) hay chay tiep format cu.
+    LostCallback, LostFormatChange
 };
 
 void markLostLocked(const std::shared_ptr<WasapiShared>& shared,
@@ -969,6 +973,11 @@ juce::String lostReasonText(int reason) {
         case LostRender: return U("lỗi render stream");
         case LostReset: return U("Reset buffer trước Start lỗi");
         case LostThread: return U("không tạo được thread audio");
+        case LostCallback:
+            return U("callback audio lỗi, đã dừng an toàn");
+        case LostFormatChange:
+            return U("format/rate/kênh thiết bị đổi giữa chừng, "
+                     "đã dừng an toàn");
         default: return U("lỗi stream");
     }
 }
@@ -1055,7 +1064,23 @@ public:
         return S_OK; // đổi thiết bị mặc định không làm mất endpoint đã mở
     }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(
-            LPCWSTR, const PROPERTYKEY) override {
+            LPCWSTR pwstrDeviceId, const PROPERTYKEY key) override {
+        // CI277: PKEY_AudioEngine_DeviceFormat doi = rate/kenh/
+        // format endpoint doi giua chung. Stream da mo exact format
+        // cu khong con dung su that: markLost dung an toan, bao ro,
+        // khong chay tiep tren format khac im lang. So GUID thu
+        // cong de khong phu thuoc ten hang trong SDK.
+        const GUID& g = key.fmtid;
+        bool deviceFormat = key.pid == 0
+            && g.Data1 == 0xf19f064d && g.Data2 == 0x082c
+            && g.Data3 == 0x4e27 && g.Data4[0] == 0xbc
+            && g.Data4[1] == 0x73 && g.Data4[2] == 0x68
+            && g.Data4[3] == 0x82 && g.Data4[4] == 0xa1
+            && g.Data4[5] == 0xbb && g.Data4[6] == 0x8e
+            && g.Data4[7] == 0x4c;
+        if (deviceFormat && matches(pwstrDeviceId))
+            markLostIfGeneration(shared, generation, true,
+                                 LostFormatChange);
         return S_OK;
     }
 
@@ -1640,7 +1665,7 @@ public:
         try {
             captureThread = std::thread([this] { captureLoop(); });
             renderThread = std::thread([this] { renderLoop(); });
-        } catch (const std::exception&) {
+        } catch (...) {
             shared->running.store(false);
             shared->wakeBoth();
             joinThreadsLocked();
@@ -2512,6 +2537,12 @@ private:
     }
 
     void captureLoop() {
+        // CI277: loi thread audio (cap phat/COM/callback) thanh
+        // markLost dung an toan, khong terminate tien trinh.
+        try { captureLoopInner(); }
+        catch (...) { markLost(shared, true, LostThread); }
+    }
+    void captureLoopInner() {
         ComInit com;
         if (!com.usable()) {
             markLost(shared, true, LostCom, com.hr);
@@ -2601,17 +2632,29 @@ private:
                         ? (double)processedFrames
                               / (double)config.sampleRate
                         : 0.0;
-                    if (callbackMulti) {
-                        const float* ptrs[2] = {insBuf[0].data(),
-                                                insBuf[1].data()};
-                        callbackMulti(ptrs, nCh, outL.data(),
-                                      outR.data(), (int)chunk, ts, gap);
-                    } else if (callback) {
-                        callback(insBuf[0].data(),
-                                 nCh > 1 ? insBuf[1].data()
-                                         : zeroR.data(),
-                                 outL.data(), outR.data(), (int)chunk,
-                                 ts, nCh, gap);
+                    try {
+                        if (callbackMulti) {
+                            const float* ptrs[2] = {insBuf[0].data(),
+                                                    insBuf[1].data()};
+                            callbackMulti(ptrs, nCh, outL.data(),
+                                          outR.data(), (int)chunk,
+                                          ts, gap);
+                        } else if (callback) {
+                            callback(insBuf[0].data(),
+                                     nCh > 1 ? insBuf[1].data()
+                                             : zeroR.data(),
+                                     outL.data(), outR.data(),
+                                     (int)chunk, ts, nCh, gap);
+                        }
+                    } catch (...) {
+                        // CI277: callback loi khong thoat khoi
+                        // thread capture, khong bo ReleaseBuffer
+                        // o duoi: markLost dung an toan, bao ro.
+                        markLost(shared, true, LostCallback);
+                        std::fill(outL.begin(),
+                                  outL.begin() + chunk, 0.0f);
+                        std::fill(outR.begin(),
+                                  outR.begin() + chunk, 0.0f);
                     }
                     processedFrames += chunk;
                     for (UINT32 i = 0; i < chunk; ++i) {
@@ -2707,6 +2750,10 @@ private:
     }
 
     void renderLoop() {
+        try { renderLoopInner(); }
+        catch (...) { markLost(shared, true, LostThread); }
+    }
+    void renderLoopInner() {
         ComInit com;
         if (!com.usable()) {
             markLost(shared, true, LostCom, com.hr);

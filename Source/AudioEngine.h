@@ -450,7 +450,12 @@ public:
  juce::String spectrumGolden(){SpectrumEngine e;e.prepare(48000);return juce::String(e.goldenSelfTest());}
  juce::String status() const;
  bool isOpen() const {return backend!=nullptr;}
- bool deviceLost() const {bool lost=backend&&backend->deviceLost();
+ bool deviceLost() const {
+   // CI277: loi callback/kenh doi giua chung (streamError) cung la
+   // mat stream an toan nhu backend bao lost: UI/start khong bao
+   // ok gia tren stream da dung.
+   bool lost=streamError.load(std::memory_order_acquire)!=0
+     ||(backend&&backend->deviceLost());
    deviceLostCached.store(lost,std::memory_order_release);
    refreshBackendCounters();return lost;}
  const StreamConfig& openConfig() const {return config;}
@@ -462,6 +467,19 @@ private:
  // TF Mea/Ref = meaCh/refCh tuyet doi 0..7, thieu kenh khong do.
  void processMulti(const float* const* ins,int inCount,float* outL,float* outR,
                    int frames,double timestampSec,bool discontinuity=false);
+ // CI277 duong loi callback: backend (ASIO/WASAPI/WinMM) goi qua
+ // ham nay thay vi processMulti thang. Ngoai le trong callback
+ // khong duoc thoat vao thread driver (terminate/treo), kenh vao
+ // doi giua chung khong duoc noi mau kenh khac im lang: ca hai
+ // dung an toan (tat Generator/running, im lang dau ra) + bao loi
+ // ro qua status()/deviceLost() (streamError: 1=callback loi,
+ // 2=kenh vao doi giua chung).
+ void handleBackendCallback(const float* const* ins,int inCount,
+   float* outL,float* outR,int frames,double timestampSec,
+   bool discontinuity);
+ void noteStreamError(int code);
+ mutable std::atomic<int> streamError{0};
+ std::atomic<int> callbackChannels{0};
  // Loc danh sach mot backend truoc khi gop: sai kind/id/identity/
  // ten/kenh am bi bo, trung y het khu trung, trung id khac noi dung
  // giu lai de kiem mo ho chan thay vi doan.
@@ -644,7 +662,8 @@ private:
    // tick ke tiep. Khong con backend thi cache ve 0/lost=false,
    // khong giu xruns cua thiet bi cu cong vao phien moi. Mat thiet
    // bi giua luot: muc block cuoi khong con live, running=false.
-   bool lost=backend&&backend->deviceLost();
+   bool lost=streamError.load(std::memory_order_acquire)!=0
+     ||(backend&&backend->deviceLost());
    deviceLostCached.store(lost,std::memory_order_release);
    backendXrunsCached.store(backend?backend->xruns():0,
      std::memory_order_release);

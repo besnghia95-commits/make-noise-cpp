@@ -157,6 +157,23 @@ private:
     juce::File file_;
 };
 
+
+// Fix277 config-snapshot: duong dan snapshot tuong doi neo theo thu
+// muc du an (khong theo CWD), ten file co dau cham/file an giu
+// nguyen tung ky tu (khong thay/cat phan mo rong, khong tu them
+// duoi). Khoi phuc tu file loi giu nguyen cau hinh dang dung va
+// duong dan dang dung, khong ghi de snapshot dang dung.
+juce::String resolveConfigSnapshotPath(const juce::String& projectDir,
+                                       const juce::String& userPath);
+struct ConfigSnapshotSession {
+    juce::var current;   // root dang dung
+    juce::String path;   // duong dan snapshot dang dung
+    // Nap/khoi phuc: file hong (corrupt) tra false va giu nguyen
+    // current+path; chi file hop le moi thay ca hai cung luc.
+    bool restore(const ConfigSnapshotStore& store,
+                 const juce::String& newPath);
+};
+
 // Tu kiem tra tren thu muc tam: luu/nop 2 slot doc lap, slot trong,
 // file hong bao corrupt + giu .corrupt.json, snapshot sai bi tu choi.
 bool configSnapshotSelfTest(juce::String& log);

@@ -78,6 +78,11 @@ static bool isInvisibleFormatChar(unsigned int c) {
         || c == 0x070F || (c >= 0x0890 && c <= 0x0891)
         || c == 0x08E2 || c == 0x110BD || c == 0x110CD
         || (c >= 0x13430 && c <= 0x1343F)
+        // JUCE/MSVC bien surrogate le/codepoint qua U+10FFFF
+        // thanh U+FFFD khi dung chuoi: ky tu thay the do la
+        // dau vet du lieu hong, sach nhu format vo hinh thay
+        // vi song trong ten/so (CI277 capture-kind).
+        || c == 0xFFFD
         || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF;
 }
 // Dau to hop (vong P + U+0483-U+0489 vong Q + vong S
@@ -505,6 +510,100 @@ bool fileBytesEqual(const juce::File& file, const juce::MemoryBlock& want) {
     return readFileBytesCapped(file, (long long) want.getSize(), back)
         && back == want;
 }
+// Dich cua symlink/junction doc thang tu reparse point tren
+// Windows (CI277 capture-kind): juce::File::getLinkedTarget()
+// dung GetFinalPathNameByHandle, link tro toi dich CHUA ton tai
+// (luu lan dau qua link, chuoi link -> link -> dich thieu) thi
+// mo dich that bai va tra nguyen duong link, effectiveDestFile
+// dung lai o link roi pathExistsNonRegular chan luu. Doc
+// FSCTL_GET_REPARSE_POINT lay PrintName/SubstituteName ke ca
+// khi dich thieu; dich tuong doi neo theo thu muc chua link.
+juce::File linkedTargetFile(const juce::File& file) {
+#if defined(_WIN32)
+    const DWORD attrs = GetFileAttributesW(
+        file.getFullPathName().toWideCharPointer());
+    // Port CI277 hardening: link treo (dich chua ton tai) co
+    // the lam GetFileAttributesW tra INVALID; van thu mo
+    // reparse point truc tiep, CreateFileW OPEN_REPARSE_POINT
+    // mo chinh link ke ca dich thieu. Duong khong ton tai
+    // that thi CreateFileW that bai va roi xuong duoi.
+    if (attrs == INVALID_FILE_ATTRIBUTES
+        || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        HANDLE h = CreateFileW(
+            file.getFullPathName().toWideCharPointer(), 0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS
+                | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            alignas(8) unsigned char buf[16 * 1024];
+            DWORD done = 0;
+            const BOOL ok = DeviceIoControl(
+                h, 0x000900A8 /*FSCTL_GET_REPARSE_POINT*/, nullptr,
+                0, buf, (DWORD) sizeof(buf), &done, nullptr);
+            CloseHandle(h);
+            if (ok != FALSE && done >= 16) {
+                const DWORD tag = *(const DWORD*) buf;
+                const bool isSymlink = tag == 0xA000000C;
+                const bool isJunction = tag == 0xA0000003;
+                if (isSymlink || isJunction) {
+                    const unsigned char* body = buf + 8;
+                    auto wordAt = [&](size_t off) {
+                        return (unsigned int) body[off]
+                            | ((unsigned int) body[off + 1] << 8);
+                    };
+                    const size_t pathOff = isSymlink ? 12 : 8;
+                    auto nameAt = [&](size_t offField,
+                                      size_t lenField) {
+                        const size_t off = wordAt(offField);
+                        const size_t len = wordAt(lenField);
+                        if (len == 0
+                            || pathOff + off + len > done - 8)
+                            return juce::String();
+                        return juce::String(
+                            (const wchar_t*) (body + pathOff + off),
+                            len / sizeof(wchar_t));
+                    };
+                    juce::String target = nameAt(4, 6); // PrintName
+                    if (target.isEmpty())
+                        target = nameAt(0, 2); // SubstituteName
+                    if (target.startsWith("\\\\??\\"))
+                        target = target.substring(4);
+                    else if (target.startsWith("\\??\\"))
+                        target = target.substring(4);
+                    // SubstituteName UNC: \??\UNC\may\chia-se
+                    // phai thanh \\may\chia-se, khong neo tuong
+                    // doi theo thu muc chua link (port CI277).
+                    if (target.startsWith("UNC\\"))
+                        target = juce::String("\\\\")
+                            + target.substring(4);
+                    else if (target.startsWith("\\UNC\\"))
+                        target = juce::String("\\\\")
+                            + target.substring(5);
+                    if (target.isNotEmpty()) {
+                        const bool rooted =
+                            target.startsWithChar('\\')
+                            || (target.length() >= 2
+                                && target[1] == ':');
+                        return rooted
+                            ? juce::File(target)
+                            : file.getParentDirectory()
+                                  .getChildFile(target);
+                    }
+                }
+            }
+        }
+    }
+#endif
+    if (file.isSymbolicLink()) {
+        const auto target = file.getLinkedTarget();
+        if (target.getFullPathName().isNotEmpty()
+            && target != file)
+            return target;
+    }
+    return juce::File();
+}
 // Dich ghi that khi file la symlink (kieu Config I): thay nguyen
 // tu tren duong dan link pha link + dich giu ban cu; ghi vao dich
 // link thi link con nguyen, link hong cung tao duoc file dich.
@@ -524,13 +623,13 @@ juce::File effectiveDestFile(const juce::File& file) {
         for (const auto& v : visited) seen = seen || v == here;
         if (seen) break; // vong lap link: giu duong hien tai
         visited.push_back(here);
-        if (result.isSymbolicLink()) {
-            const auto target = result.getLinkedTarget();
-            if (target.getFullPathName().isEmpty()
-                || target == result)
-                break;
-            result = target;
-            continue;
+        {
+            const auto target = linkedTargetFile(result);
+            if (target.getFullPathName().isNotEmpty()
+                && target != result) {
+                result = target;
+                continue;
+            }
         }
         // To tien xa la symlink (linkDir/sub/phien.szs, kieu
         // Config K): chi giai cha truc tiep thi khoa/tmp/.bak
@@ -542,12 +641,10 @@ juce::File effectiveDestFile(const juce::File& file) {
         bool resolved = false;
         while (ancestor.getFullPathName().isNotEmpty()
                && ancestor.getParentDirectory() != ancestor) {
-            if (ancestor.isSymbolicLink()) {
-                const auto target = ancestor.getLinkedTarget();
-                if (target.getFullPathName().isEmpty()
-                    || target == ancestor)
-                    break;
-                auto rebuilt = target;
+            const auto ancestorTarget = linkedTargetFile(ancestor);
+            if (ancestorTarget.getFullPathName().isNotEmpty()
+                && ancestorTarget != ancestor) {
+                auto rebuilt = ancestorTarget;
                 for (auto it = suffix.rbegin(); it != suffix.rend(); ++it)
                     rebuilt = rebuilt.getChildFile(*it);
                 result = rebuilt;

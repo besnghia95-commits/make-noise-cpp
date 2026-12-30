@@ -801,6 +801,43 @@ bool stage5SelfTest(juce::String& log){
           &&parseGenLevelDb("-48\uA8E0",v)&&v==-48
           &&!parseGenLevelDb("-48x",v),
           "Parse muc dau Arabic Extended/Indic stress vong U"); }
+    // Fix277: preset/thiet bi loi khong ghi de, duong dan tuong doi
+    // neo thu muc du an, ten file cham/an giu nguyen.
+    { auto same=[](const juce::String& a,const juce::String& b){
+          if(a.length()!=b.length())return false;
+          for(int i=0;i<a.length();++i)if(a[i]!=b[i])return false;
+          return true; };
+      PresetFileState st;
+      st.path="D:/DuAn/preset-dang-mo.mnpreset"; st.deviceId="umc-in";
+      chk(!st.selectDevice("xs-in",false)
+              &&same(st.path,"D:/DuAn/preset-dang-mo.mnpreset")
+              &&same(st.deviceId,"umc-in"),
+          "chon thiet bi khi mo that bai giu nguyen duong dan preset");
+      chk(!st.loadPreset("D:/DuAn","preset-moi",true,false)
+              &&same(st.path,"D:/DuAn/preset-dang-mo.mnpreset"),
+          "preset nap khi thiet bi loi van giu duong dan preset");
+      chk(!st.loadPreset("D:/DuAn","preset-hong.mnpreset",false,true)
+              &&same(st.path,"D:/DuAn/preset-dang-mo.mnpreset"),
+          "preset loi khong ghi de file preset dang mo");
+      chk(same(resolvePresetPath("D:/DuAn","presets/dan-cuoi"),
+               "D:/DuAn/presets/dan-cuoi.mnpreset")
+              &&same(resolvePresetPath("D:/DuAn/","dan-cuoi"),
+                     "D:/DuAn/dan-cuoi.mnpreset"),
+          "preset duong dan tuong doi neo theo thu muc du an");
+      chk(same(resolvePresetPath("D:/DuAn","dan-cuoi.txt"),
+               "D:/DuAn/dan-cuoi.txt"),
+          "preset ten file co dau cham giu nguyen phan mo rong");
+      chk(same(resolvePresetPath("D:/DuAn","dan.cuoi.2026.mnpreset"),
+               "D:/DuAn/dan.cuoi.2026.mnpreset")
+              &&same(resolvePresetPath("D:/DuAn","a.b.c"),
+                     "D:/DuAn/a.b.c"),
+          "preset ten file nhieu dau cham giu nguyen");
+      chk(same(resolvePresetPath("D:/DuAn","dan-cuoi"),
+               "D:/DuAn/dan-cuoi.mnpreset"),
+          "preset ten file khong duoi tu them.mnpreset");
+      chk(same(resolvePresetPath("D:/DuAn",".mnpreset"),
+               "D:/DuAn/.mnpreset"),
+          "preset ten file an.mnpreset giu nguyen"); }
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;

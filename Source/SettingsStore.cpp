@@ -665,8 +665,11 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
                                       const juce::String& specEnginesText,
                                       const juce::String& ioText,
                                       juce::var& out, juce::String* error) {
-    out = defaultSettings();
-    auto* obj = out.getDynamicObject();
+    // Transactional (CI277 settings): dung ban ung vien local, chi
+    // gan out khi nap thanh cong. Nap file loi khong duoc ghi de
+    // trang thai hien tai cua caller (Data Bar/duong dan du an).
+    juce::var working = defaultSettings();
+    auto* obj = working.getDynamicObject();
     if (obj == nullptr) return false;
     auto set = [&](const juce::String& key, const juce::var& value) {
         obj->setProperty(key, value);
@@ -773,7 +776,7 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
             continue;
         bool dup = false;
         for (int i = 0; i < tfCount; ++i)
-            if (out.getProperty("tfName" + juce::String(i), "")
+            if (working.getProperty("tfName" + juce::String(i), "")
                     .toString().equalsIgnoreCase(name))
                 dup = true;
         if (dup) continue;
@@ -830,7 +833,7 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
         if (name.isEmpty() || chan < 0 || chan > 7) continue;
         bool dup = false;
         for (int i = 0; i < specCount; ++i)
-            if (out.getProperty("specName" + juce::String(i), "")
+            if (working.getProperty("specName" + juce::String(i), "")
                     .toString().equalsIgnoreCase(name))
                 dup = true;
         if (dup) continue;
@@ -894,7 +897,9 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
     if (io.count("Driver"))
         set("legacyDriver", io.at("Driver").substring(0, 64));
     // Khong tu Run/phat o day; Main doc asio*/legacyDriver khi khai I-O.
-    return validate(out, error);
+    if (!validate(working, error)) return false;
+    out = working;
+    return true;
 }
 
 bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::String* error) {
@@ -963,8 +968,13 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
         if (!obj->hasProperty("histStamp" + hs))
             obj->setProperty("histStamp" + hs, "");
     }
-    out = juce::var(obj);
-    return validate(out, error);
+    // Transactional (CI277 settings): validate ban ung vien truoc,
+    // chi gan out khi thanh cong. Khoi phuc tu file loi khong duoc
+    // ghi de trang thai hien tai (Data Bar/duong dan du an).
+    juce::var candidate(obj);
+    if (!validate(candidate, error)) return false;
+    out = candidate;
+    return true;
 }
 
 // Hợp lệ trực tiếp hoặc chuyển đổi được từ settings cũ.
@@ -1824,6 +1834,30 @@ bool settingsSelfTest(juce::String& log) {
         juce::var migOut;
         check(juce::String::fromUTF8("settings cũ giá trị sai khoảng vẫn bị từ chối chuyển đổi"),
               !SettingsStore::migrateLegacy(legacyBad, migOut));
+        // CI277: khoi phuc/nap file loi giu nguyen trang thai hien
+        // tai cua caller (Data Bar + duong dan du an nam trong root
+        // hien tai), khong ghi de out truoc khi biet thanh cong.
+        {
+            auto current = makeGoodSettings(2);
+            current.getDynamicObject()->setProperty("dataFolder0", "Du an hien tai");
+            auto beforeText = juce::JSON::toString(current);
+            juce::var restoreOut = current;
+            const bool restoreOk =
+                SettingsStore::migrateLegacy(legacyBad, restoreOut);
+            check(juce::String::fromUTF8("Settings: khoi phuc tu file loi giu nguyen ca Data Bar va duong dan du an"),
+                  !restoreOk
+                      && juce::JSON::toString(restoreOut) == beforeText);
+            juce::var loadOut = current;
+            // TF device id dai hon gioi han schema 512: nap that bai
+            // o validate cuoi, out hien tai phai nguyen ven.
+            const bool loadOk = SettingsStore::importLegacyV0630(
+                "", "TF A;Left;Right;1;0;1;"
+                    + juce::String::repeatedString("x", 600) + "\n",
+                "", "", loadOut);
+            check(juce::String::fromUTF8("Settings: nap file loi giu nguyen Data Bar va duong dan du an"),
+                  !loadOk
+                      && juce::JSON::toString(loadOut) == beforeText);
+        }
 
         // Settings cu truoc khi Main ghi +137 truong: go sach cac
         // truong do (+ dataFolderN), migrate dien mac dinh, spec/tf

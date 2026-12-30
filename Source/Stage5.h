@@ -877,5 +877,66 @@ inline PolarityResult polarityCheck(const std::vector<float>& mea,
         r.verdict=r.corr>0?1:-1;
     return r;
 }
+
+// Fix277 stage5 preset: duong dan preset tuong doi neo theo thu muc
+// du an (khong theo CWD luc chay), ten file da co dau cham (ke ca
+// nhieu cham va file an ".mnpreset") giu nguyen phan mo rong, chi
+// ten khong dau cham moi tu them ".mnpreset" (khong dung
+// withFileExtension vi no thay duoi cu). Chon thiet bi mo that bai /
+// nap preset khi thiet bi loi / preset loi deu khong ghi de duong
+// dan preset dang mo va thiet bi dang dung.
+inline bool presetPathIsAbsolute(const juce::String& p){
+    if(p.isEmpty())return false;
+    const auto c0=p[0];
+    if(c0=='/'||c0=='\\')return true;
+    return p.length()>=2&&p[1]==':'
+        &&((c0>='A'&&c0<='Z')||(c0>='a'&&c0<='z'));
+}
+inline juce::String resolvePresetPath(const juce::String& projectDir,
+                                      const juce::String& userPath){
+    const auto user=userPath.trim();
+    if(user.isEmpty())return {};
+    juce::String full=user;
+    if(!presetPathIsAbsolute(user)){
+        auto dir=projectDir.trim();
+        if(!dir.isEmpty()){
+            while(dir.length()>1
+                  &&(dir[dir.length()-1]=='/'
+                     ||dir[dir.length()-1]=='\\')
+                  &&!(dir.length()==3&&dir[1]==':'))
+                dir=dir.dropLastCharacters(1);
+            full=dir+"/"+user;
+        }
+    }
+    int lastSep=-1;
+    for(int i=0;i<full.length();++i)
+        if(full[i]=='/'||full[i]=='\\')lastSep=i;
+    bool hasDot=false;
+    for(int i=lastSep+1;i<full.length();++i)
+        if(full[i]=='.')hasDot=true;
+    if(!hasDot)full+=".mnpreset";
+    return full;
+}
+struct PresetFileState{
+    juce::String path;     // preset dang mo, rong = chua mo
+    juce::String deviceId; // thiet bi dang dung
+    // Mo thiet bi that bai: giu nguyen ca thiet bi lan duong dan preset.
+    bool selectDevice(const juce::String& id,bool openOk){
+        if(!openOk)return false;
+        deviceId=id;
+        return true;
+    }
+    // Nap preset loi hoac thiet bi loi: khong ghi de preset dang mo.
+    bool loadPreset(const juce::String& projectDir,
+                    const juce::String& userPath,
+                    bool loadOk,bool deviceOk){
+        if(!loadOk||!deviceOk)return false;
+        const auto resolved=resolvePresetPath(projectDir,userPath);
+        if(resolved.isEmpty())return false;
+        path=resolved;
+        return true;
+    }
+};
+
 bool stage5SelfTest(juce::String& log);
 } // namespace mn

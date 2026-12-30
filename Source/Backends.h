@@ -67,7 +67,7 @@ namespace mn {
 //   U+FF01-FF5E trong ten friendly/caps chuan hoa ve ASCII khi doc
 //   (ten listed fullwidth khop ten ASCII trong identity exact,
 //   ngoai mien U+FF5F giu nguyen), tieng Viet phan ra sau chu goc
-//   giu nguyen, cat kep 256
+//   giu nguyen, cat kep (WASAPI 256, WinMM caps 32)
 //   dung truoc dau to hop cua chu cuoi thi lui ca cum chu+dau o
 //   bien khi con noi dung that phia truoc; cum chu+dau chiem tron
 //   tran 256 thi giu phan da cat, khong lui ve rong/fallback mat
@@ -341,6 +341,18 @@ namespace mn {
 //   lap. status/xruns/deviceLost/latency doc snapshot/atomic, goi
 //   duoc tu thread bat ky; latency WinMM khong doc WAVEHDR dwFlags
 //   cheo thread, snapshot WASAPI format/latency khong lech cap.
+// CI277 duong loi audio-backend (hop dong chung, khong nới
+// selftest): open/start loi (ke ca driver/thread nem ngoai le)
+// tra Result fail ro, khong sap/treo, khong doi trang thai dang
+// chay thanh nua vo (AudioEngine khoi phuc thiet bi cu + chay lai
+// neu truoc do dang chay; WASAPI Exclusive loi fallback Shared
+// cung endpoint, status bao ro, khong gia danh Exclusive).
+// Callback loi / audio thread loi / buffer loi nghiem trong /
+// thiet bi mat / rate-kenh-format doi giua chung: dung an toan
+// (running=false, Generator tat o AudioEngine, dau ra im lang),
+// deviceLost()=true + status() ghi ro ly do, owner dong/mo lai
+// tu thread ngoai callback. Ngoai le khong thoat khoi audio
+// thread/callback vao driver.
 std::unique_ptr<IAudioBackend> makeWinMmBackend();
 std::unique_ptr<IAudioBackend> makeWasapiBackend(bool exclusive);
 std::unique_ptr<IAudioBackend> makeAsioBackend();
