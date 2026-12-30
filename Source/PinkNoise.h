@@ -26,14 +26,20 @@ class PinkNoise{
 public:
  static constexpr double kRefSampleRate=44100.0;
  static double sanitizeSampleRate(double sr,double fallback=kRefSampleRate){
-  return (std::isfinite(sr)&&sr>=8000.0&&sr<=384000.0)?sr:fallback; }
+  if(std::isfinite(sr)&&sr>=8000.0&&sr<=384000.0) return sr;
+  // Fallback cung hong (NaN/inf/ngoai mien) thi ve 44,1 kHz,
+  // khong tra thang gia tri hong cho caller dung lam sr that.
+  return (std::isfinite(fallback)&&fallback>=8000.0
+          &&fallback<=384000.0)?fallback:kRefSampleRate; }
  explicit PinkNoise(uint32_t seed=42,double sampleRate=kRefSampleRate)
   :state(seed?seed:1){ setSampleRate(sampleRate); }
  void reset(uint32_t seed=42){state=seed?seed:1;b0=b1=b2=b3=b4=b5=b6=0;}
  void reset(uint32_t seed,double sampleRate){reset(seed);setSampleRate(sampleRate);}
  void setSampleRate(double sr){
   double s=sanitizeSampleRate(sr,sampleRate_);
-  if(s==sampleRate_&&coeffsReady_) return;
+  // sr jitter duoi 1 Hz khong tinh lai he so (pow) moi mau trong
+  // callback; sampleRate() giu gia tri danh nghia da cau hinh.
+  if(coeffsReady_&&std::abs(s-sampleRate_)<=1.0) return;
   sampleRate_=s; coeffsReady_=true;
   if(s==kRefSampleRate){ // he so goc nguyen van
    a0=0.99886f;a1=0.99332f;a2=0.96900f;a3=0.86650f;a4=0.55000f;a5=-0.7616f;
@@ -52,14 +58,30 @@ public:
   direct=(float)(0.5362*kd); delayGain=(float)(0.115926*kd);
  }
  double sampleRate() const {return sampleRate_;}
- // RMS tho xap xi theo sr (do 10s seed42: 0,189@44,1k 0,182@48k
- // 0,136@96k), noi suy log-log, kep 0,05..0,30. Chi de khoi tao
- // AGC dung ngay khi doi sr, AGC van do mau that de chinh tiep.
+ // RMS tho xap xi theo sr (do seed42: 0,420@8k 0,189@44,1k
+ // 0,182@48k 0,136@96k 0,104@192k 0,085@384k), noi suy log-log
+ // qua tung moc do. Chi de khoi tao AGC dung ngay khi doi sr,
+ // AGC van do mau that de chinh tiep.
  static double approxRawRms(double sr){
-  double s=sanitizeSampleRate(sr);
-  double t=std::log(s/44100.0)/std::log(96000.0/44100.0);
-  double r=0.189*std::pow(0.136/0.189,t<0?0:(t>1?1:t));
-  return r<0.05?0.05:(r>0.30?0.30:r); }
+  // Sr huu han ngoai 8..384 kHz kep ve moc do gan nhat thay vi
+  // sanitizeSampleRate roi ve 44100 (approxRawRms(1000) truoc cho
+  // 0,189 cua 44,1k thay vi 0,420 cua moc 8k; 1e6 cung 0,189 thay
+  // vi 0,085). Sr khong huu han van ve 44100 nhu cu.
+  // +/-inf cung kep ve moc gan nhat nhu so huu han cuc lon/nho
+  // (approxRawRms(inf) truoc cho 0,189 cua 44,1k thay vi 0,085);
+  // chi NaN moi ve 44,1k.
+  double s=std::isnan(sr)?kRefSampleRate
+           :(sr<8000.0?8000.0:(sr>384000.0?384000.0:sr));
+  // Noi suy log-log qua cac moc do that (seed 42, 10 s) thay vi
+  // extrapolate mot doan 44,1-96k: doan cu cho 0,389@8k (that
+  // 0,420) va 0,075@384k (that 0,085), AGC khoi tao lech ~0,7-1,1 dB.
+  static constexpr double kSr[]={8000,44100,48000,96000,192000,384000};
+  static constexpr double kRms[]={0.420,0.189,0.182,0.136,0.104,0.085};
+  if(s<=kSr[0])return kRms[0];
+  for(int i=1;i<6;++i) if(s<=kSr[i]){
+   double t=std::log(s/kSr[i-1])/std::log(kSr[i]/kSr[i-1]);
+   return kRms[i-1]*std::pow(kRms[i]/kRms[i-1],t); }
+  return kRms[5]; }
  float next(double sr){ setSampleRate(sr); return next(); }
  float next(){ // raw pink; RMS ~0,189 @44,1k, ~0,182 @48k, ~0,136 @96k (10s, seed 42)
   state=state*1664525u+1013904223u;

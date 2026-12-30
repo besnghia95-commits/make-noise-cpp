@@ -1,13 +1,32 @@
 #include "Backends.h"
-// WinMM successor vong F (latency thread-safety + identity/caps theo
-// AudioTypes d1587dc4 + Backends 8bf81225): latencyFrames() chi doc
-// atomic mirror, khong doc WAVEHDR.dwFlags/dwBufferLength tu thread
-// bat ky (driver/worker ghi hai truong do); watchdog/start doi chieu
-// caps day du (identity+ten+kenh+bit rate dwFormats), wMid/wPid
-// thu/phat khac nhau hien canh bao status, identity ve sinh ky tu
-// dieu khien. Giu nguyen validate/In1/position/gap/leak vong E.
-// Khong doi AudioTypes/Backends (comment latency trong Backends.h
-// vong F can cap nhat o luot Backends ke).
+// WinMM successor vong N (caps/identity con lai theo AudioTypes N
+// fbf41868 + Backends N 72708e46, nen vong M e15f1792, xep sau
+// WASAPI vong N c9abfbbd):
+// - Ky tu format vo hinh khop Main/Menu/Config/WASAPI N (variation
+//   selector U+FE00-U+FE0F/U+E0100-U+E01EF, hangul filler
+//   U+115F/U+1160, object replacement U+FFFC, noncharacter
+//   U+FDD0-U+FDEF va xFFFE/xFFFF moi mat phang, tag chua gan
+//   U+E0080-U+E00FF) ve sinh thanh dau cach khi doc ten
+//   caps/identity (ten toan filler ve fallback WinMM), chan o
+//   validate ten/identity/id/note cfg.
+// - Khoang trang Unicode (NBSP U+00A0, ogham U+1680,
+//   U+2000-U+200A, narrow U+202F, medium U+205F, ideographic
+//   U+3000) chuan hoa thanh khoang trang thuong khi doc ten caps
+//   (ten toan khoang trang Unicode ve fallback WinMM); cfg
+//   ten/id/identity chua chung khong khop duoc ten da ve sinh/
+//   id/identity that nen chan o validate truoc khi dong stream
+//   cu. Note chi hien thi nen van cho phep khoang trang Unicode.
+// Giu nguyen vong E-M: format vo hinh L/K/M ve sinh/chan, validate
+// ten/identity rong/tran szPname 32/identity 50, kenh cheo
+// khac 0 chan, latency mirror kep moi buffer o framesPerBuffer,
+// caps rate chi khai khi bit dwFormats dung kenh + query
+// QUERY|DIRECT exact (ALLOCATED giu theo bit), rate cfg da khai
+// phai chua rate chon/trung/khong ho tro/dai >64 chan, thu mono
+// bit mono, phat mono khong khai rate, In1 khong downmix, ten caps
+// ve sinh fallback WinMM, id/identity chuan hoa chat, wMid/wPid
+// khac nhau chan cung, identity model-only + mo ho bi chan,
+// latency can duoi khong cong queue stale sau stop/lost, stall
+// tinh tu Start.
 #if JUCE_WINDOWS
 #include <windows.h>
 #include <mmsystem.h>
@@ -15,6 +34,27 @@
 #include <mutex>
 #include <thread>
 #pragma comment(lib,"winmm.lib")
+#ifndef WAVE_FORMAT_4M16
+#define WAVE_FORMAT_4M16 0x00000400
+#endif
+#ifndef WAVE_FORMAT_48M16
+#define WAVE_FORMAT_48M16 0x00004000
+#endif
+#ifndef WAVE_FORMAT_48S16
+#define WAVE_FORMAT_48S16 0x00008000
+#endif
+#ifndef WAVE_FORMAT_96M16
+#define WAVE_FORMAT_96M16 0x00040000
+#endif
+#ifndef WAVE_FORMAT_96S16
+#define WAVE_FORMAT_96S16 0x00080000
+#endif
+#ifndef WAVE_FORMAT_DIRECT
+#define WAVE_FORMAT_DIRECT 0x0008
+#endif
+#ifndef MMSYSERR_ALLOCATED
+#define MMSYSERR_ALLOCATED 4
+#endif
 namespace mn {
 namespace {
 juce::String U(const char* t){ return juce::String::fromUTF8(t); }
@@ -26,39 +66,168 @@ juce::String U(const char* t){ return juce::String::fromUTF8(t); }
 // winmm-in/out:<index> va index DOI khi cam/rut thiet bi khac, nen
 // open() doi chieu caps tai index voi identity+ten+kenh da khai,
 // lech la loi ro, khong mo nham im lang.
-juce::String winMmIdentity(WORD mid,WORD pid,const juce::String& name){
- // Ve sinh ky tu dieu khien/newline trong ten driver: identity duoc
- // luu vao file cau hinh, newline tho co the pha dinh dang luu va
- // lam identity sau khi nap lai khong khop caps (chan mo oan) hoac
- // chen dong gia. Thay bang dau cach o ca listDevices lan doi
- // chieu caps nen hai phia nhat quan; ten goc van doi chieu rieng.
+// Ky tu khong duoc nam tho trong ten/identity thiet bi: C0/DEL nhu
+// vong H, cong C1 + bidi override/isolate + BOM giua chuoi nhu
+// friendly name WASAPI I (ten driver chua ky tu dao chieu khong gia
+// mao ten endpoint khac tren UI/cfg). Dung chung capsName,
+// winMmIdentity va validate cfg de ba phia nhat quan.
+bool isDeviceNameControl(juce::juce_wchar c){
+ return c<0x20||c==0x7F
+  ||(c>=0x80&&c<=0x9F)            // C1
+  ||(c>=0x202A&&c<=0x202E)        // bidi override
+  ||(c>=0x2066&&c<=0x2069)        // bidi isolate
+  ||(c>=0x200B&&c<=0x200F)        // zero-width (vong K)
+  ||c==0x2060                     // word-joiner
+  ||c==0x2028||c==0x2029          // tach dong/doan
+  ||c==0x00AD||c==0x061C||c==0x180E // format vo hinh (vong L)
+  ||(c>=0x206A&&c<=0x206F)
+  ||(c>=0xFFF9&&c<=0xFFFB)
+  ||c==0x034F||c==0x17B4||c==0x17B5 // format vo hinh (vong M)
+  ||c==0x2800||c==0x3164||c==0xFFA0
+  ||(c>=0x1BCA0&&c<=0x1BCA3)
+  ||(c>=0x1D173&&c<=0x1D17A)
+  ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF)
+  ||c==0x115F||c==0x1160          // format vo hinh (vong N)
+  ||c==0xFFFC
+  ||(c>=0xFDD0&&c<=0xFDEF)
+  ||(c<=0x10FFFF&&(c&0xFFFE)==0xFFFE) // noncharacter xFFFE/xFFFF
+  ||(c>=0xFE00&&c<=0xFE0F)        // variation selector
+  ||(c>=0xE0100&&c<=0xE01EF)
+  ||c==0xFEFF;                    // BOM giua chuoi
+}
+bool hasDeviceNameControl(const juce::String& s){
+ for(int i=0;i<s.length();++i)
+  if(isDeviceNameControl(s[i])) return true;
+ return false;
+}
+// Vong N: khoang trang Unicode khong phai khoang trang thuong
+// trong doi chieu cfg/id/identity exact; ten caps chuan hoa ve
+// khoang trang thuong khi doc, cfg chua chung khong khop duoc
+// ten da ve sinh/id/identity that.
+bool isUnicodeSpaceChar(juce::juce_wchar c){
+ return c==0x00A0||c==0x1680
+  ||(c>=0x2000&&c<=0x200A)
+  ||c==0x202F||c==0x205F||c==0x3000;
+}
+bool hasUnicodeSpaceChar(const juce::String& s){
+ for(int i=0;i<s.length();++i)
+  if(isUnicodeSpaceChar(s[i])) return true;
+ return false;
+}
+juce::String sanitizeDeviceName(const juce::String& raw){
  juce::String clean;
- for(int i=0;i<name.length();++i){
-  auto c=name[i];
-  clean+=c<0x20||c==0x7F?juce::juce_wchar(' '):c;
+ // szPname chi 32 ky tu nhung helper dung ca cho ten cfg/identity:
+ // kep 256 nhu WASAPI I, ten khong lo khong phinh cfg/UI/status.
+ for(int i=0;i<raw.length()&&i<256;++i){
+  auto c=raw[i];
+  clean+=(isDeviceNameControl(c)||isUnicodeSpaceChar(c))
+   ?juce::juce_wchar(' '):c;
  }
- return "winmm:"+juce::String((int)mid)+":"+juce::String((int)pid)+":"+clean;
+ return clean;
+}
+juce::String winMmIdentity(WORD mid,WORD pid,const juce::String& name){
+ // Ve sinh ky tu dieu khien/newline/bidi trong ten driver: identity
+ // duoc luu vao file cau hinh, ky tu tho co the pha dinh dang luu,
+ // gia mao ten khac, va lam identity sau khi nap lai khong khop caps
+ // (chan mo oan) hoac chen dong gia. Thay bang dau cach o ca
+ // listDevices lan doi chieu caps nen hai phia nhat quan; ten goc
+ // van doi chieu rieng.
+ return "winmm:"+juce::String((int)mid)+":"+juce::String((int)pid)
+  +":"+sanitizeDeviceName(name);
 }
 // Tach wMid/wPid tu identity winmm:<mid>:<pid>:<ten> (ten co the chua
 // dau ':' nen chi tach hai truong so dau). Tra false neu sai dinh dang.
 bool parseWinMmMidPid(const juce::String& identity,int& mid,int& pid){
+ if(identity.length()>1024||hasDeviceNameControl(identity)) return false;
  if(!identity.startsWith("winmm:")) return false;
  auto rest=identity.substring(6);
  auto midText=rest.upToFirstOccurrenceOf(":",false,false);
  auto tail=rest.fromFirstOccurrenceOf(":",false,false);
  auto pidText=tail.upToFirstOccurrenceOf(":",false,false);
- if(midText.isEmpty()||pidText.isEmpty()
-    ||!midText.containsOnly("0123456789")
-    ||!pidText.containsOnly("0123456789")) return false;
- mid=midText.getIntValue(); pid=pidText.getIntValue();
- return true;
+ // Chuan hoa nhu validWinMmIdentity AudioTypes I: so thuan toi da
+ // 5 chu so, khong so 0 dan dau, 0..65535 (WORD caps); phan ten sau
+ // dau ":" thu hai neu co phai co chu that ("winmm:1:2:"/ten toan
+ // khoang trang la dang gia). Ban cu nhan "01"/so dai tran
+ // getIntValue thanh mid/pid gia.
+ auto word=[](const juce::String& t,int& v){
+  if(t.isEmpty()||t.length()>5||!t.containsOnly("0123456789")
+     ||(t.length()>1&&t[0]=='0')) return false;
+  v=t.getIntValue();
+  return v<=65535;};
+ bool nameOk=!tail.contains(":")
+  ||tail.fromFirstOccurrenceOf(":",false,false).trim().isNotEmpty();
+ return word(midText,mid)&&word(pidText,pid)&&nameOk;
+}
+// Phan ten identity sau winmm:<mid>:<pid>: dai hon szPname 32
+// khong the khop caps du tong identity chua qua 50 (mid/pid ngan).
+bool winMmIdentityNameTooLong(const juce::String& identity){
+ if(!identity.startsWith("winmm:")) return false;
+ auto tail=identity.substring(6).fromFirstOccurrenceOf(":",false,false);
+ return tail.contains(":")
+  &&tail.fromFirstOccurrenceOf(":",false,false).length()>32;
 }
 bool parseWinMmId(const juce::String& s,const char* prefix,UINT maxDev,UINT& out){
  if(!s.startsWith(prefix)) return false;
- auto t=s.fromFirstOccurrenceOf(":",false,false).trim();
- if(t.isEmpty()||t.length()>6||!t.containsOnly("0123456789")) return false;
+ // Chuan hoa nhu canonicalWinMmIndex AudioTypes I: chi chu so sau
+ // tien to, khong trim khoang trang, khong so 0 dan dau tru "0"
+ // ("winmm-in: 1"/"winmm-in:01" khong thanh id thu hai cung mo
+ // mot thiet bi voi "winmm-in:1").
+ auto t=s.substring((int)juce::String(prefix).length());
+ if(t.isEmpty()||t.length()>6||!t.containsOnly("0123456789")
+    ||(t.length()>1&&t[0]=='0')) return false;
  out=(UINT)t.getIntValue();
  return out<maxDev;
+}
+// Ten caps nam trong mang co dinh szPname[MAXPNAMELEN]: driver loi
+// co the khong null-terminate, juce::String(wchar_t*) se doc vuot
+// mang. Sao bounded + tu them null truoc khi dung o moi noi.
+template<size_t N>
+juce::String capsName(const wchar_t (&szPname)[N]){
+ wchar_t bounded[N+1];
+ for(size_t i=0;i<N;++i) bounded[i]=szPname[i];
+ bounded[N]=0;
+ // Ve sinh C0/DEL/C1/bidi/BOM ngay tai nguon (nhu friendly name
+ // WASAPI I): ten chua newline/tab/ky tu dao chieu khong con bi
+ // tang tren loai ca endpoint hay gia mao ten khac, va
+ // listDevices/doi chieu caps/watchdog dung chung mot dang ten nen
+ // cfg luu tu danh sach khop caps khi mo lai. Ten rong/toan khoang
+ // trang (ke ca toan ky tu dieu khien) ve fallback ro thay ten
+ // rong gia.
+ juce::String clean=sanitizeDeviceName(juce::String(bounded));
+ return clean.trim().isEmpty()?juce::String("WinMM"):clean;
+}
+// Bit dwFormats 16-bit dung so kenh format se mo (mono/stereo).
+DWORD rateBitFor(int rate,int channels){
+ if(channels==1)
+  return rate==44100?WAVE_FORMAT_4M16
+       :rate==48000?WAVE_FORMAT_48M16
+       :rate==96000?WAVE_FORMAT_96M16:0;
+ if(channels==2)
+  return rate==44100?WAVE_FORMAT_4S16
+       :rate==48000?WAVE_FORMAT_48S16
+       :rate==96000?WAVE_FORMAT_96S16:0;
+ return 0;
+}
+WAVEFORMATEX pcm16Format(int rate,int channels){
+ WAVEFORMATEX fmt{};
+ fmt.wFormatTag=WAVE_FORMAT_PCM;
+ fmt.nChannels=(WORD)channels;
+ fmt.nSamplesPerSec=(DWORD)rate;
+ fmt.wBitsPerSample=16;
+ fmt.nBlockAlign=(WORD)(channels*2);
+ fmt.nAvgBytesPerSec=fmt.nSamplesPerSec*fmt.nBlockAlign;
+ return fmt;
+}
+// Query exact kem WAVE_FORMAT_DIRECT: ACM khong duoc tu doi
+// rate/kenh/bit thanh format gan dung (resample/downmix im lang).
+// ALLOCATED = thiet bi dang mo (mo lai/list luc dang chay): khong
+// ket luan format hong, caller giu khai theo bit caps.
+bool queryFormatProven(bool isInput,UINT id,int rate,int channels){
+ auto fmt=pcm16Format(rate,channels);
+ MMRESULT rc=isInput
+  ?waveInOpen(nullptr,id,&fmt,0,0,WAVE_FORMAT_QUERY|WAVE_FORMAT_DIRECT)
+  :waveOutOpen(nullptr,id,&fmt,0,0,WAVE_FORMAT_QUERY|WAVE_FORMAT_DIRECT);
+ return rc==MMSYSERR_NOERROR||rc==MMSYSERR_ALLOCATED;
 }
 
 // Hang doi su kien callback -> worker: ring MPSC bounded, lock-free
@@ -230,8 +399,8 @@ struct WinMmState{
                                              :U(" | đã mở, chưa chạy");
    s+=U(" | đệm ")+juce::String(framesPerBuffer)+"x"+juce::String(numBuffers)
      +U(" frame, latency ước tính ")+juce::String(latencyFrames())
-     +U(" frame (đệm thu xếp hàng + frame phát đang xếp, cận dưới, "
-        "không gồm đệm driver/USB)")
+     +U(" frame (đệm thu xếp hàng + frame phát đang xếp khi đang "
+        "chạy/chưa mất thiết bị, cận dưới, không gồm đệm driver/USB)")
      +U(" | identity chỉ là model (wMid/wPid+tên cắt 32), ghép cặp dựa tên, "
         "không chứng minh cùng chiếc/clock");
    if(!posBaselineValid.load(std::memory_order_acquire)
@@ -270,10 +439,17 @@ struct WinMmState{
  int latencyFrames() const{
   if(!opened.load(std::memory_order_acquire)) return 0;
   uint64_t total=(uint64_t)framesPerBuffer*(uint64_t)numBuffers;
-  for(int i=0;i<numBuffers;++i){
-   int q=outQueuedFrames[i].load(std::memory_order_acquire);
-   if(q>0) total+=(uint64_t)q;
-  }
+  // Chi cong frame phat dang xep khi dang chay va chua mat thiet
+  // bi (nhu queue WASAPI I): sau stop mirror da xoa, sau
+  // deviceLost queue cu se khong bao gio phat nen cong vao la
+  // latency stale bao cao gia. Dem thu van la uoc tinh da mo.
+  if(running.load(std::memory_order_acquire)
+     &&!lostFlag.load(std::memory_order_acquire))
+   for(int i=0;i<numBuffers;++i){
+    int q=outQueuedFrames[i].load(std::memory_order_acquire);
+    if(q>framesPerBuffer) q=framesPerBuffer; // mirror hong khong phinh latency
+    if(q>0) total+=(uint64_t)q;
+   }
   return total>2147483647ull?2147483647:(int)total;
  }
 
@@ -305,7 +481,10 @@ struct WinMmState{
        &&gen==(self->generation.load(std::memory_order_acquire)&0xFFFFFFu)){
      self->inState[idx].store(2,std::memory_order_release);
      self->inStateSinceMs[idx].store((uint64_t)timeGetTime(),std::memory_order_relaxed);
-     self->lastInCallbackMs32.store((uint32_t)timeGetTime(),std::memory_order_relaxed);
+     { uint32_t t=(uint32_t)timeGetTime();
+       // 0 la moc "chua co" cua watchdog: timeGetTime quay ve 0
+       // (wrap 49,7 ngay) khong duoc lam mat stall sau do.
+       self->lastInCallbackMs32.store(t==0?1:t,std::memory_order_relaxed); }
      self->inEventQueued[idx].store(true,std::memory_order_release);
      if(!self->inRing.push(idx|(gen<<8))){
       self->inEventQueued[idx].store(false,std::memory_order_release);
@@ -794,26 +973,26 @@ struct WinMmState{
   WAVEINCAPSW ic{};
   if(inId>=waveInGetNumDevs()
      ||waveInGetDevCapsW(inId,&ic,sizeof(ic))!=MMSYSERR_NOERROR
-     ||winMmIdentity(ic.wMid,ic.wPid,juce::String(ic.szPname))!=expectedInIdentity
-     ||juce::String(ic.szPname)!=expectedInName
+     ||winMmIdentity(ic.wMid,ic.wPid,capsName(ic.szPname))!=expectedInIdentity
+     ||capsName(ic.szPname)!=expectedInName
      ||(int)ic.wChannels!=config.input.inputChannels)
    return false;
   WAVEOUTCAPSW oc{};
   if(outId>=waveOutGetNumDevs()
      ||waveOutGetDevCapsW(outId,&oc,sizeof(oc))!=MMSYSERR_NOERROR
-     ||winMmIdentity(oc.wMid,oc.wPid,juce::String(oc.szPname))!=expectedOutIdentity
-     ||juce::String(oc.szPname)!=expectedOutName
+     ||winMmIdentity(oc.wMid,oc.wPid,capsName(oc.szPname))!=expectedOutIdentity
+     ||capsName(oc.szPname)!=expectedOutName
      ||(int)oc.wChannels!=config.output.outputChannels)
    return false;
-  // Bit rate stereo 16-bit phai con nhu luc open (checkCapsMatch):
-  // driver doi che do/mat bit rate giua chung thi start/watchdog
-  // bao mat thiet bi, khong de driver resample im lang.
-  DWORD bit=config.sampleRate==44100?WAVE_FORMAT_4S16
-           :config.sampleRate==48000?WAVE_FORMAT_48S16
-           :config.sampleRate==96000?WAVE_FORMAT_96S16:0;
-  if(bit==0) return false;
-  if((int)ic.wChannels>=2&&!(ic.dwFormats&bit)) return false;
-  if(!(oc.dwFormats&bit)) return false;
+  // Bit rate 16-bit dung kenh format phai con nhu luc open
+  // (checkCapsMatch, ke ca thu mono theo bit mono): driver doi che
+  // do/mat bit rate giua chung thi start/watchdog bao mat thiet bi,
+  // khong de driver resample im lang.
+  DWORD inBit=rateBitFor(config.sampleRate,(int)ic.wChannels);
+  DWORD outBit=rateBitFor(config.sampleRate,2);
+  if(inBit==0||outBit==0) return false;
+  if(!(ic.dwFormats&inBit)) return false;
+  if(!(oc.dwFormats&outBit)) return false;
   return true;
  }
  // N3: epoch moi + ghi lai dwUser moi header. Chi goi khi quiescent
@@ -914,7 +1093,11 @@ struct WinMmState{
   for(auto& q:outQueuedFrames) q.store(0,std::memory_order_release);
   outIndex.store(0,std::memory_order_release);
   frameCounter.store(0,std::memory_order_release);
-  lastInCallbackMs32.store((uint32_t)timeGetTime(),std::memory_order_relaxed);
+  { uint32_t t=(uint32_t)timeGetTime();
+    // Stall tinh tu Start ke ca chua callback dau tien; moc 0 la
+    // sentinel "chua co" nen timeGetTime==0 phai ghi 1 (lech 1 ms)
+    // thay vi tat watchdog stall ca luot chay.
+    lastInCallbackMs32.store(t==0?1:t,std::memory_order_relaxed); }
   exhaustionGap.store(false,std::memory_order_release);
   exhaustionReported.store(false,std::memory_order_release);
   pendingDroppedFrames.store(0,std::memory_order_release);
@@ -950,6 +1133,7 @@ struct WinMmState{
    generation.fetch_add(1,std::memory_order_acq_rel);
    if(inHandle) waveInStop(inHandle);
    if(outHandle) waveOutReset(outHandle); // (6) stop tu worker reset output
+   for(auto& q:outQueuedFrames) q.store(0,std::memory_order_release);
    return;
   }
   std::lock_guard<std::mutex> lifecycle(lifecycleMutex);
@@ -969,6 +1153,9 @@ struct WinMmState{
   }
   // Diet block phat worker co the vua ghi trong luc stop.
   if(outHandle) waveOutReset(outHandle);
+  // Mirror latency khong giu frame phat cu sau stop (output da
+  // reset): latency sau stop chi con dem thu nhu luc chua phat.
+  for(auto& q:outQueuedFrames) q.store(0,std::memory_order_release);
   (void)wasRunning;
  }
 
@@ -1054,6 +1241,7 @@ struct WinMmState{
    waveOutClose(outHandle);
    outHandle=nullptr;
   }
+  for(auto& q:outQueuedFrames) q.store(0,std::memory_order_release);
   opened.store(false,std::memory_order_release);
   closeAborted.store(false,std::memory_order_release);
   closedClean.store(true,std::memory_order_release);
@@ -1077,7 +1265,7 @@ juce::Result checkCapsMatch(const StreamConfig& cfg,UINT inId,UINT outId){
   return juce::Result::fail(U("WinMM thiết bị phát tại index ")
                             +juce::String((int)outId)
                             +U(" không còn — Làm mới rồi chọn lại I-O"));
- juce::String inName(ic.szPname),outName(oc.szPname);
+ juce::String inName=capsName(ic.szPname),outName=capsName(oc.szPname);
  juce::String inIdentity=winMmIdentity(ic.wMid,ic.wPid,inName);
  juce::String outIdentity=winMmIdentity(oc.wMid,oc.wPid,outName);
  if(cfg.input.identity.isEmpty()||cfg.output.identity.isEmpty())
@@ -1097,25 +1285,21 @@ juce::Result checkCapsMatch(const StreamConfig& cfg,UINT inId,UINT outId){
                               "(cắm/rút làm đổi index) — khai: ")+cfg.output.name
                             +U(" / tại index: ")+outName
                             +U(" — Làm mới rồi chọn lại I-O, không mở nhầm"));
- // dwFormats chi chung minh stereo 16-bit: format thu stereo/phat
- // stereo ma rate khong co bit tuong ung thi chan, khong de driver
- // resample im lang thanh rate/clock gia. Thu mono (1 kenh that)
- // khong co bit chung minh rieng: WAVE_FORMAT_QUERY o open la bang
- // chung cuoi, ghi no trong bao cao.
- auto rateBit=[](int rate)->DWORD{
-  return rate==44100?WAVE_FORMAT_4S16
-       :rate==48000?WAVE_FORMAT_48S16
-       :rate==96000?WAVE_FORMAT_96S16:0;};
- DWORD bit=rateBit(cfg.sampleRate);
- if(bit==0)
+ // dwFormats chung minh 16-bit dung kenh format (mono/stereo):
+ // rate khong co bit tuong ung thi chan, khong de driver/ACM
+ // resample im lang thanh rate/clock gia. Query/open exact kem
+ // WAVE_FORMAT_DIRECT o openInternal la bang chung cuoi.
+ DWORD inBit=rateBitFor(cfg.sampleRate,(int)ic.wChannels);
+ DWORD outBit=rateBitFor(cfg.sampleRate,2);
+ if(inBit==0||outBit==0)
   return juce::Result::fail(U("WinMM tốc độ lấy mẫu không hỗ trợ "
                               "(chỉ 44100/48000/96000): ")
                             +juce::String(cfg.sampleRate));
- if((int)ic.wChannels>=2&&!(ic.dwFormats&bit))
-  return juce::Result::fail(U("WinMM thiết bị thu không chứng minh stereo 16-bit ở ")
+ if(!(ic.dwFormats&inBit))
+  return juce::Result::fail(U("WinMM thiết bị thu không chứng minh 16-bit đúng kênh ở ")
                             +juce::String(cfg.sampleRate)+U(" Hz: ")+inName
                             +U(" — không mở để driver resample im lặng"));
- if(!(oc.dwFormats&bit))
+ if(!(oc.dwFormats&outBit))
   return juce::Result::fail(U("WinMM thiết bị phát không chứng minh stereo 16-bit ở ")
                             +juce::String(cfg.sampleRate)+U(" Hz: ")+outName
                             +U(" — không mở để driver resample im lặng"));
@@ -1138,21 +1322,25 @@ public:
    DeviceInfo d;
    d.backend=kind();
    d.id="winmm-in:"+juce::String((int)i);
-   d.name=juce::String(c.szPname);
+   d.name=capsName(c.szPname);
    d.identity=winMmIdentity(c.wMid,c.wPid,d.name);
    d.inputChannels=(int)c.wChannels; // kenh that caps bao, khong cat
    d.sampleRates.clear();
-   // dwFormats la bang stereo 16-bit: chi khai rate khi thiet bi
-   // stereo that; mono/>2 kenh khong suy rate tu bang stereo.
-   if(d.inputChannels==2){
-    if(c.dwFormats&WAVE_FORMAT_4S16) d.sampleRates.push_back(44100);
-    if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
-    if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
+   // Chi khai rate da chung minh: bit dwFormats dung kenh format
+   // (mono theo bit mono, stereo theo bit stereo) VA query exact
+   // QUERY|DIRECT thanh cong (ALLOCATED luc dang mo giu theo bit).
+   if(d.inputChannels==1||d.inputChannels==2){
+    for(int rate:{44100,48000,96000})
+     if((c.dwFormats&rateBitFor(rate,d.inputChannels))
+        &&queryFormatProven(true,i,rate,d.inputChannels))
+      d.sampleRates.push_back(rate);
    }
-   d.note=(d.inputChannels==0?U("WinMM không đọc được kênh vào")
+   d.note=(d.inputChannels==0||d.inputChannels>64
+             ?U("WinMM caps kênh vào bất thường (0 hoặc hơn 64) — không mở")
           :d.inputChannels>2?U("WinMM thu hơn 2 kênh: ánh xạ In1/In2 chưa "
                                "chứng minh (nguy cơ trộn kênh), cần ASIO")
-          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate stereo")
+          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate đúng kênh")
+            :d.inputChannels==1?U("Thu WinMM mono In1 tuyệt đối")
             :U("Thu WinMM In1/In2 tuyệt đối, In1 không downmix")))
           +U(" | index có thể đổi khi cắm/rút, identity chỉ là model "
              "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc/clock; "
@@ -1166,14 +1354,21 @@ public:
    DeviceInfo d;
    d.backend=kind();
    d.id="winmm-out:"+juce::String((int)i);
-   d.name=juce::String(c.szPname);
+   d.name=capsName(c.szPname);
    d.identity=winMmIdentity(c.wMid,c.wPid,d.name);
    d.outputChannels=(int)c.wChannels;
    d.sampleRates.clear();
-   if(c.dwFormats&WAVE_FORMAT_4S16) d.sampleRates.push_back(44100);
-   if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
-   if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
-   d.note=(d.outputChannels==0?U("WinMM không đọc được kênh ra")
+   // Phat chi mo stereo Out1/Out2: mono/kenh bat thuong khong khai
+   // rate; >=2 kenh khai rate stereo da chung minh bit+query exact.
+   if(d.outputChannels>=2&&d.outputChannels<=64){
+    for(int rate:{44100,48000,96000})
+     if((c.dwFormats&rateBitFor(rate,2))
+        &&queryFormatProven(false,i,rate,2))
+      d.sampleRates.push_back(rate);
+   }
+   d.note=(d.outputChannels==0||d.outputChannels>64
+             ?U("WinMM caps kênh ra bất thường (0 hoặc hơn 64) — không mở")
+          :d.outputChannels==1?U("WinMM phát mono: cần stereo Out1/Out2, không mở")
           :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate stereo")
             :U("Phát WinMM stereo Out1/Out2")))
           +U(" | index có thể đổi khi cắm/rút, identity chỉ là model "
@@ -1305,12 +1500,87 @@ private:
                              +U(") — chọn lại I-O, không mở thay backend khác"));
   if(cfg.input.id.isEmpty()||cfg.output.id.isEmpty())
    return juce::Result::fail(U("WinMM chưa chọn đủ thiết bị thu/phát"));
+  // ID/identity sai dinh dang chuan AudioTypes J (id co khoang
+  // trang/so 0 dan dau, identity tien to wasapi:/asio:/dang hoa
+  // WinMM:-WASAPI:-ASIO:, wMid/wPid ngoai 0..65535, ten identity
+  // rong) chan ro TRUOC khi dong stream cu, khong de
+  // parseWinMmId/checkCapsMatch doan thay. Identity rong/legacy
+  // khong tien to da biet van qua duong doi chieu caps exact.
+  // Them nhu WASAPI I: id/identity/ten dai bat thuong (>1024) va
+  // ten/identity chua C1/bidi/BOM tho (validDeviceIdIdentity chi
+  // chan C0/DEL) cung chan o day thay vi qua validate roi lech
+  // caps da ve sinh o checkCapsMatch.
+  // Vong M: ten/identity rong/toan khoang trang va dai hon tran
+  // that szPname (ten >32, identity >50 = tien to toi da 18 + ten
+  // caps toi da 32) khong the khop caps, chan o day thay vi lech
+  // caps/samePhysicalDevice sau khi da qua validate.
+  // Vong N: ten/id/identity chua khoang trang Unicode khong khop
+  // ten caps da chuan hoa/id/identity that, chan o day; note chi
+  // hien thi nen khong chan khoang trang Unicode.
+  if(cfg.input.id.length()>1024||cfg.output.id.length()>1024
+     ||cfg.input.name.trim().isEmpty()
+     ||cfg.output.name.trim().isEmpty()
+     ||cfg.input.identity.trim().isEmpty()
+     ||cfg.output.identity.trim().isEmpty()
+     ||cfg.input.identity.length()>50
+     ||cfg.output.identity.length()>50
+     ||cfg.input.name.length()>32||cfg.output.name.length()>32
+     ||winMmIdentityNameTooLong(cfg.input.identity)
+     ||winMmIdentityNameTooLong(cfg.output.identity)
+     ||hasDeviceNameControl(cfg.input.name)
+     ||hasDeviceNameControl(cfg.output.name)
+     ||hasDeviceNameControl(cfg.input.identity)
+     ||hasDeviceNameControl(cfg.output.identity)
+     ||hasDeviceNameControl(cfg.input.id)
+     ||hasDeviceNameControl(cfg.output.id)
+     ||hasDeviceNameControl(cfg.input.note)
+     ||hasDeviceNameControl(cfg.output.note)
+     ||hasUnicodeSpaceChar(cfg.input.name)
+     ||hasUnicodeSpaceChar(cfg.output.name)
+     ||hasUnicodeSpaceChar(cfg.input.identity)
+     ||hasUnicodeSpaceChar(cfg.output.identity)
+     ||hasUnicodeSpaceChar(cfg.input.id)
+     ||hasUnicodeSpaceChar(cfg.output.id)
+     ||!validDeviceIdIdentity(cfg.input,true)
+     ||!validDeviceIdIdentity(cfg.output,false))
+   return juce::Result::fail(U("WinMM ID/identity thiết bị sai định dạng "
+                               "chuẩn — Làm mới rồi chọn lại I-O"));
   if(cfg.input.id==cfg.output.id)
    return juce::Result::fail(U("WinMM thu/phát cùng một endpoint, không phải cặp vào/ra"));
   if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
    return juce::Result::fail(U("WinMM tốc độ lấy mẫu không hỗ trợ "
                                "(chỉ 44100/48000/96000): ")
                              +juce::String(cfg.sampleRate));
+  // Rate cfg da khai phai chua rate chon (nhu WASAPI J):
+  // listDevices chi hua rate exact da chung minh bit+query, cfg
+  // khai danh sach khong rong ma rate chon nam ngoai, hoac danh
+  // sach chua rate khong ho tro/trung lap/dai bat thuong la cfg
+  // cu/lech danh sach that: chan ro o day TRUOC khi dong stream
+  // cu thay vi de checkCapsMatch/validateDevicePair bao mo ho.
+  // Danh sach rong khong chan o lop nay; validateDevicePair
+  // exact voi danh sach that o duoi quyet dinh nhu truoc.
+  {
+   auto declaredRatesOk=[&](const DeviceInfo& d){
+    if(d.sampleRates.size()>64) return false;
+    bool containsChosen=d.sampleRates.empty();
+    for(size_t i=0;i<d.sampleRates.size();++i){
+     int r=d.sampleRates[i];
+     if(r!=44100&&r!=48000&&r!=96000) return false;
+     if(r==cfg.sampleRate) containsChosen=true;
+     for(size_t j=0;j<i;++j)
+      if(d.sampleRates[j]==r) return false;
+    }
+    return containsChosen;};
+   if(!declaredRatesOk(cfg.input)||!declaredRatesOk(cfg.output))
+    return juce::Result::fail(U("WinMM sample rate đã khai không chứa "
+                                "rate chọn hoặc danh sách rate sai định "
+                                "dạng — Làm mới rồi chọn lại I-O"));
+  }
+  if(cfg.input.outputChannels!=0||cfg.output.inputChannels!=0)
+   return juce::Result::fail(U("WinMM kênh chéo thu/phát khai không hợp lệ "
+                               "(thiết bị thu không có kênh ra, thiết bị "
+                               "phát không có kênh vào) — Làm mới rồi "
+                               "chọn lại I-O"));
   if(cfg.input.inputChannels>2)
    return juce::Result::fail(U("Chặn WinMM: thiết bị thu khai ")
                              +juce::String(cfg.input.inputChannels)
@@ -1391,10 +1661,10 @@ private:
   st->expectedInName=cfg.input.name;
   st->expectedOutName=cfg.output.name;
   {
-   // wMid/wPid thu/phat khac nhau la bang chung co the khac san
-   // pham/clock, nhung mot so driver khai pid khac nhau cho hai
-   // chieu cua cung mot chiec nen khong chan cung (tranh chan oan
-   // dan that): ghi canh bao status de nguoi dung kiem tra.
+   // wMid/wPid thu/phat khac nhau: samePhysicalDevice AudioTypes J
+   // da chan cung o validate tren (khac model chac chan), nen canh
+   // bao nay chi con la lop phong thu neu identity legacy khong
+   // parse duoc ma van qua doi chieu caps exact.
    int inMid=0,inPid=0,outMid=0,outPid=0;
    bool parsed=parseWinMmMidPid(cfg.input.identity,inMid,inPid)
             &&parseWinMmMidPid(cfg.output.identity,outMid,outPid);
@@ -1442,29 +1712,27 @@ private:
   // downmix L+R thanh In1 gia.
   int formatCh=cfg.input.inputChannels;
   st->formatChannels=formatCh;
-  WAVEFORMATEX fmt{};
-  fmt.wFormatTag=WAVE_FORMAT_PCM;
-  fmt.nChannels=(WORD)formatCh;
-  fmt.nSamplesPerSec=(DWORD)cfg.sampleRate;
-  fmt.wBitsPerSample=16;
-  fmt.nBlockAlign=(WORD)(formatCh*2);
-  fmt.nAvgBytesPerSec=fmt.nSamplesPerSec*fmt.nBlockAlign;
-  if(waveInOpen(nullptr,inId,&fmt,0,0,WAVE_FORMAT_QUERY)!=MMSYSERR_NOERROR)
-   return fail(U("WinMM không hỗ trợ format thu đã chọn"));
-  WAVEFORMATEX fmtOut=fmt;
-  fmtOut.nChannels=2;
-  fmtOut.nBlockAlign=4;
-  fmtOut.nAvgBytesPerSec=fmtOut.nSamplesPerSec*4;
-  if(waveOutOpen(nullptr,outId,&fmtOut,0,0,WAVE_FORMAT_QUERY)!=MMSYSERR_NOERROR)
-   return fail(U("WinMM không hỗ trợ format phát stereo đã chọn"));
+  WAVEFORMATEX fmt=pcm16Format(cfg.sampleRate,formatCh);
+  // QUERY|DIRECT + open DIRECT: ACM khong duoc doi rate/kenh im lang.
+  if(waveInOpen(nullptr,inId,&fmt,0,0,
+                WAVE_FORMAT_QUERY|WAVE_FORMAT_DIRECT)!=MMSYSERR_NOERROR)
+   return fail(U("WinMM không hỗ trợ format thu exact đã chọn "
+                 "(không cho ACM đổi rate/kênh im lặng)"));
+  WAVEFORMATEX fmtOut=pcm16Format(cfg.sampleRate,2);
+  if(waveOutOpen(nullptr,outId,&fmtOut,0,0,
+                 WAVE_FORMAT_QUERY|WAVE_FORMAT_DIRECT)!=MMSYSERR_NOERROR)
+   return fail(U("WinMM không hỗ trợ format phát stereo exact đã chọn "
+                 "(không cho ACM đổi rate/kênh im lặng)"));
 
   // StateRef leak co chu y (nho): callback muon lock weak_ptr (2).
   auto* stateRef=new WinMmState::StateRef{st};
   if(waveInOpen(&st->inHandle,inId,&fmt,(DWORD_PTR)&WinMmState::inProc,
-                (DWORD_PTR)stateRef,CALLBACK_FUNCTION)!=MMSYSERR_NOERROR)
+                (DWORD_PTR)stateRef,
+                CALLBACK_FUNCTION|WAVE_FORMAT_DIRECT)!=MMSYSERR_NOERROR)
    return fail(U("Không mở được WinMM thu: ")+cfg.input.name);
   if(waveOutOpen(&st->outHandle,outId,&fmtOut,(DWORD_PTR)&WinMmState::outProc,
-                 (DWORD_PTR)stateRef,CALLBACK_FUNCTION)!=MMSYSERR_NOERROR)
+                 (DWORD_PTR)stateRef,
+                 CALLBACK_FUNCTION|WAVE_FORMAT_DIRECT)!=MMSYSERR_NOERROR)
    return fail(U("Không mở được WinMM phát: ")+cfg.output.name);
 
   for(auto& b:st->insBuf) b.assign((size_t)st->framesPerBuffer,0.0f);

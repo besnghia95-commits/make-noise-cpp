@@ -29,7 +29,10 @@ inline juce::String backendName(BackendKind k){
 // dat. sampleRates rong = CHUA CHUNG MINH rate nao (vd WinMM mono
 // khong co bang stereo, WASAPI capture mix >2): khong duoc hien nhu
 // da ho tro; backend open phai chung minh format exact (QUERY/probe)
-// va bao loi neu khong duoc, truoc khi start.
+// va bao loi neu khong duoc, truoc khi start. Danh sach co the chua
+// rate ngoai mien san pham (ASIO khai toan bo driver) nhung cap
+// thu/phat chi ghep duoc khi hai phia co it nhat mot rate san pham
+// chung (44,1/48/96 kHz), hoac mot phia chua khai rate nao.
 struct DeviceInfo{ BackendKind backend=BackendKind::Unknown; juce::String id,name; int inputChannels=0,outputChannels=0;
  std::vector<int> sampleRates; juce::String note;
  // Danh tinh phan cung: WASAPI container/parent = manh (cung chiec/clock);
@@ -37,12 +40,46 @@ struct DeviceInfo{ BackendKind backend=BackendKind::Unknown; juce::String id,nam
  // chung minh cung chiec: van phai khop ten + khong mo ho trong danh sach.
  juce::String identity; };
 
+inline bool isSupportedSampleRate(int rate){
+ return rate==44100||rate==48000||rate==96000;}
+// Danh sach rate DA KHAI phai la dang backend that ghi ra: toi da 64,
+// khong trung, rate duong; ngoai ASIO chi rate san pham exact da
+// probe/query (WASAPI/WinMM J chan cfg chua rate khong ho tro/trung/
+// dai bat thuong o validate backend, AudioTypes chan cung chuan o
+// ghep cap/validate truoc khi dong stream cu). ASIO duoc khai rate
+// ngoai mien san pham cua driver (88,2/192...) nhung van khong
+// trung/khong duong/dai bat thuong. Rong = chua chung minh, hop le.
+inline bool validDeclaredRates(const DeviceInfo& d){
+ if(d.sampleRates.size()>64) return false;
+ for(size_t i=0;i<d.sampleRates.size();++i){
+  int r=d.sampleRates[i];
+  if(r<=0) return false;
+  if(d.backend!=BackendKind::Asio&&!isSupportedSampleRate(r))
+   return false;
+  for(size_t j=0;j<i;++j) if(d.sampleRates[j]==r) return false;}
+ return true;}
+inline bool hasCommonDeclaredRate(const DeviceInfo& a,const DeviceInfo& b){
+ // Khai rate ma khong rate nao dung duoc (chi 22,05/88,2/192 kHz)
+ // la khong mo duoc o rate san pham: khong ghep cap ke ca khi phia
+ // kia chua khai rate (rong = chua chung minh, backend open chung
+ // minh exact; khai rac la da chung minh khong dung duoc).
+ if(!validDeclaredRates(a)||!validDeclaredRates(b)) return false;
+ auto usable=[](const DeviceInfo& d){
+  for(int r:d.sampleRates) if(isSupportedSampleRate(r)) return true;
+  return false;};
+ if((!a.sampleRates.empty()&&!usable(a))
+    ||(!b.sampleRates.empty()&&!usable(b))) return false;
+ if(a.sampleRates.empty()||b.sampleRates.empty()) return true;
+ for(int r:a.sampleRates)
+  if(isSupportedSampleRate(r))
+   for(int q:b.sampleRates) if(q==r) return true;
+ return false;}
 inline std::set<juce::String> deviceNameTokens(juce::String n){
  n=n.toLowerCase(); juce::String clean;
  for(auto c:n) clean+=juce::CharacterFunctions::isLetterOrDigit(c)?juce::String::charToString(c):" ";
  std::set<juce::String> out;
  for(auto& t:juce::StringArray::fromTokens(clean," ","")){
-  static const char* genericTokens[]={"headset","input","output","line","mic","microphone","speakers","speaker","headphones","device","audio","wave","usb","hd","192k","192khz","96k","96khz","48k","48khz","44k","sound","card","interface","digital","analog","stereo","mono","pro","plus","mini","usb2","usb3"};
+  static const char* genericTokens[]={"headset","input","output","line","mic","microphone","speakers","speaker","headphones","device","audio","wave","usb","hd","192k","192khz","96k","96khz","48k","48khz","44k","sound","card","interface","digital","analog","stereo","mono","pro","plus","mini","usb2","usb3","wasapi","winmm","asio"};
   bool bad=false; for(auto g:genericTokens) if(t==g) bad=true;
   if(t.length()>=2&&!bad) out.insert(t);}
  return out;
@@ -53,12 +90,21 @@ inline int findPairedDevice(const std::vector<DeviceInfo>&,int,bool);
 // thu >2 chua chung minh anh xa, can ASIO). Ghep cap/uu tien khong
 // duoc chon cap chac chan bi open() chan (phat mono, thu >2).
 inline bool pairableInput(const DeviceInfo& d){
+ // Kenh cheo cung phai trong mien that 0..64, WinMM thu khong co
+ // kenh ra (khac 0 la cfg/list hong, WinMM L chan o validate
+ // backend): ghep cap khong chon cap chac chan bi open() chan.
+ // ASIO/WASAPI kenh cheo trong mien giu nguyen (ASIO cung driver
+ // hai chieu, WASAPI L chi chan ngoai 0..64).
  return isKnownBackend(d.backend)&&d.inputChannels>0
   &&d.inputChannels<=64
+  &&d.outputChannels>=0&&d.outputChannels<=64
+  &&(d.backend!=BackendKind::WinMM||d.outputChannels==0)
   &&(d.backend==BackendKind::Asio||d.inputChannels<=2);}
 inline bool pairableOutput(const DeviceInfo& d){
  return isKnownBackend(d.backend)&&d.outputChannels>=2
-  &&d.outputChannels<=64;}
+  &&d.outputChannels<=64
+  &&d.inputChannels>=0&&d.inputChannels<=64
+  &&(d.backend!=BackendKind::WinMM||d.inputChannels==0);}
 inline bool sameDeviceName(const juce::String& a,const juce::String& b){
  // Ten giong het nhau chua du: ten rong/chung chung mot token
  // (Microphone, Behringer, SoundCard) giong het o hai endpoint van
@@ -101,21 +147,90 @@ inline bool sameDeviceName(const juce::String& a,const juce::String& b){
 inline bool isZeroGuidIdentity(const juce::String& id){
  auto s=id.toLowerCase().removeCharacters("{}- ");
  return s.contains("00000000000000000000000000000000");}
+// Ky tu khong duoc nam tho trong ten/id/identity/note thiet bi:
+// C0/DEL, C1 (U+0080..U+009F), zero-width (U+200B..U+200F),
+// word-joiner (U+2060), tach dong/doan (U+2028/U+2029), bidi
+// override/isolate (U+202A..U+202E, U+2066..U+2069) gia mao ten
+// khac tren UI/cfg, BOM (U+FEFF) giua chuoi, format vo hinh con
+// sot soft hyphen (U+00AD), Arabic letter mark (U+061C),
+// Mongolian vowel separator (U+180E), format cu (U+206A..U+206F),
+// interlinear annotation (U+FFF9..U+FFFB) WASAPI/WinMM/Main L ve
+// sinh/chan rieng o backend, va format Main/WASAPI/WinMM M con sot
+// combining grapheme joiner (U+034F), Khmer inherent aq/aa
+// (U+17B4/U+17B5), braille blank (U+2800), Hangul filler (U+3164),
+// halfwidth Hangul filler (U+FFA0), shorthand format
+// (U+1BCA0..U+1BCA3), musical begin/end beam/slur/phrase
+// (U+1D173..U+1D17A), language tag (U+E0001), tag space..cancel
+// tag (U+E0020..U+E007F) hai backend M ve sinh/chan rieng, va
+// format Main/Menu/Config/WASAPI/WinMM N con sot variation
+// selector (U+FE00..U+FE0F/U+E0100..U+E01EF), hangul filler
+// (U+115F/U+1160), object replacement (U+FFFC), noncharacter
+// (U+FDD0..U+FDEF va xFFFE/xFFFF moi mat phang), tag chua gan
+// (U+E0080..U+E00FF) hai backend N ve sinh/chan rieng.
+// WASAPI/WinMM ve sinh ten tai nguon (WASAPI kep 256, WinMM
+// szPname 32); AudioTypes gom cung mien o hasControlChar de ghep
+// cap/validate/openMulti (ke ca ASIO) chan truoc khi dong stream
+// cu, cfg/list con ky tu tho la dang cu/gia, Refresh chon lai
+// thay vi hien ten gia mao roi lech doi chieu caps/endpoint da
+// ve sinh luc open.
+inline bool isInvisibleOrControlChar(int c){
+ return c<0x20||(c>=0x7F&&c<=0x9F)
+  ||(c>=0x200B&&c<=0x200F)||c==0x2060
+  ||c==0x2028||c==0x2029
+  ||(c>=0x202A&&c<=0x202E)||(c>=0x2066&&c<=0x2069)
+  ||c==0xFEFF
+  ||c==0x00AD||c==0x061C||c==0x180E
+  ||(c>=0x206A&&c<=0x206F)||(c>=0xFFF9&&c<=0xFFFB)
+  ||c==0x034F||c==0x17B4||c==0x17B5||c==0x2800
+  ||c==0x3164||c==0xFFA0
+  ||(c>=0x1BCA0&&c<=0x1BCA3)||(c>=0x1D173&&c<=0x1D17A)
+  ||c==0x115F||c==0x1160||c==0xFFFC
+  ||(c>=0xFDD0&&c<=0xFDEF)
+  ||(c<=0x10FFFF&&(c&0xFFFE)==0xFFFE)
+  ||(c>=0xFE00&&c<=0xFE0F)||(c>=0xE0100&&c<=0xE01EF)
+  ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF);}
+// Khoang trang Unicode (NBSP U+00A0, ogham U+1680,
+// U+2000..U+200A, narrow U+202F, medium U+205F, ideographic
+// U+3000) WASAPI/WinMM N chuan hoa thanh khoang trang thuong
+// trong ten khi doc va chan tho trong cfg ten/id/identity:
+// khong phai khoang trang thuong trong doi chieu exact, ten
+// toan khoang trang Unicode la ten rong gia, suffix chi khoang
+// trang Unicode khong thanh identity manh. Note chi hien thi
+// van cho phep nhu hai backend N.
+inline bool isUnicodeSpaceChar(int c){
+ return c==0x00A0||c==0x1680
+  ||(c>=0x2000&&c<=0x200A)
+  ||c==0x202F||c==0x205F||c==0x3000;}
+inline bool hasUnicodeSpaceChar(const juce::String& s){
+ for(auto ch:s) if(isUnicodeSpaceChar((int)ch)) return true;
+ return false;}
 // Id/identity dang "<prefix>:<suffix>": suffix phai co ky tu that,
-// khong chi khoang trang ("asio:", "wasapi-in: " la rong gia).
+// khong chi khoang trang/ky tu vo hinh ("asio:", "wasapi-in: ",
+// "asio:<zero-width>" la rong gia, khong thanh identity manh/
+// cung chiec o samePhysicalDevice).
 inline bool hasIdSuffix(const juce::String& s,const char* prefix){
  if(!s.startsWith(prefix)) return false;
  for(auto c:s.fromFirstOccurrenceOf(":",false,false))
-  if(c>' ') return true;
+  if(c>' '&&!isInvisibleOrControlChar((int)c)
+     &&!isUnicodeSpaceChar((int)c)) return true;
  return false;}
+inline bool validWinMmIdentity(const juce::String& identity);
 // Identity manh phai dung backend cua chinh thiet bi: WinMM mang
 // identity "wasapi:..." hay WASAPI mang "asio:..." khong thanh manh,
-// suffix rong/GUID 0 cung khong manh.
+// suffix rong/GUID 0 cung khong manh. ContainerId WASAPI la GUID nen
+// tien to/suffix khong phan biet hoa thuong khi so cung chiec
+// (backend ghi thuong, cfg cu co the ghi hoa GUID); dang canonical
+// de luu van la tien to thuong, validDeviceIdIdentity chan tien to
+// hoa de Refresh chon lai thay vi hai dang cung mot identity.
 inline bool strongIdentity(const DeviceInfo& d){
  if(d.backend==BackendKind::WasapiShared
-    ||d.backend==BackendKind::WasapiExclusive)
-  return hasIdSuffix(d.identity,"wasapi:")
-      &&!isZeroGuidIdentity(d.identity);
+    ||d.backend==BackendKind::WasapiExclusive){
+  auto lower=d.identity.toLowerCase();
+  return hasIdSuffix(lower,"wasapi:")
+      &&!lower.fromFirstOccurrenceOf(":",false,false)
+             .containsAnyOf(" \t\r\n")
+      &&!hasUnicodeSpaceChar(d.identity)
+      &&!isZeroGuidIdentity(d.identity);}
  if(d.backend==BackendKind::Asio)
   return hasIdSuffix(d.identity,"asio:");
  return false;}
@@ -124,14 +239,33 @@ inline bool samePhysicalDevice(const DeviceInfo& a,const DeviceInfo& b){
  if(a.backend!=b.backend) return false;
  if(a.backend==BackendKind::Asio)
   return hasIdSuffix(a.id,"asio:")&&a.id==b.id;
- if(strongIdentity(a)&&strongIdentity(b)) return a.identity==b.identity;
- // Identity phan cung khac (khong phai model WinMM, khong GUID 0,
+ if(strongIdentity(a)&&strongIdentity(b))
+  return a.identity.toLowerCase()==b.identity.toLowerCase();
+ // WinMM identity la model: giong wMid/wPid chua chung minh cung
+ // chiec, nhung KHAC wMid/wPid la khac model chac chan, chan du ten
+ // trung (hai hang/model trung ten endpoint khong ghep cheo clock).
+ if(a.backend==BackendKind::WinMM
+    &&validWinMmIdentity(a.identity)&&validWinMmIdentity(b.identity)){
+  auto midPid=[](const juce::String& identity){
+   auto rest=identity.substring(6);
+   return rest.upToFirstOccurrenceOf(":",false,false)+":"
+    +rest.fromFirstOccurrenceOf(":",false,false)
+         .upToFirstOccurrenceOf(":",false,false);};
+  if(midPid(a.identity)!=midPid(b.identity)) return false;}
+ // Identity phan cung legacy khac (khong tien to da biet
+ // wasapi:/winmm:/asio: o bat ky dang hoa thuong, khong GUID 0,
  // suffix sau dau ":" khong rong): khac nhau la khac chiec/clock,
- // chan du ten model trung.
- auto hwId=[](const DeviceInfo&d){return d.identity.contains(":")
-  &&!d.identity.startsWith("winmm:")&&!isZeroGuidIdentity(d.identity)
+ // chan du ten model trung. Tien to da biet xu ly o strongIdentity/
+ // model WinMM o tren, khong di duong legacy.
+ auto hwId=[](const DeviceInfo&d){auto lower=d.identity.toLowerCase();
+  return d.identity.contains(":")
+  &&!lower.startsWith("winmm:")
+  &&!lower.startsWith("wasapi:")
+  &&!lower.startsWith("asio:")
+  &&!isZeroGuidIdentity(d.identity)
   &&[&]{for(auto c:d.identity.fromFirstOccurrenceOf(":",false,false)){
-         if(c>' ') return true;}
+         if(c>' '&&!isInvisibleOrControlChar((int)c)
+            &&!isUnicodeSpaceChar((int)c)) return true;}
         return false;}();};
  if(hwId(a)&&hwId(b)) return a.identity==b.identity;
  // WinMM khong con identity wMid/wPid (ba86420): chi khop ten chat +
@@ -157,13 +291,41 @@ inline bool validateDevicePair(const std::vector<DeviceInfo>& devs,
   int hits=0; const DeviceInfo* listed=nullptr;
   for(auto& d:devs)
    if(d.backend==BackendKind::Asio&&d.id==in.id){++hits;listed=&d;}
-  return hits==1&&pairableInput(*listed)&&pairableOutput(*listed);}
+  // Listed phai bang cfg (ten/identity) va co rate san pham dung
+  // duoc nhu findPairedDevice: cfg cu lech ten/identity hoac driver
+  // chi khai rate ngoai mien khong qua validate bang id dung.
+  return hits==1&&pairableInput(*listed)&&pairableOutput(*listed)
+   &&listed->name==in.name&&listed->name==out.name
+   &&listed->identity==in.identity&&listed->identity==out.identity
+   &&listed->inputChannels==in.inputChannels
+   &&listed->outputChannels==in.outputChannels
+   &&listed->inputChannels==out.inputChannels
+   &&listed->outputChannels==out.outputChannels
+   &&listed->sampleRates==in.sampleRates
+   &&listed->sampleRates==out.sampleRates
+   &&hasCommonDeclaredRate(*listed,*listed);}
  if(!samePhysicalDevice(in,out)) return false;
- int inIdx=-1,outIdx=-1;
+ int inIdx=-1,outIdx=-1,inHits=0,outHits=0;
  for(size_t i=0;i<devs.size();++i){
-  if(devs[i].id==in.id&&devs[i].backend==in.backend) inIdx=(int)i;
-  if(devs[i].id==out.id&&devs[i].backend==out.backend) outIdx=(int)i;}
- if(inIdx<0||outIdx<0) return false; // ngoai danh sach that: khong bo qua mo ho
+  if(devs[i].id==in.id&&devs[i].backend==in.backend){++inHits;inIdx=(int)i;}
+  if(devs[i].id==out.id&&devs[i].backend==out.backend){++outHits;outIdx=(int)i;}}
+ // Ngoai danh sach that hoac trung id (ke ca ban trung khong
+ // pairable) la mo ho: khong bo qua bang cach lay ban cuoi cung.
+ if(inHits!=1||outHits!=1) return false;
+ // Cfg phai bang listed (ten/identity/kenh ca hai chieu/rate khai):
+ // cfg cu lech danh sach that thi Refresh chon lai, khong ghep bang
+ // id roi de backend doi chieu caps/endpoint chan sau, khong de
+ // cfg khai stereo/rate ma listed mono/khac rate qua validate cap.
+ if(devs[(size_t)inIdx].name!=in.name
+    ||devs[(size_t)inIdx].identity!=in.identity
+    ||devs[(size_t)inIdx].inputChannels!=in.inputChannels
+    ||devs[(size_t)inIdx].outputChannels!=in.outputChannels
+    ||devs[(size_t)inIdx].sampleRates!=in.sampleRates
+    ||devs[(size_t)outIdx].name!=out.name
+    ||devs[(size_t)outIdx].identity!=out.identity
+    ||devs[(size_t)outIdx].inputChannels!=out.inputChannels
+    ||devs[(size_t)outIdx].outputChannels!=out.outputChannels
+    ||devs[(size_t)outIdx].sampleRates!=out.sampleRates) return false;
  return findPairedDevice(devs,inIdx,false)==outIdx
      && findPairedDevice(devs,outIdx,true)==inIdx;
 }
@@ -174,11 +336,13 @@ inline int findPairedDevice(const std::vector<DeviceInfo>& devs,int idx,bool wan
  auto& src=devs[(size_t)idx];
  if(!isKnownBackend(src.backend)) return -1; // chua chon backend: khong ghep cap
  if(wantInput?!pairableOutput(src):!pairableInput(src)) return -1;
+ if(!validDeviceIdIdentity(src,!wantInput)) return -1;
  if(src.backend==BackendKind::Asio){
   // ASIO thu/phat cung mot driver: chi ghep khi CA hai phia pairable
   // (phat mono/thu 0 kenh khong thanh cap), id dung dang va khong
   // trung id trong danh sach (trung = mo ho, khong doan ban nao).
   if(!pairableInput(src)||!pairableOutput(src)
+     ||!hasCommonDeclaredRate(src,src)
      ||!hasIdSuffix(src.id,"asio:")) return -1;
   int hits=0;
   for(auto& d:devs)
@@ -191,6 +355,8 @@ inline int findPairedDevice(const std::vector<DeviceInfo>& devs,int idx,bool wan
  for(size_t i=0;i<devs.size();++i){auto&d=devs[i];
   if(d.backend!=src.backend) continue;
   if(wantInput?!pairableInput(d):!pairableOutput(d)) continue;
+  if(!validDeviceIdIdentity(d,wantInput)) continue;
+  if(!hasCommonDeclaredRate(src,d)) continue;
   if(!samePhysicalDevice(src,d)) continue;
   if(found>=0) return -1;
   found=(int)i;}
@@ -249,8 +415,15 @@ inline bool preferredBackendFallback(const std::vector<DeviceInfo>& devs,
  for(int pass=0;pass<2;++pass)
   for(int k=0;k<=3;++k){int pri=((firstPriority%4)+4+k)%4;
    bool hasIn=false,hasOut=false;
+   // Chi dem thiet bi id/identity dung dang theo chieu va rate
+   // dung duoc (rong = chua chung minh van dem, khai chi rate
+   // ngoai mien san pham thi khong): backend chi co thiet bi rac
+   // khong thang backend thap hon co thiet bi that khi chon
+   // backend mac dinh fallback.
    for(auto& d:devs)if(backendPriority(d.backend)==pri){
-    hasIn=hasIn||pairableInput(d);hasOut=hasOut||pairableOutput(d);}
+    bool rateOk=hasCommonDeclaredRate(d,d);
+    hasIn=hasIn||(rateOk&&pairableInput(d)&&validDeviceIdIdentity(d,true));
+    hasOut=hasOut||(rateOk&&pairableOutput(d)&&validDeviceIdIdentity(d,false));}
    if(pass==0?(hasIn&&hasOut):(hasIn||hasOut)){
     for(auto& d:devs)if(backendPriority(d.backend)==pri){
      backend=d.backend;return true;}}}
@@ -267,11 +440,16 @@ inline bool lockedPairStillPairable(const std::vector<DeviceInfo>& devs,
                                     const juce::String& inId,
                                     const juce::String& outId){
  if(inId.isEmpty()||outId.isEmpty())return false;
- for(size_t i=0;i<devs.size();++i)
-  if(devs[i].backend==backend&&devs[i].id==inId&&pairableInput(devs[i])){
-   int pr=findPairedDevice(devs,(int)i,false);
-   return pr>=0&&devs[(size_t)pr].id==outId;}
- return false;}
+ int inHits=0,outHits=0,inIdx=-1;
+ for(size_t i=0;i<devs.size();++i)if(devs[i].backend==backend){
+  if(devs[i].id==inId){++inHits;inIdx=(int)i;}
+  if(devs[i].id==outId)++outHits;}
+ // Trung id trong danh sach la mo ho ke ca mot ban khong pairable:
+ // khong giu khoa bang cach doan ban con lai la thiet bi da chon.
+ if(inHits!=1||outHits!=1||!pairableInput(devs[(size_t)inIdx]))
+  return false;
+ int pr=findPairedDevice(devs,inIdx,false);
+ return pr>=0&&devs[(size_t)pr].id==outId;}
 inline bool resolveIoDefaultBackend(const std::vector<DeviceInfo>& devs,
                                     bool choiceLocked,BackendKind current,
                                     const juce::String& lockedInId,
@@ -299,33 +477,152 @@ inline bool resolveIoDefaultBackend(const std::vector<DeviceInfo>& devs,
 inline bool settingsBackendChoiceLocked(bool hasInputId,bool hasOutputId,
                                         bool inTicked,bool outTicked){
  return hasInputId||hasOutputId||inTicked||outTicked;}
-// Dinh dang id/identity theo backend (doi chieu WASAPI F fix258
-// b894d338 / WinMM F dca97fb3): WinMM id winmm-in:/winmm-out:<index>,
-// identity winmm:<wMid>:<wPid>:<ten> (chi model; identity rong/legacy
-// o cfg cu khong chan o day vi backend doi chieu caps exact truoc khi
-// dong stream cu, listed-vs-cfg cung bat lech khi co danh sach);
+// Dinh dang id/identity theo backend (doi chieu WASAPI N c9abfbbd /
+// WinMM N dc72790c / Backends O 5a7a6ded):
+// WinMM id winmm-in:/winmm-out:<index so thuan chuan hoa> — chi chu
+// so, khong khoang trang/dau/ten sau '|' (id synthetic cu
+// "winmm-in:0|Ten" bi chan, Refresh chon lai), khong so 0 dan dau
+// tru chinh "0" (01 va 1 la cung index, khong de hai id khac chuoi
+// cung mo mot thiet bi), toi da 6 chu so nhu parseWinMmId backend.
+// Identity WinMM neu mang tien to winmm: phai dung
+// winmm:<wMid>:<wPid>[:<ten>] voi wMid/wPid so thuan 0..65535
+// (WORD caps); identity rong/toan khoang trang chan o day nhu
+// WinMM M (listed luon co identity), identity legacy khong rong
+// khong tien to da biet o cfg cu khong chan o day vi backend doi
+// chieu caps exact truoc khi dong stream cu, listed-vs-cfg cung
+// bat lech khi co danh sach. Ten WinMM <=32, identity <=50.
 // WASAPI Shared/Exclusive dung CHUNG tien to id
 // wasapi-in:/wasapi-out:<endpoint> (kind phan biet che do, khong co
-// tien to wasapi-ex- trong danh sach that), identity
-// wasapi:<container> hoac rong khi khong doc duoc ContainerId (ghep
-// cap dua ten + mo ho bi chan, identity that doi chieu lai luc open).
-// ASIO id asio:<driver>. Suffix id chi khoang trang la rong gia;
-// identity mang tien to wasapi:/winmm:/asio: ma suffix rong cung la
-// rong gia, chan thay vi coi nhu identity that.
+// tien to wasapi-ex- trong danh sach that), endpoint khong khoang
+// trang/ky tu dieu khien; identity wasapi:<container> khong khoang
+// trang hoac rong khi khong doc duoc ContainerId (ghep cap dua ten
+// + mo ho bi chan, identity that doi chieu lai luc open).
+// ASIO id asio:<driver>, ten driver duoc chua khoang trang o giua
+// nhung khong khoang trang dau/cuoi/ky tu dieu khien. Identity mang
+// tien to da biet wasapi:/winmm:/asio: ma sai backend hoac suffix
+// rong deu la gia, chan thay vi coi nhu identity that; identity
+// legacy khong tien to da biet (vd hw:...) giu duong doi chieu cu.
+// Mien ky tu tho day du o isInvisibleOrControlChar (gom zero-width/
+// tach dong/format vo hinh WASAPI/WinMM L chan rieng o backend):
+// caller sanitize
+// danh sach (AudioEngine) va validDeviceIdIdentity dung chung mot
+// chuan, ten/note tieng Viet sach khong bi chan oan.
+inline bool hasControlChar(const juce::String& s){
+ for(auto ch:s) if(isInvisibleOrControlChar((int)ch)) return true;
+ return false;}
+inline bool canonicalWinMmIndex(const juce::String& s,const char* prefix){
+ if(!s.startsWith(prefix)) return false;
+ auto t=s.substring((int)juce::String(prefix).length());
+ if(t.isEmpty()||t.length()>6||!t.containsOnly("0123456789"))
+  return false;
+ return t.length()==1||t[0]!='0';}
+inline bool validWinMmIdentity(const juce::String& identity){
+ if(!identity.startsWith("winmm:")) return false;
+ if(hasControlChar(identity)) return false;
+ auto rest=identity.substring(6);
+ auto mid=rest.upToFirstOccurrenceOf(":",false,false);
+ auto tail=rest.fromFirstOccurrenceOf(":",false,false);
+ if(tail.isEmpty()&&!rest.contains(":")) return false;
+ auto pid=tail.upToFirstOccurrenceOf(":",false,false);
+ auto word=[](const juce::String& t){
+  return t.isNotEmpty()&&t.length()<=5
+   &&t.containsOnly("0123456789")
+   &&(t.length()==1||t[0]!='0')
+   &&t.getIntValue()<=65535;};
+ // Phan ten sau dau ":" thu hai neu co phai co chu that: backend
+ // luon ghi ten caps (fallback WinMM khi rong), "winmm:1:2:" va
+ // ten toan khoang trang la dang gia khac chuoi cung model.
+ bool nameOk=!tail.contains(":")
+  ||[&]{for(auto c:tail.fromFirstOccurrenceOf(":",false,false))
+         if(c>' '&&!isInvisibleOrControlChar((int)c)
+            &&!isUnicodeSpaceChar((int)c)) return true;
+        return false;}();
+ return word(mid)&&word(pid)&&nameOk;}
 inline bool validDeviceIdIdentity(const DeviceInfo& d,bool input){
- auto suffix=[&](const char* prefix){return hasIdSuffix(d.id,prefix);};
+ // Dai bat thuong (>1024) va ten/note chua ky tu tho cung chan.
+ // Tran rieng khop WASAPI M/WinMM M chan o validate backend: ten
+ // WASAPI that kep 256 nen cfg ten >256 khong the khop; ten WinMM
+ // that la szPname[MAXPNAMELEN] toi da 32 ky tu nen cfg ten >32,
+ // identity WinMM >50 (tien to winmm:<mid>:<pid>: toi da 18 + ten
+ // caps toi da 32) va phan ten identity WinMM >32 (mid/pid ngan
+ // tong chua qua 50) deu khong the khop caps; ten ASIO chua co
+ // tran backend chung minh, giu 1024. Endpoint suffix WASAPI
+ // <=1000 kiem o nhanh WASAPI duoi. Ten rong/toan khoang trang
+ // khong khop ten that/fallback backend phat ra; identity WinMM
+ // rong/toan khoang trang cung chan (listed luon co
+ // winmm:<mid>:<pid>:<ten>, identity legacy khong tien to da biet
+ // khong rong van qua doi chieu caps exact o backend), identity
+ // WASAPI rong van qua (khong doc duoc ContainerId).
+ if(d.id.length()>1024||d.identity.length()>1024
+    ||d.name.length()>1024||d.note.length()>1024) return false;
+ if(d.name.trim().isEmpty()) return false;
+ if(d.backend==BackendKind::WasapiShared
+    ||d.backend==BackendKind::WasapiExclusive){
+  if(d.name.length()>256) return false;}
+ if(d.backend==BackendKind::WinMM){
+  if(d.name.length()>32||d.identity.length()>50
+     ||d.identity.trim().isEmpty()) return false;
+  if(d.identity.startsWith("winmm:")){
+   auto tail=d.identity.substring(6)
+    .fromFirstOccurrenceOf(":",false,false);
+   if(tail.contains(":")
+      &&tail.fromFirstOccurrenceOf(":",false,false).length()>32)
+    return false;}}
+ if(hasControlChar(d.id)||hasControlChar(d.identity)
+    ||hasControlChar(d.name)||hasControlChar(d.note)) return false;
+ // Khoang trang Unicode tho trong ten/id/identity khong khop ten
+ // da chuan hoa/id/identity that WASAPI/WinMM N phat ra (ke ca
+ // ASIO: suffix chi khoang trang Unicode la rong gia); note chi
+ // hien thi van cho phep nhu hai backend N.
+ if(hasUnicodeSpaceChar(d.id)||hasUnicodeSpaceChar(d.identity)
+    ||hasUnicodeSpaceChar(d.name)) return false;
+ // Tien to identity da biet phai o dang canonical chu thuong backend
+ // ghi ra: "WASAPI:{guid}"/"WinMM:1:2:X" la dang cu/gia khac chuoi
+ // cung identity, chan de Refresh chon lai (so cung chiec WASAPI o
+ // samePhysicalDevice van khong phan biet hoa thuong GUID).
+ for(auto p:{"wasapi:","winmm:","asio:"})
+  if(d.identity.toLowerCase().startsWith(p)
+     &&!d.identity.startsWith(p)) return false;
+ // Tien to identity da biet phai dung backend cua chinh thiet bi.
+ if(d.identity.startsWith("wasapi:")
+    &&d.backend!=BackendKind::WasapiShared
+    &&d.backend!=BackendKind::WasapiExclusive) return false;
+ if(d.identity.startsWith("winmm:")
+    &&d.backend!=BackendKind::WinMM) return false;
+ if(d.identity.startsWith("asio:")
+    &&d.backend!=BackendKind::Asio) return false;
  for(auto p:{"wasapi:","winmm:","asio:"})
   if(d.identity.startsWith(p)&&!hasIdSuffix(d.identity,p)) return false;
  switch(d.backend){
   case BackendKind::WinMM:
-   return suffix(input?"winmm-in:":"winmm-out:");
-  case BackendKind::WasapiShared: case BackendKind::WasapiExclusive:
+   return canonicalWinMmIndex(d.id,input?"winmm-in:":"winmm-out:")
+    &&(!d.identity.startsWith("winmm:")||validWinMmIdentity(d.identity));
+  case BackendKind::WasapiShared: case BackendKind::WasapiExclusive:{
    // Identity WASAPI GUID toan 0 la rong gia, chan; identity legacy
    // dang khac de backend/listed doi chieu exact luc open.
-   return suffix(input?"wasapi-in:":"wasapi-out:")
-    &&!isZeroGuidIdentity(d.identity);
-  case BackendKind::Asio:
-   return suffix("asio:");
+   auto idSuffix=d.id.fromFirstOccurrenceOf(":",false,false);
+   // WASAPI M: identity that ("wasapi:{guid}" hoac rong) khong
+   // chua khoang trang o bat ky vi tri nao, identity legacy chua
+   // khoang trang khong khop identity that luc open; endpoint id
+   // listed luon co chu/so ASCII (validEndpointId), suffix toan
+   // dau cau la cfg gia.
+   bool suffixAlnum=false;
+   for(auto c:idSuffix)
+    if((c>='0'&&c<='9')||(c>='A'&&c<='Z')||(c>='a'&&c<='z'))
+     suffixAlnum=true;
+   return hasIdSuffix(d.id,input?"wasapi-in:":"wasapi-out:")
+    &&suffixAlnum
+    &&idSuffix.length()<=1000
+    &&!idSuffix.containsAnyOf(" \t\r\n")
+    &&!d.identity.containsAnyOf(" \t\r\n")
+    &&!isZeroGuidIdentity(d.identity);}
+  case BackendKind::Asio:{
+   auto suffix=d.id.substring(5);
+   auto identitySuffix=d.identity.startsWith("asio:")
+    ?d.identity.substring(5):juce::String();
+   return hasIdSuffix(d.id,"asio:")
+    &&suffix.trim()==suffix
+    &&identitySuffix.trim()==identitySuffix;}
   case BackendKind::Unknown: return false;}
  return false;}
 struct StreamConfig{ DeviceInfo input,output; int sampleRate=48000; int bufferFrames=512;
@@ -345,7 +642,7 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
  // Gioi han san pham hien tai (ghi ro, chua mo rong): rate chi
  // 44,1/48/96 kHz (chua 88,2/192), buffer luy thua 2 64..8192
  // (driver ASIO ep buffer khac se bao loi o backend, khong tu doi).
- if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
+ if(!isSupportedSampleRate(cfg.sampleRate))
   return U("Tốc độ lấy mẫu không hỗ trợ: ")+juce::String(cfg.sampleRate);
  if(cfg.bufferFrames<64||cfg.bufferFrames>8192
     ||(cfg.bufferFrames&(cfg.bufferFrames-1))!=0)
@@ -367,6 +664,18 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
   return U("Số kênh ra khai của thiết bị thu không hợp lệ: ")+cfg.input.name;
  if(cfg.output.inputChannels<0||cfg.output.inputChannels>64)
   return U("Số kênh vào khai của thiết bị phát không hợp lệ: ")+cfg.output.name;
+ // WinMM thu khong co kenh ra, phat khong co kenh vao: kenh cheo
+ // khac 0 la cfg hong (WinMM L chan o validate backend sau khi
+ // AudioEngine da dong stream cu neu chi dua backend), chan ngay
+ // tai day truoc khi dong. WASAPI/ASIO kenh cheo trong 0..64 giu.
+ if(cfg.input.backend==BackendKind::WinMM
+    &&(cfg.input.outputChannels!=0||cfg.output.inputChannels!=0))
+  return U("Chặn: kênh chéo WinMM không hợp lệ (thu khai ")
+        +juce::String(cfg.input.outputChannels)
+        +U(" kênh ra, phát khai ")
+        +juce::String(cfg.output.inputChannels)
+        +U(" kênh vào; WinMM thu/phát tách endpoint) — Làm mới rồi chọn lại I-O: ")
+        +cfg.input.name+" / "+cfg.output.name;
  // Kenh yeu cau la tuyet doi In1..InN: phai <= kenh vao THAT cua
  // thiet bi, khong lay kenh khac thay im lang (pairStart Mea/Ref nam
  // trong mien yeu cau nay nen cung duoc bao phu).
@@ -395,6 +704,9 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
   return U("Chặn: id/identity thiết bị không đúng định dạng backend ")
         +backendName(cfg.input.backend)
         +U(" — Làm mới rồi chọn lại I-O: ")
+        +cfg.input.name+" / "+cfg.output.name;
+ if(!validDeclaredRates(cfg.input)||!validDeclaredRates(cfg.output))
+  return U("Chặn: danh sách sample rate đã khai không hợp lệ (trùng/không hỗ trợ/dài bất thường) — Làm mới rồi chọn lại I-O: ")
         +cfg.input.name+" / "+cfg.output.name;
  // Ngoai ASIO chi chung minh In1/In2 tuyet doi pairStart=0: validate
  // chan ngay tai day (truoc khi dong stream cu) thay vi de backend
@@ -454,8 +766,10 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
      ||listedOut->outputChannels!=cfg.output.outputChannels
      ||listedIn->name!=cfg.input.name||listedOut->name!=cfg.output.name
      ||listedIn->identity!=cfg.input.identity
-     ||listedOut->identity!=cfg.output.identity)
-   return U("Chặn: cấu hình khai không khớp danh sách thiết bị thật (kênh/tên/identity thu ")
+     ||listedOut->identity!=cfg.output.identity
+     ||listedIn->sampleRates!=cfg.input.sampleRates
+     ||listedOut->sampleRates!=cfg.output.sampleRates)
+   return U("Chặn: cấu hình khai không khớp danh sách thiết bị thật (kênh/tên/identity/rate thu ")
          +juce::String(cfg.input.inputChannels)+"/"+juce::String(listedIn->inputChannels)
          +U(", phát ")+juce::String(cfg.output.outputChannels)+"/"
          +juce::String(listedOut->outputChannels)
@@ -576,7 +890,17 @@ public:
      ||cfg.output.inputChannels<0||cfg.output.inputChannels>64)
    return juce::Result::fail(U("openMulti: số kênh chéo khai không hợp lệ: ")
                              +cfg.input.name+" / "+cfg.output.name);
-  if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
+  // WinMM thu/phat tach endpoint: kenh cheo khac 0 chan nhu
+  // validateStreamConfig, caller goi thang openMulti khong qua
+  // validate cung khong mo cfg hong.
+  if(cfg.input.backend==BackendKind::WinMM
+     &&(cfg.input.outputChannels!=0||cfg.output.inputChannels!=0))
+   return juce::Result::fail(U("openMulti: kênh chéo WinMM không hợp lệ (thu khai ")
+     +juce::String(cfg.input.outputChannels)
+     +U(" kênh ra, phát khai ")+juce::String(cfg.output.inputChannels)
+     +U(" kênh vào) — Làm mới rồi chọn lại I-O: ")
+     +cfg.input.name+" / "+cfg.output.name);
+  if(!isSupportedSampleRate(cfg.sampleRate))
    return juce::Result::fail(U("openMulti: tốc độ lấy mẫu không hỗ trợ: ")
                              +juce::String(cfg.sampleRate));
   // Rate da khai trong danh sach thi phai khop, khong de open() tu
@@ -590,6 +914,8 @@ public:
    return juce::Result::fail(U("openMulti: tốc độ ")+juce::String(cfg.sampleRate)
      +U(" Hz không được thiết bị hỗ trợ theo danh sách đã khai: ")
      +cfg.input.name+" / "+cfg.output.name);
+  if(!validDeclaredRates(cfg.input)||!validDeclaredRates(cfg.output))
+   return juce::Result::fail(U("openMulti: danh sách sample rate đã khai không hợp lệ (trùng/không hỗ trợ/dài bất thường) — Làm mới rồi chọn lại I-O"));
   if(cfg.bufferFrames<64||cfg.bufferFrames>8192
      ||(cfg.bufferFrames&(cfg.bufferFrames-1))!=0)
    return juce::Result::fail(U("openMulti: bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
@@ -665,11 +991,12 @@ public:
  // atomic, goi duoc tu thread bat ky (latency WinMM doc mirror
  // atomic outQueuedFrames, khong doc WAVEHDR dwFlags cheo thread).
  // latencyFrames la uoc tinh, khong phai round-trip phan cung:
- // WASAPI moi phia max(buffer that, GetStreamLatency hop le) + queue
- // ra (khong cong buffer+stream latency dem trung; stream latency
- // khong bao/<=0/>10s la chua xac lap, phia do chi tinh buffer),
- // WinMM 4 buffer thu + frame phat dang xep (can duoi, khong gom
- // dem driver/USB). Da mo chua chay van co the nonzero, 0 = chua
+ // WASAPI moi phia max(buffer that, GetStreamLatency hop le doi
+ // frame lam tron len, doc lai sau Start) + queue ra (khong cong
+ // buffer+stream latency dem trung; stream latency khong bao/<=0/
+ // >10s la chua xac lap, phia do chi tinh buffer), WinMM 4 buffer
+ // thu + frame phat dang xep theo mirror atomic xoa ngay khi
+ // stop/close (can duoi, khong gom dem driver/USB). Da mo chua chay van co the nonzero, 0 = chua
  // mo/chua xac lap; backend khong ghi de latency/xrun/deviceLost
  // thi 0/false la CHUA XAC LAP, khong phai da do bang 0. Validate
  // loi o open/openMulti thi stream cu giu nguyen; loi khoi tao

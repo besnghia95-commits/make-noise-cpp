@@ -19,9 +19,7 @@ namespace mn {
 // se lam tran FFT float, EMA TF/Spectrum hong vinh vien va RMS
 // meter vo nghia. Kep +/-4 (+12 dBFS) giu headroom that, chan
 // huge-finite; NaN/inf thanh 0 nhu sanitizeSample.
-inline constexpr float kMaxInputSample=4.0f;
-inline float clampInputSample(float v){
- return std::isfinite(v)?juce::jlimit(-kMaxInputSample,kMaxInputSample,v):0.0f;}
+// kMaxInputSample/clampInputSample: dinh nghia duy nhat o AudioTypes.h
 inline bool inputSampleBad(float v){
  return !std::isfinite(v)||std::abs(v)>kMaxInputSample;}
 class AudioEngine{
@@ -40,6 +38,24 @@ public:
  juce::Result open(const StreamConfig&);
  juce::Result start(); void stop(); void close();
  void setPinkEnabled(bool,double levelDbfs=-48.0);
+ // Sweep xong tu nhien (gen tu tat, epoch khop) trong luot ghi:
+ // tat Play/doi Generator/Trim sau do chi cham im lang duoi ghi,
+ // khong huy ban ghi vua xong. Latched vi setPinkEnabled(false)
+ // xoa sweepDone/tang epoch ngay sau do. Play lai van stale o
+ // setPinkEnabled (recPlayStarted), khong qua duong nay.
+ bool sweepFinishedNatural() const {
+   // Chi latch khi sweep da phat trong CHINH luot ghi nay
+   // (recPlayStarted): sweepDone cua luot truoc con sot luc bat
+   // dau ghi khong duoc mien tru doi Generator cua luot moi.
+   if(recPlayStarted.load()&&gen.sweepDone.load()&&!gen.on.load()
+      &&gen.sweepDoneEpoch.load()==genEpoch.load())
+     recSweepFinished.store(true,std::memory_order_release);
+   return recSweepFinished.load(std::memory_order_acquire);}
+ // Duoi ghi sau sweep xong tu nhien da du 10s: bo Use o setter
+ // khong huy ban ghi vua xong (vong N, khop callback processMulti).
+ bool sweepRecordDoneTail() const {
+   return sweepFinishedNatural()
+     &&recCount.load()>=(int)(10*recSampleRate.load());}
  // Kep moi tham so ngay o cua vao; doi loai khi dang phat thi giu
  // phat (tru sweep da xong: chi bat lai khi setPinkEnabled/reset,
  // process khong tu bat lai sweep).
@@ -53,7 +69,8 @@ public:
    double req=clampGenLevelDb(levelDbfs);
    // Doi loai/tan so/muc yeu cau giua luot ghi Sweep: ban ghi cu
    // stale, huy ngay o UI thread (callback cung kiem snapshot).
-   if(recording.load()&&(clampGenType(type)!=recGenType.load()
+   if(recording.load()&&!sweepFinishedNatural()
+      &&(clampGenType(type)!=recGenType.load()
       ||std::abs(clampGenFreqHz(freqHz)-recGenFreq.load())>0.01
       ||std::abs(req-recGenLevelDb.load())>0.01))
      invalidateSweepRecord(4);
@@ -74,7 +91,8 @@ public:
  // reset, khong epoch moi, va sau sweep xong KHONG tu phat lai.
  double setGeneratorLevel(double levelDbfs){
    double req=clampGenLevelDb(levelDbfs);
-   if(recording.load()&&std::abs(req-recGenLevelDb.load())>0.01)
+   if(recording.load()&&!sweepFinishedNatural()
+      &&std::abs(req-recGenLevelDb.load())>0.01)
      invalidateSweepRecord(4);
    noteExplicitGenLevel(req,gen.type.load(),false,true);
    genRequestedLevelDb=req;
@@ -84,11 +102,18 @@ public:
  // khong tu tang tieng. Anh chinh muc tay tung buoc thi tran hold di
  // theo muc tay do (khong ket o muc cu roi nhay khi xac nhan); Play
  // moi/Pink -24 da xac nhan/xac nhan canh bao moi go hold han.
- void releaseGeneratorHold(){clearGenHold();applyGenLevel();}
+ void releaseGeneratorHold(){
+   // Go hold giua luot ghi Sweep: RMS hieu dung nhay len du muc yeu
+   // cau snapshot khong doi, ban ghi tron hai muc -> stale.
+   if(recording.load()&&!sweepFinishedNatural()
+      &&generatorHoldActive())invalidateSweepRecord(4);
+   clearGenHold();applyGenLevel();}
  // Xac nhan canh bao/Pink -24: dat muc moi VA go hold trong mot lan
  // ap duy nhat, khong lo muc yeu cau cu (0) giua release va set.
  void setGeneratorAndReleaseHold(int type,double freqHz,double levelDbfs){
-   if(recording.load()&&(clampGenType(type)!=recGenType.load()
+   if(recording.load()&&!sweepFinishedNatural()
+      &&(generatorHoldActive()
+      ||clampGenType(type)!=recGenType.load()
       ||std::abs(clampGenFreqHz(freqHz)-recGenFreq.load())>0.01
       ||std::abs(clampGenLevelDb(levelDbfs)-recGenLevelDb.load())>0.01))
      invalidateSweepRecord(4);
@@ -155,7 +180,8 @@ public:
  // bi/doi Generator/view/mau khong huu han): recording tat ngay,
  // stopSweepRecord tra valid=false+stale+ly do, khong Capture duoc.
  // reason: 1 discontinuity,2 bo Use/thieu kenh,3 mat thiet bi,
- // 4 doi Generator/view,5 mau NaN/inf. Goi duoc tu UI lan callback
+ // 4 doi Generator/view,5 mau NaN/inf,6 tran dem 12s (cat diem).
+ // Goi duoc tu UI lan callback
  // (chi ghi atomic, khong khoa/cap phat).
  void invalidateSweepRecord(int reason=4){
    if(!recording.load())return;
@@ -172,16 +198,26 @@ public:
   // Chi ghi khi engine dang chay that va thiet bi chua mat: ghi
   // truoc Run/Play-before-Run khong tao ban ghi stale ngay tu dau.
   if(!streamRunning.load()||deviceLost()
-   ||!std::isfinite(sr)||sr<8000||sr>384000||recMeaCh<0||recMeaCh>7||recRefCh<0||recRefCh>7||recMeaCh==recRefCh||recMeaCh>=actualInputChannels.load()||recRefCh>=actualInputChannels.load()
+   ||!std::isfinite(sr)||sr<8000||sr>384000||recMeaCh<0||recMeaCh>7||recRefCh<0||recRefCh>7||recMeaCh.load()==recRefCh.load()||recMeaCh>=actualInputChannels.load()||recRefCh>=actualInputChannels.load()
    ||!(channelPresentMask.load()>>recMeaCh&1)||!(channelPresentMask.load()>>recRefCh&1)
-   ||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)){recording=false;recCount=0;return false;}
-  recMea.assign((size_t)(12*sr),0.0f);recRef.assign((size_t)(12*sr),0.0f);
+   ||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)){recording=false;recCount=0;recPlayStarted=false;return false;}
+  // Cap phat 12s x 2 kenh (sr cao ~36MB): het bo nho thi bao ghi
+  // khong bat duoc, khong nem bad_alloc ra UI lam sap app.
+  try{recMea.assign((size_t)(12*sr),0.0f);
+      recRef.assign((size_t)(12*sr),0.0f);}
+  catch(...){recMea.clear();recRef.clear();
+   recording=false;recCount=0;recPlayStarted=false;return false;}
   recGenType=gen.type.load();recGenFreq=gen.freq.load();
   recGenLevelDb=genRequestedLevelDb.load();recWavGen=gen.wavGen.load();
   recStreamGen=streamGen.load();recInvalidReason=0;
   recTrimDb[0]=trimDb[0].load();recTrimDb[1]=trimDb[1].load();
   recGenOutMask=genOutMask.load();recOutUseMask=outUseMask.load();
   recLoopbackOn=loopbackOn.load();
+  // Main ghi truoc roi Play: lan Play dau tien la mot phan luot ghi.
+  // Da dang phat luc bat dau ghi thi Play lai (sweep xong/phat lai)
+  // la luot phat thu hai, khong noi vao ban ghi cu.
+  recPlayStarted=pinkOn.load()&&gen.on.load();
+  recSweepFinished=false;
   // Moc timestamp block ke tiep ky vong: callback cu bi tre (da
   // vao ham truoc khi start nhung chua claim ghi) mang timestamp
   // cu hon moc nay thi bi bo, khong ghi vao head luot moi.
@@ -191,13 +227,24 @@ public:
   recGeneration.fetch_add(1,std::memory_order_release);
   recording=true;return true;}
  void cancelSweepRecord(){recGeneration.fetch_add(1,std::memory_order_release);
-  recording=false;while(recInFlight.load()>0)std::this_thread::yield();recCount=0;recInvalidReason=0;}
+  recording=false;while(recInFlight.load()>0)std::this_thread::yield();recCount=0;recInvalidReason=0;recPlayStarted=false;recSweepFinished=false;}
  SweepRecord stopSweepRecord(){recGeneration.fetch_add(1,std::memory_order_release);
   recording=false;while(recInFlight.load()>0)std::this_thread::yield();SweepRecord r;
-  r.count=recCount.load();r.sampleRate=recSampleRate;r.engine=recEngine;
+  r.count=recCount.load();r.sampleRate=recSampleRate.load();r.engine=recEngine.load();
   r.generation=recGeneration.load();
-  r.mea.assign(recMea.begin(),recMea.begin()+juce::jmin(r.count,(int)recMea.size()));
-  r.ref.assign(recRef.begin(),recRef.begin()+juce::jmin(r.count,(int)recRef.size()));
+  // Count hong (am/vuot dem, hai dem lech kich thuoc): khong kep
+  // im lang roi bao valid voi count khong khop so mau that giao
+  // Capture; ban ghi hong bao loi ro, count ve 0.
+  if(r.count<0||r.count>(int)recMea.size()
+     ||recMea.size()!=recRef.size()){
+   r.mea.clear();r.ref.clear();r.count=0;
+   r.error=juce::String::fromUTF8("Bản ghi Sweep hỏng: số mẫu không khớp đệm ghi — không Capture");
+   recInvalidReason=0;return r;}
+  try{r.mea.assign(recMea.begin(),recMea.begin()+r.count);
+      r.ref.assign(recRef.begin(),recRef.begin()+r.count);}
+  catch(...){r.mea.clear();r.ref.clear();r.count=0;
+   r.error=juce::String::fromUTF8("Hết bộ nhớ khi lấy bản ghi Sweep — không Capture");
+   recInvalidReason=0;return r;}
   // RMS khong huu han (mau NaN/inf lot vao ban ghi) khong bao gio
   // valid: NaN<-70 la false nen ban cu roi xuong valid=true.
   bool finite=true;
@@ -210,6 +257,7 @@ public:
      :reason==2?"Ghi Sweep bị hủy: bỏ tick Use/thiếu kênh Mea/Ref giữa lượt — không Capture"
      :reason==3?"Ghi Sweep bị hủy: thiết bị mất kết nối giữa lượt — không Capture"
      :reason==5?"Ghi Sweep bị hủy: mẫu Mea/Ref không hữu hạn (NaN/inf) — không Capture"
+     :reason==6?"Ghi Sweep bị hủy: bản ghi vượt đệm 12 giây, đuôi bị cắt — không Capture"
      :"Ghi Sweep bị hủy: đổi Generator/view giữa lượt (stale) — không Capture");}
   else if(!finite||!std::isfinite(r.meaRmsDb)||!std::isfinite(r.refRmsDb))
    r.error=juce::String::fromUTF8("Mẫu ghi Mea/Ref không hữu hạn (NaN/inf) — không Capture");
@@ -224,8 +272,10 @@ public:
    gen.sweepDone=false; gen.sweepDoneEpoch=0;
    pinkOn=false; genEpoch.fetch_add(1); return true;}
  void setWav(std::vector<float> s,double rate){
-   // Nap WAV moi giua luot ghi Sweep: ban ghi cu stale.
-   if(recording.load())invalidateSweepRecord(4);
+   // Nap WAV moi giua luot ghi Sweep: ban ghi cu stale (tru sweep
+   // da xong tu nhien: nap WAV chi cham im lang duoi ghi).
+   if(recording.load()&&!sweepFinishedNatural())
+     invalidateSweepRecord(4);
    bool wasOn=pinkOn.load()&&gen.on.load(); double oldRms=gen.levelDb.load();
    if(wasOn)captureGenHoldOutput(); // khoa dau ra truoc khi crest doi
    gen.setWavData(std::move(s),rate);
@@ -247,10 +297,23 @@ public:
    return seenCallback.load()&&(config.pairStart<0
      ||config.pairStart+1>=actualInputChannels.load());}
  int inputChannelsActual() const {return actualInputChannels.load();}
- double polarityCorrelation() const {return inputIsMono()?0.0:polCorr.load();}
+ double polarityCorrelation() const {refreshBackendCounters();
+   expireStaleMeterLevels();
+   return inputIsMono()?0.0:polCorr.load();}
  double lastCallbackTimestamp() const {return lastTimestamp.load();}
  uint64_t timestampXruns() const {return tsXruns.load();}
- std::pair<std::vector<float>,std::vector<float>> scopePair() const {return ring.window(1024,0.0,true);}
+ // Scope cung het han nhu meter/polarity (vong O): callback dung
+ // (rut USB/treo driver, backend chua bao lost) hoac thiet bi mat
+ // thi song cu trong ring khong con live, tra im lang thay vi ve
+ // song cu nhu dang do. Chua chay/process thu khong streamRunning
+ // thi giu nguyen cua ring nhu cu (stop/start da xoa ring).
+ std::pair<std::vector<float>,std::vector<float>> scopePair() const {
+   refreshBackendCounters();expireStaleMeterLevels();
+   if(deviceLostCached.load(std::memory_order_acquire)
+      ||meterStale())
+     return {std::vector<float>(1024,0.0f),
+             std::vector<float>(1024,0.0f)};
+   return ring.window(1024,0.0,true);}
  bool pinkEnabled() const {return pinkOn.load()&&gen.on.load();}
  // Chi push ring cho engine dang khai (mac dinh 1/1): callback ASIO
  // khong copy du lieu cho 4 Spectrum + 4 TF khi chi dung 1/1.
@@ -258,11 +321,13 @@ public:
    int ns=juce::jlimit(0,4,spec),nt=juce::jlimit(0,4,tf);
    // Doi so engine dang khai giua luot ghi = doi view, ban ghi stale.
    // Goi lap cung gia tri (timer UI) khong huy.
-   if(recording.load()&&(ns!=specActive.load()||nt!=tfActive.load()))
+   if(recording.load()&&!sweepFinishedNatural()
+      &&(ns!=specActive.load()||nt!=tfActive.load()))
      invalidateSweepRecord(4);
    specActive=ns; tfActive=nt;}
  void setGeneratorOutputMask(int m){int nm=m&3;
-   if(recording.load()&&nm!=recGenOutMask.load())invalidateSweepRecord(4);
+   if(recording.load()&&!sweepFinishedNatural()
+      &&nm!=recGenOutMask.load())invalidateSweepRecord(4);
    genOutMask=nm;}
  // Tick Use I-O that: kenh vao bo tick -> im lang vao meter/Spectrum/
  // TF/scope; kenh ra bo tick -> Generator khong ra kenh do.
@@ -270,27 +335,33 @@ public:
    int oldIn=inUseMask.load();
    inUseMask=(oldIn&0xFC)|((in0?1:0)|(in1?2:0)); outUseMask=(out0?1:0)|(out1?2:0);
    if(inUseMask.load()!=oldIn)specUseGeneration.fetch_add(1,std::memory_order_release);
-   if(recording.load()&&(!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)))
+   if(recording.load()&&!sweepRecordDoneTail()
+      &&(!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)))
      invalidateSweepRecord(2);
-   else if(recording.load()&&outUseMask.load()!=recOutUseMask.load())
+   else if(recording.load()&&!sweepFinishedNatural()
+      &&outUseMask.load()!=recOutUseMask.load())
      invalidateSweepRecord(4);}
  void setChannelUseMask8(int inMask,int outMask){
    int oldIn=inUseMask.load();
    inUseMask=inMask&0xFF; outUseMask=outMask&3;
    if(inUseMask.load()!=oldIn)specUseGeneration.fetch_add(1,std::memory_order_release);
-   if(recording.load()&&(!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)))
+   if(recording.load()&&!sweepRecordDoneTail()
+      &&(!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)))
      invalidateSweepRecord(2);
-   else if(recording.load()&&outUseMask.load()!=recOutUseMask.load())
+   else if(recording.load()&&!sweepFinishedNatural()
+      &&outUseMask.load()!=recOutUseMask.load())
      invalidateSweepRecord(4);}
  int channelUseInMask() const {return inUseMask.load();}
  int channelUseOutMask() const {return outUseMask.load();}
  void setOutputTrimDb(int ch,double db){double nd=clampTrimDb(db); // -60..12 dB, khop Stage5/UI/Config (vong E)
-   if(recording.load()&&std::abs(nd-recTrimDb[ch&1].load())>0.01)
+   if(recording.load()&&!sweepFinishedNatural()
+      &&std::abs(nd-recTrimDb[ch&1].load())>0.01)
      invalidateSweepRecord(4);
    trimDb[ch&1]=nd;}
  double outputTrimDb(int ch) const {return trimDb[ch&1].load();}
  void setLoopbackEnabled(bool on){
-   if(recording.load()&&on!=recLoopbackOn.load())invalidateSweepRecord(4);
+   if(recording.load()&&!sweepFinishedNatural()
+      &&on!=recLoopbackOn.load())invalidateSweepRecord(4);
    loopbackOn=on;} bool loopbackEnabled() const {return loopbackOn.load();}
  int generatorOutputMask() const {return genOutMask.load();}
  double pinkLevelDbfs() const {return gen.levelDb.load();}
@@ -298,8 +369,9 @@ public:
  // cho status() tick ke tiep moi cap nhat cache (UI chi doc meter
  // thi xruns cu dung yen du backend da dem them). Callback van chi
  // doc cache atomic, khong deref backend.
- MeterState& meters(){refreshBackendCounters();return meter;}
+ MeterState& meters(){refreshBackendCounters();expireStaleMeterLevels();return meter;}
  uint64_t backendXruns() const {refreshBackendCounters();
+  expireStaleMeterLevels();
   return backendXrunsCached.load(std::memory_order_acquire);}
  LoopbackResult analyzeLoopback();
  // Phan tich tren thread rieng an toan vong doi: thread giu
@@ -368,10 +440,20 @@ private:
  // TF Mea/Ref = meaCh/refCh tuyet doi 0..7, thieu kenh khong do.
  void processMulti(const float* const* ins,int inCount,float* outL,float* outR,
                    int frames,double timestampSec,bool discontinuity=false);
+ // Loc danh sach mot backend truoc khi gop: sai kind/id/identity/
+ // ten/kenh am bi bo, trung y het khu trung, trung id khac noi dung
+ // giu lai de kiem mo ho chan thay vi doan.
+ static std::vector<DeviceInfo> sanitizeDeviceList(
+   std::vector<DeviceInfo> list,BackendKind expected);
  std::unique_ptr<IAudioBackend> backend; StreamConfig config; mutable MeterState meter;
  Generator gen; ScopeRing ring;
  std::vector<float> recMea,recRef;std::atomic<int> recCount{0};
- std::atomic<bool> recording{false};std::atomic<int> recInFlight{0};int recMeaCh=-1,recRefCh=-1,recEngine=0;double recSampleRate=48000;
+ std::atomic<bool> recording{false};std::atomic<int> recInFlight{0};
+ // Kenh/engine/rate cua luot ghi: UI ghi luc start, callback doc
+ // moi block (processMulti/setTfChannels) nen phai atomic, khong
+ // de race struct thuong giua hai thread (vong M).
+ std::atomic<int> recMeaCh{-1},recRefCh{-1},recEngine{0};
+ std::atomic<double> recSampleRate{48000};
  // Snapshot luc bat dau ghi: callback doi chieu moi block, lech la
  // stale (doi Generator/WAV/stream) thi huy, khong ghi tiep.
  std::atomic<int> recInvalidReason{0};std::atomic<uint64_t> recGeneration{0};
@@ -380,6 +462,8 @@ private:
  std::atomic<double> recTrimDb[2]{{0.0},{0.0}};
  std::atomic<int> recGenOutMask{3},recOutUseMask{3};
  std::atomic<bool> recLoopbackOn{false};
+ std::atomic<bool> recPlayStarted{false};
+ mutable std::atomic<bool> recSweepFinished{false};
  std::atomic<double> recStartNextTimestamp{-1.0};
  // Kenh vao co con tro that o callback gan nhat (bit 0..7): kenh
  // null khong tinh la kenh that cho TF/Spectrum/ghi Sweep.
@@ -453,7 +537,7 @@ private:
    return specPushSeq[i].load(std::memory_order_acquire)>0
      &&(uint32_t)(now-last)<=600;}
  std::atomic<bool> pinkOn{false}; std::atomic<uint64_t> genEpoch{0};
- std::atomic<double> polCorr{0};
+ mutable std::atomic<double> polCorr{0};
  std::atomic<int> actualInputChannels{0}; std::atomic<bool> multiDownstream{false}; std::atomic<bool> seenCallback{false};
  std::atomic<bool> streamRunning{false}; std::atomic<uint64_t> streamGen{0};
  std::atomic<int> inUseMask{3},outUseMask{3};
@@ -461,6 +545,13 @@ private:
  // Timestamp callback: ky vong don dieu theo frames block truoc;
  // lech lon/lui/NaN dem xrun rieng, khong chan audio.
  std::atomic<double> lastTimestamp{-1.0}; std::atomic<int> lastBlockFrames{0};
+ mutable std::atomic<uint32_t> lastCallbackMs{0};
+ // Moc start() cua luot chay hien tai: Run ma callback khong den
+ // bao gio (driver treo ngay tu dau) thi meter.running treo true
+ // vinh vien neu expire chi xet lastCallbackMs (van 0). Expire
+ // tinh tu moc nay khi chua co callback nao cua luot chay.
+ std::atomic<uint32_t> streamStartMs{0};
+ std::atomic<int> lastCallbackFrames{0}; // frames ca block, khac chunk 8192
  std::atomic<uint64_t> tsXruns{0};
  std::atomic<double> pinkDb{-48.0},genRequestedLevelDb{-48.0},genHoldRmsDb{1e9};
  std::atomic<double> genHoldOutputDb{1e9}; // tran RMS+Trim phien cu (Electro v10)
@@ -518,11 +609,48 @@ private:
    std::make_shared<std::atomic<uint64_t>>(0)};
  std::shared_ptr<std::atomic<bool>> aliveToken{
    std::make_shared<std::atomic<bool>>(true)};
+ // Muc meter cua block cu khong phai muc hien tai: stop/close/
+ // open/start xoa peak/RMS/out ve 0, UI khong ve muc treo nhu dang
+ // co tin hieu. frames/xruns la bo dem phien, giu nguyen (chi
+ // cache backend bi xoa khi khong con backend, xem duoi).
+ void resetMeterLevels() const {
+   meter.inPeakL=0;meter.inPeakR=0;meter.inRmsL=0;meter.inRmsR=0;
+   meter.outPeakL=0;meter.outPeakR=0;polCorr=0;}
  void refreshBackendCounters() const {
-   if(backend)backendXrunsCached.store(backend->xruns(),
+   // UI doc meter la cap nhat ca deviceLost cache (callback ghi
+   // Sweep xet cache nay) va xruns backend, khong cho status()
+   // tick ke tiep. Khong con backend thi cache ve 0/lost=false,
+   // khong giu xruns cua thiet bi cu cong vao phien moi. Mat thiet
+   // bi giua luot: muc block cuoi khong con live, running=false.
+   bool lost=backend&&backend->deviceLost();
+   deviceLostCached.store(lost,std::memory_order_release);
+   backendXrunsCached.store(backend?backend->xruns():0,
      std::memory_order_release);
    meter.xruns.store(backendXrunsCached.load(std::memory_order_acquire)
-     +tsXruns.load(),std::memory_order_release);}
+     +tsXruns.load(),std::memory_order_release);
+   if(lost){resetMeterLevels();meter.running=false;}}
+ // Callback dung qua nguong chua? Nguong theo do dai block that
+ // (buffer lon/sample rate thap khong bi xoa oan), kep
+ // 600..3000ms. Dung chung meter/polarity/scope (vong O).
+ bool meterStale() const {
+   if(!streamRunning.load())return false;
+   uint32_t last=lastCallbackMs.load(std::memory_order_acquire);
+   if(last==0)last=streamStartMs.load(std::memory_order_acquire);
+   if(last==0)return false;
+   double sr=cfgSampleRateMirror.load(std::memory_order_acquire);
+   double blockMs=(sr>=8000&&sr<=384000&&lastCallbackFrames.load()>0)
+     ?1000.0*(double)lastCallbackFrames.load()/sr:0.0;
+   uint32_t limit=(uint32_t)juce::jlimit(600.0,3000.0,3.0*blockMs+200.0);
+   uint32_t now=juce::Time::getMillisecondCounter();
+   return (uint32_t)(now-last)>limit;}
+ void expireStaleMeterLevels() const {
+   // Callback dung ma backend chua bao lost (rut USB/treo driver):
+   // muc cu het han thay vi treo nhu live. frames/xruns la bo dem
+   // phien, giu nguyen.
+   if(meterStale()){resetMeterLevels();
+     // Callback dung: running cu khong con dung. Callback den lai
+     // (process) dat running=true lai neu stream con chay.
+     meter.running=false;}}
  SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
  // Scratch sanitize khi block vao co NaN/inf: chi callback dung,
  // khong cap phat; block sach di thang con tro goc nhu cu.

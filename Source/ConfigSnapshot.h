@@ -12,6 +12,55 @@
 // File hong: khong ghi de mu, bao loi; luu qua file tam duy nhat +
 // flush xuong dia (FlushFileBuffers tren Windows) + thay file nguyen
 // tu (MoveFileEx REPLACE_EXISTING|WRITE_THROUGH) + doc lai kiem tra.
+// Vong F: khoa lien tien trinh khi luu/di tru (hai instance khong
+// ghi de mat o cua nhau), di tru mang theo .bak/corrupt cu khi dich
+// chua co (khong ghi de), nap co tran 4 MiB + BOM UTF-8/UTF-16.
+// Vong G: doc co tran that su tung doan + UTF-8/UTF-16 chat (surrogate
+// le/overlong bao corrupt), sao chep co tran 64 MiB, POSIX ghi fsync/
+// thay no-replace bang link/flush thu muc, rollback dung nguyen byte
+// goc ke ca ban hong, di tru ban phu ke ca dich da co/file chinh cu
+// da mat, don tmp mo coi qua 1 ngay duoi khoa.
+// Vong H: ghi tmp loi that khong thu mu/de tmp do dang (trung ten moi
+// thu lai), link no-replace thanh cong khong bao loi oan vi unlink,
+// don ca tmp corrupt/corrupt-<thoi gian>, codepoint astral khong bi
+// cat 16-bit tren Windows, so ban corrupt nguyen byte + timestamped
+// khong ghi de, doc phat hien file bi cat ngan giua luc doc, mac
+// dinh chi di tru khi thieu file/ban phu that.
+// Vong I: quet hinh dang JSON truoc parse (long >64/thua du lieu sau
+// object bao corrupt, khong tran stack/khong nuot rac), ghi qua
+// symlink vao dich that khong pha link, doc POSIX chi file thuong
+// (FIFO khong treo), ban phu di tru loi thi canh bao qua error du
+// file chinh xong, ky tu C1/bidi/BOM giua chuoi bi tu choi, legacy
+// ASIO tien to hoa chuan hoa + InNCal rong giu nen.
+// Vong J: giai chuoi symlink file + thu muc cha, sao .bak/corrupt
+// qua symlink ghi dich link, dich FIFO/thiet bi bi tu choi khong
+// thay node, doc POSIX mo fd O_NONBLOCK+fstat chong khe thay FIFO,
+// khoa .lock khong theo symlink, ten tmp/.bak/corrupt cat theo
+// byte khong vuot tran 255, di tru khoa ca ban cu + mang corrupt
+// timestamped + canh bao ban phu tich luy, lan chay dau khong co
+// ban cu thi khong khoa/quet tmp moi lan mo.
+// Vong K: giai symlink moi thu muc to tien, .bak/corrupt alias tro
+// ve chinh dich khong tinh la ban sao luu doc lap, ten .lock cat
+// byte khong vuot tran 255, zero-width/U+2028/U+2029/U+2060 bi tu
+// choi nhu C1/bidi, ten o tho khong lo chan truoc trim, cfg legacy
+// chi giu khoa that su doc.
+// Vong L: .bak/corrupt hardlink ve dich cung khong tinh ban sao doc
+// lap (file index/inode), duong dan .. / . chuan hoa khi so/khoa,
+// ten o/truong la/gia tri cfg legacy khong lo chan truoc trim/quet,
+// quet thu muc don tmp/di tru co tran, nguon copy non-regular bi
+// tu choi truoc khi doc.
+// Vong M: format vo hinh con sot (U+00AD/U+061C/U+180E/U+206A..
+// U+206F/U+FFF9..U+FFFB) bi tu choi, ten truong la chua dieu khien
+// khong in nguyen vao loi, chuoi symlink giai toi 40 nac kem chan
+// vong lap, file index/inode 0 khong tinh danh tinh, khoa duong
+// UNC/drive-relative/dau cham-trang cuoi Windows chuan hoa dung,
+// quet corrupt/tmp theo mau rieng khong bi file la che khoi tran,
+// luu nap dung dich da khoa/giai link.
+// Vong N: format vo hinh mien Main M + variation selector bi tu
+// choi nhu AudioTypes/Menu N, ten o toan khoang trang Unicode
+// coi rong va trung ten so tren ban chuan hoa khoang trang, so
+// cfg legacy dan tu tai lieu (dau tru/gach noi/NBSP/format) parse
+// dung, ten truong la cat loi khong dut cap surrogate astral.
 namespace mn {
 
 class ConfigSnapshotStore {
@@ -26,7 +75,8 @@ public:
     // + flush + thay nguyen tu + doc lai so byte, nguon giu nguyen.
     // Tra true khi dich da co san hoac sao chep thanh cong; false
     // khi khong co nguon de sao hoac sao chep loi (error ghi ly do,
-    // dich khong bi ghi do dang).
+    // dich khong bi ghi do dang). True kem error khac rong = file
+    // chinh xong nhung ban phu .bak/corrupt cu chua mang duoc.
     static bool migrateLegacyConfigsFile(const juce::File& dest,
                                          const juce::File& legacy,
                                          juce::String* error = nullptr);

@@ -1,9 +1,9 @@
-// WasapiBackend.cpp — successor vòng F (Make Noise C++).
-// Nền: ci-vong-e-wasapi/WasapiBackend.cpp 08c680b8
-// (1653 dòng / 78031 byte, successor vòng E).
-// Hợp đồng: Backends.h 08626520 vòng E (makeWasapiBackend(bool),
+// WasapiBackend.cpp — successor vòng M (Make Noise C++).
+// Nền: ci-vong-l-wasapi/WasapiBackend.cpp fb1353ae
+// (2439 dòng / 120566 byte, vòng L format/latency/identity).
+// Hợp đồng: Backends.h 8d503f23 vòng M (makeWasapiBackend(bool),
 // status/latency/xrun/deviceLost chỉ thiết bị hiện tại),
-// AudioTypes.h 51096f83 vòng E (IAudioBackend open/openMulti/start/
+// AudioTypes.h fa5427be vòng M (IAudioBackend open/openMulti/start/
 // stop/close/status/latencyFrames/xruns/deviceLost, identity mạnh
 // "wasapi:" + GUID khác 0, bufferFrames 64..8192 lũy thừa 2,
 // inputChannelCount 1..8, callback outL/outR stereo, discontinuity).
@@ -105,6 +105,183 @@
 //    thì số lớn hơn thắng. Vẫn là ước tính, không phải round-trip
 //    phần cứng đo được.
 //
+//
+// Sửa vòng G (format/latency còn lại):
+//  - Candidate plain float32 (WAVE_FORMAT_IEEE_FLOAT, cbSize 0) cho
+//    driver exclusive từ chối WAVE_FORMAT_EXTENSIBLE; trước đây
+//    nhóm plain chỉ có int32/int24/int16 nên float32 exact bị bỏ
+//    qua dù driver nhận dạng thường. Không thêm plain
+//    int24-trong-32: plain bỏ qua validBits nên căn trái/phải mơ hồ.
+//  - Probe S_OK mà Initialize trả AUDCLNT_E_UNSUPPORTED_FORMAT
+//    không còn làm open fail ngay: thử candidate exact kế tiếp
+//    bằng IAudioClient mới (client đã Initialize lỗi không dùng
+//    lại), lỗi khác vẫn fail rõ. Format chỉ công bố vào status
+//    sau Initialize thành công.
+//  - Channel mask extensible lấy từ mix format khi số bit mask
+//    khớp số kênh sẽ mở (endpoint mono không bị ép
+//    SPEAKER_FRONT_CENTER nếu mix khai vị trí khác); không khớp
+//    thì giữ mask chuẩn mono/stereo như trước.
+//  - REFERENCE_TIME cho buffer và đổi GetStreamLatency sang frame
+//    đều làm tròn LÊN: latency ước tính/buffer yêu cầu không bị
+//    báo thấp hơn giá trị driver/tham số thật (latency dương nhỏ
+//    không còn thành 0 frame "đã xác lập").
+//  - GetStreamLatency đọc lại sau Start thành công (giữ số cũ nếu
+//    lần đọc lại lỗi) để restart không giữ latency của lượt trước.
+//  - Snapshot format/latency mỗi phía là một atomic duy nhất
+//    (format+extensible đóng gói một mã, stream latency -1 =
+//    chưa xác lập) nên status()/latencyFrames() từ thread bất kỳ
+//    không đọc cặp known/frames lệch nhau lúc open/close.
+//
+// Sửa vòng H (format/latency/identity còn lại):
+//  - Kênh format capture suy từ mix thật của endpoint, không từ
+//    số kênh cfg khai: cfg khai 1 kênh trên endpoint stereo trước
+//    đây mở format mono, shared engine downmix L+R thành In1 giả
+//    phá In1 tuyệt đối. Nay endpoint stereo luôn mở stereo lấy
+//    kênh 1 theo stride; yêu cầu nhiều kênh hơn mix thật thì
+//    chặn rõ trước Initialize.
+//  - Exclusive duration không ngắn hơn min period của thiết bị
+//    (GetDevicePeriod): buffer yêu cầu 64/128 frame dưới min
+//    period có thể bị Initialize từ chối dù format exact; nâng
+//    duration lên min period, buffer thật vẫn đọc lại
+//    GetBufferSize và status hiện yêu cầu/thật riêng.
+//  - Friendly name vệ sinh ký tự điều khiển thành khoảng trắng
+//    ngay khi đọc (listDevices lẫn đối chiếu lúc open cùng một
+//    đường): tên chứa ký tự điều khiển trước đây bị tầng trên
+//    loại cả endpoint khỏi danh sách. Tên toàn khoảng trắng/
+//    điều khiển về fallback WASAPI + đuôi endpoint id.
+//  - validateConfig khớp validDeviceIdIdentity AudioTypes H:
+//    id/identity chứa khoảng trắng/ký tự điều khiển, identity
+//    tiền tố backend khác (asio:/winmm:) hoặc wasapi: suffix
+//    rỗng bị chặn rõ trước khi đóng stream cũ, thay vì qua
+//    validate rồi mới fail ở GetDevice/đối chiếu identity.
+//
+// Sửa vòng I (format/latency/identity còn lại):
+//  - validateConfig khớp AudioTypes I: identity tiền tố đã biết
+//    dạng hoa (WASAPI:/WinMM:/ASIO:) và GUID toàn 0 bị chặn ở
+//    validate thay vì qua rồi lệch đối chiếu identity lúc open;
+//    id/identity dài bất thường (>1024) chặn rõ như tầng lọc
+//    danh sách, không đưa chuỗi khổng lồ vào GetDevice/status.
+//  - Friendly name vệ sinh cả C1 (U+0080-U+009F), bidi
+//    override/isolate (U+202A-U+202E/U+2066-U+2069) và BOM giữa
+//    chuỗi, kẹp 256 ký tự: tên driver khai chứa ký tự đảo chiều
+//    không giả mạo tên endpoint khác trên UI/cfg. Tên fallback
+//    WASAPI + đuôi endpoint id cũng vệ sinh cùng đường.
+//  - listDevices không phát id endpoint chứa khoảng trắng/ký tự
+//    điều khiển/dài bất thường (id đó validate/open đều chặn,
+//    tầng trên lọc bỏ cả endpoint không note); render mix >2
+//    kênh ghi note chỉ mở stereo Out1/Out2.
+//  - Capture stall tính từ lúc Start kể cả chưa packet đầu tiên:
+//    trước đây primed=false thì >1 s không packet vẫn status
+//    "đang chạy" không stall/xrun/gap. WASAPI capture vẫn giao
+//    packet SILENT khi im lặng nên không packet là stall thật.
+//  - latencyFrames/status chỉ cộng queue khi đang chạy và chưa
+//    mất thiết bị: sau deviceLost queue còn frame cũ sẽ không
+//    bao giờ phát, cộng vào là latency stale báo cao giả.
+//
+// Sửa vòng J (khớp AudioTypes/Backends vòng J):
+//  - validateConfig chặn tên cfg chứa ký tự thô C0/DEL/C1/bidi/
+//    BOM hoặc dài >1024 (validDeviceIdIdentity vòng J): tên đó
+//    không bao giờ khớp tên endpoint đã vệ sinh lúc open, chặn
+//    rõ trước khi đóng stream cũ thay vì lệch đối chiếu tên.
+//  - Rate cfg đã khai (sampleRates không rỗng) mà không chứa
+//    rate chọn thì chặn ở validate: listDevices chỉ hứa rate
+//    exact đã probe, mở rate ngoài danh sách đã hứa là hứa giả.
+//    Danh sách rỗng = chưa chứng minh, open vẫn chứng minh exact.
+//
+// Sửa vòng K (khớp AudioTypes/Backends vòng K):
+//  - validateConfig chặn danh sách rate đã khai không đúng dạng
+//    backend thật ghi ra (validDeclaredRates vòng K): trùng rate,
+//    rate ngoài miền sản phẩm 44,1/48/96 kHz, rate không dương
+//    hoặc dài >64 — vòng J chỉ kiểm rate chọn có trong danh sách
+//    nên cfg khai {48000,48000,22050} vẫn qua validate backend.
+//  - validateConfig chặn note cfg chứa ký tự thô/dài >1024
+//    (validDeviceIdIdentity vòng K thêm note cùng chuẩn tên/id).
+//  - Tên/id/identity/note chứa zero-width (U+200B-U+200F, U+2060)
+//    hoặc tách dòng/đoạn (U+2028/U+2029) bị chặn ở validate và
+//    vệ sinh thành khoảng trắng khi đọc friendly name: tên driver
+//    chứa ký tự vô hình không giả mạo tên khác trên UI/cfg, cfg
+//    cũ chứa ký tự đó không lệch đối chiếu tên đã vệ sinh lúc
+//    open sau khi stream cũ đã đóng. listDevices không phát id
+//    endpoint chứa ký tự vô hình đó.
+//
+// Sửa vòng L (khớp AudioTypes/Backends vòng L + Main vòng L):
+//  - Ký tự format vô hình còn sót U+00AD/U+061C/U+180E/
+//    U+206A-U+206F/U+FFF9-U+FFFB vệ sinh thành khoảng trắng khi
+//    đọc friendly name và chặn ở validate/validEndpointId như
+//    zero-width vòng K; miền còn lại dùng chung
+//    isInvisibleOrControlChar AudioTypes L thay bản chép riêng.
+//  - validateConfig chặn trước khi đóng stream cũ các cfg không
+//    thể mở/khớp endpoint thật: kênh chéo thu/phát ngoài 0..64,
+//    thiết bị thu khai >2 kênh (mix >2 trộn In3-In8, cần ASIO),
+//    tên cfg >256 ký tự (tên thật đã vệ sinh kẹp 256/fallback
+//    ngắn hơn) và endpoint id suffix >1000 (listDevices không
+//    phát id dài hơn). Note giữ trần 1024 vì note backend sinh
+//    dài hơn tên.
+//  - Channel mask stereo chỉ nhận đúng FRONT_LEFT|FRONT_RIGHT
+//    của mix; mask stereo vị trí khác (center/back) không còn
+//    thành format In1/In2 hay Out1/Out2 giả, giữ mask chuẩn.
+//    Mono vẫn giữ một bit vị trí thật của mix.
+//  - Candidate plain cùng format đứng trước format thấp hơn
+//    dạng extensible: Initialize từ chối float32 extensible đã
+//    probe S_OK thì thử float32 plain trước int32 extensible,
+//    không hạ độ phân giải khi còn format exact cao hơn.
+//  - Buffer thật GetBufferSize >10 giây theo sampleRate là vô
+//    lý như stream latency >10 giây, chặn rõ thay vì latency
+//    ước tính/queue/scratch phình theo số driver rác. Identity
+//    không công bố "wasapi:" khi StringFromGUID2 trả chuỗi rỗng.
+//
+// Sửa vòng M (format/latency/identity còn lại, khớp Main vòng M):
+//  - Ký tự format vô hình Main vòng M đã gom ở sanitize log
+//    (U+034F grapheme joiner, U+17B4/U+17B5 Khmer inherent,
+//    U+2800 braille blank, U+3164 hangul filler, U+FFA0
+//    halfwidth filler, U+1BCA0-U+1BCA3 shorthand format,
+//    U+1D173-U+1D17A musical begin/end, U+E0001 language tag,
+//    U+E0020-U+E007F tag chars) vệ sinh thành khoảng trắng khi
+//    đọc friendly name và chặn ở validate/validEndpointId như
+//    format vòng L; AudioTypes vòng M chưa gom miền này vào
+//    hasControlChar nên backend vẫn chặn riêng.
+//  - Identity chỉ công bố khi StringFromGUID2 trả đúng dạng
+//    GUID {8-4-4-4-12 hex} khác GUID 0: chuỗi cụt/thiếu ngoặc/
+//    sai dấu gạch/không phải hex trước đây vẫn thành identity
+//    "wasapi:..." mạnh giả ở tầng ghép cặp. Cfg identity cũ
+//    vẫn đối chiếu exact lúc open, không siết thêm ở validate.
+//  - Channel mask mono chỉ giữ một bit vị trí loa đã biết
+//    (SPEAKER_* bit 0..17); bit lạ ngoài miền loa (vd bit 31)
+//    về FRONT_CENTER chuẩn để probe exact quyết định, không
+//    mở format mono vị trí không xác định thành In1 giả.
+//  - Duration aligned-retry exclusive: aligned GetBufferSize
+//    >10 giây theo sampleRate là số driver rác như buffer thật
+//    vòng L, không Initialize lại theo duration hàng chục
+//    giây/phình scratch; referenceTimeForFrames trả 0 cho
+//    frame >10 giây và caller fail rõ.
+//  - Validate chặn trước khi đóng stream cũ các cfg không thể
+//    khớp endpoint thật: tên rỗng/toàn khoảng trắng
+//    (listDevices luôn phát tên thật hoặc fallback WASAPI),
+//    identity chứa khoảng trắng ở bất kỳ vị trí nào (identity
+//    thật là "wasapi:{guid}" không khoảng trắng hoặc rỗng),
+//    endpoint id suffix không có chữ/số nào (id thật dạng
+//    {0.0.x...}.{guid}); listDevices cũng không phát id đó.
+//
+// Sửa vòng N (format/identity còn lại, khớp Main/Menu/Config
+// vòng N + AudioTypes/Backends vòng N):
+//  - Ký tự format vô hình Main/Menu/Config vòng N đã gom
+//    (variation selector U+FE00-U+FE0F/U+E0100-U+E01EF, hangul
+//    filler U+115F/U+1160, object replacement U+FFFC,
+//    noncharacter U+FDD0-U+FDEF và xFFFE/xFFFF mọi mặt phẳng,
+//    tag chưa gán U+E0080-U+E00FF) vệ sinh thành khoảng trắng
+//    khi đọc friendly name và chặn ở validate/validEndpointId
+//    như format vòng L/M; AudioTypes vòng N chưa gom miền này
+//    vào isInvisibleOrControlChar nên backend vẫn chặn riêng.
+//  - Khoảng trắng Unicode (NBSP U+00A0, ogham U+1680,
+//    U+2000-U+200A, narrow U+202F, medium U+205F, ideographic
+//    U+3000) trong friendly name chuẩn hoá thành khoảng trắng
+//    thường khi đọc (tên toàn khoảng trắng Unicode về fallback
+//    WASAPI); cfg tên/id/identity chứa khoảng trắng Unicode
+//    không thể khớp tên đã vệ sinh/id/identity thật lúc open
+//    nên chặn ở validate/validEndpointId trước khi đóng stream
+//    cũ, thay vì qua validate rồi lệch đối chiếu.
+//
+// CHƯA biên dịch
 // CHƯA biên dịch trên Windows, CHƯA test soundcard/loa thật. Chỉ dùng
 // API WASAPI/COM chuẩn: IMMNotificationClient,
 // PKEY_Device_ContainerId, IMMDevice::GetState, StringFromGUID2,
@@ -125,6 +302,9 @@
 #endif
 #ifndef WAVE_FORMAT_IEEE_FLOAT
 #define WAVE_FORMAT_IEEE_FLOAT 3
+#endif
+#ifndef AUDCLNT_E_UNSUPPORTED_FORMAT
+#define AUDCLNT_E_UNSUPPORTED_FORMAT ((HRESULT)0x88890008)
 #endif
 #include <algorithm>
 #include <atomic>
@@ -176,11 +356,140 @@ struct ComInit {
     bool changedMode() const { return hr == RPC_E_CHANGED_MODE; }
 };
 
+// StringFromGUID2 trả số ký tự gồm null cuối. Vòng M: chỉ đúng
+// dạng GUID {8-4-4-4-12 hex} (38 ký tự + null = written 39)
+// khác GUID 0 mới công bố identity; chuỗi cụt/sai dạng vẫn là
+// suffix thật ở tầng ghép cặp nên thành identity mạnh giả.
+bool guidTextUsable(const wchar_t* buf, int written) {
+    if (buf == nullptr || written != 39) return false;
+    if (buf[0] != L'{' || buf[37] != L'}' || buf[38] != L'\0')
+        return false;
+    bool anyNonZero = false;
+    for (int i = 1; i < 37; ++i) {
+        wchar_t c = buf[i];
+        if (i == 9 || i == 14 || i == 19 || i == 24) {
+            if (c != L'-') return false;
+            continue;
+        }
+        bool hex = (c >= L'0' && c <= L'9')
+            || (c >= L'a' && c <= L'f')
+            || (c >= L'A' && c <= L'F');
+        if (!hex) return false;
+        if (c != L'0') anyNonZero = true;
+    }
+    return anyNonZero;
+}
 bool isZeroGuid(const GUID& g) {
     return g.Data1 == 0 && g.Data2 == 0 && g.Data3 == 0
         && g.Data4[0] == 0 && g.Data4[1] == 0 && g.Data4[2] == 0
         && g.Data4[3] == 0 && g.Data4[4] == 0 && g.Data4[5] == 0
         && g.Data4[6] == 0 && g.Data4[7] == 0;
+}
+
+// Vòng H: vệ sinh friendly name ngay khi đọc. Ký tự điều khiển
+// (kể cả tab/xuống dòng driver khai) thành khoảng trắng; tên còn
+// lại toàn khoảng trắng thì rỗng để caller dùng fallback WASAPI +
+// đuôi endpoint id. Không trim tên sạch: đối chiếu cfg lúc open
+// phải khớp đúng tên đã liệt kê.
+// Vòng L: miền AudioTypes L (C0/DEL + C1 + zero-width/tách dòng
+// + bidi + BOM) dùng chung isInvisibleOrControlChar; backend
+// chặn/vệ sinh thêm ký tự format vô hình Main vòng L đã gom ở
+// sanitize log (soft hyphen, Arabic letter mark, Mongolian
+// vowel separator, format cũ U+206A-U+206F, interlinear
+// annotation) vì chúng cũng giả mạo tên endpoint khác.
+bool isExtraFormatChar(uint32_t cp) {
+    // Vòng M thêm miền Main vòng M: grapheme joiner, Khmer
+    // inherent, braille blank, hangul/halfwidth filler,
+    // shorthand/musical format, language/tag chars.
+    // Vòng N thêm miền Main/Menu/Config vòng N: variation
+    // selector, hangul filler U+115F/U+1160, object
+    // replacement, noncharacter (U+FDD0-U+FDEF, xFFFE/xFFFF
+    // mọi mặt phẳng), tag chưa gán tới U+E00FF.
+    return cp == 0x00ad || cp == 0x034f || cp == 0x061c
+        || cp == 0x115f || cp == 0x1160
+        || cp == 0x17b4 || cp == 0x17b5 || cp == 0x180e
+        || (cp >= 0x206a && cp <= 0x206f)
+        || cp == 0x2800 || cp == 0x3164 || cp == 0xffa0
+        || cp == 0xfffc
+        || (cp >= 0xfdd0 && cp <= 0xfdef)
+        || (cp <= 0x10ffff && (cp & 0xfffe) == 0xfffe)
+        || (cp >= 0xfe00 && cp <= 0xfe0f)
+        || (cp >= 0xfff9 && cp <= 0xfffb)
+        || (cp >= 0x1bca0 && cp <= 0x1bca3)
+        || (cp >= 0x1d173 && cp <= 0x1d17a)
+        || cp == 0xe0001
+        || (cp >= 0xe0020 && cp <= 0xe00ff)
+        || (cp >= 0xe0100 && cp <= 0xe01ef);
+}
+// Vòng N: khoảng trắng Unicode không phải khoảng trắng thường
+// trong đối chiếu cfg/id/identity exact; friendly name chuẩn
+// hoá về khoảng trắng thường khi đọc, cfg chứa chúng không
+// khớp được tên đã vệ sinh/id/identity thật.
+bool isUnicodeSpaceChar(uint32_t cp) {
+    return cp == 0x00a0 || cp == 0x1680
+        || (cp >= 0x2000 && cp <= 0x200a)
+        || cp == 0x202f || cp == 0x205f || cp == 0x3000;
+}
+bool hasUnicodeSpaceChar(const juce::String& s) {
+    for (auto ch : s)
+        if (isUnicodeSpaceChar((uint32_t)ch)) return true;
+    return false;
+}
+bool isDeviceNameControl(uint32_t cp) {
+    return isInvisibleOrControlChar((int)cp)
+        || isExtraFormatChar(cp);
+}
+// Ký tự format thêm hasControlChar (AudioTypes L) chưa gom:
+// cfg chứa chúng không khớp tên đã vệ sinh lúc open.
+bool hasExtraFormatChar(const juce::String& s) {
+    for (auto ch : s)
+        if (isExtraFormatChar((uint32_t)ch)) return true;
+    return false;
+}
+juce::String sanitizeDeviceName(const juce::String& raw) {
+    juce::String out;
+    int count = 0;
+    for (auto c : raw) {
+        if (count >= 256) break; // tên driver khổng lồ không phình cfg/UI
+        ++count;
+        uint32_t cp = (uint32_t)c;
+        out += isDeviceNameControl(cp) || isUnicodeSpaceChar(cp)
+                   ? juce::String(" ")
+                   : juce::String::charToString(c);
+    }
+    return out.trim().isEmpty() ? juce::String() : out;
+}
+// Tên fallback khi không đọc được friendly name: đuôi endpoint id
+// vệ sinh cùng đường để hai endpoint cùng fallback không ghép
+// nhầm và đuôi id chứa ký tự đảo chiều không giả mạo tên.
+juce::String fallbackDeviceName(const juce::String& endpointId) {
+    juce::String tail = sanitizeDeviceName(
+        endpointId.getLastCharacters(12));
+    return tail.trim().isEmpty()
+               ? juce::String("WASAPI")
+               : juce::String("WASAPI [") + tail + "]";
+}
+// Endpoint id listDevices phát ra phải mở được: khoảng trắng/ký
+// tự điều khiển/dài bất thường là id validate chặn và tầng trên
+// lọc bỏ cả endpoint, nên không phát ngay từ backend.
+bool hasAsciiAlnum(const juce::String& s) {
+    for (auto ch : s) {
+        int c = (int)ch;
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+            || (c >= 'A' && c <= 'Z'))
+            return true;
+    }
+    return false;
+}
+bool validEndpointId(const juce::String& endpointId) {
+    // Vòng M: id thật dạng {0.0.x...}.{guid} luôn có chữ/số;
+    // id toàn dấu câu là id giả GetDevice không mở được.
+    return endpointId.isNotEmpty() && endpointId.length() <= 1000
+        && hasAsciiAlnum(endpointId)
+        && !endpointId.containsAnyOf(" \t\r\n")
+        && !hasUnicodeSpaceChar(endpointId)
+        && !hasControlChar(endpointId)
+        && !hasExtraFormatChar(endpointId);
 }
 
 // Đọc friendly name + ContainerId từ cùng một property store.
@@ -198,15 +507,17 @@ void readDeviceProps(IMMDevice* dev, juce::String& name,
     PropVariantInit(&v);
     if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &v))
         && v.vt == VT_LPWSTR && v.pwszVal != nullptr
-        && v.pwszVal[0] != L'\0')
-        name = juce::String(v.pwszVal);
+        && v.pwszVal[0] != L'\0') {
+        juce::String clean = sanitizeDeviceName(juce::String(v.pwszVal));
+        if (clean.isNotEmpty()) name = clean;
+    }
     PropVariantClear(&v);
     PropVariantInit(&v);
     if (SUCCEEDED(store->GetValue(PKEY_Device_ContainerId, &v))
         && v.vt == VT_CLSID && v.puuid != nullptr
         && !isZeroGuid(*v.puuid)) {
         wchar_t buf[64] = {};
-        if (StringFromGUID2(*v.puuid, buf, 64) > 0)
+        if (guidTextUsable(buf, StringFromGUID2(*v.puuid, buf, 64)))
             identity = ("wasapi:" + juce::String(buf)).toLowerCase();
     }
     PropVariantClear(&v);
@@ -502,14 +813,22 @@ struct SampleFormatSpec {
     int validBits;
     bool extensible;
 };
+// Vòng L: extensible trước plain trong cùng một format, nhưng
+// plain của format cao hơn đứng trước extensible của format
+// thấp hơn. Probe S_OK mà Initialize từ chối float32
+// extensible thì thử float32 plain trước khi hạ xuống int32.
 constexpr SampleFormatSpec kSampleFormatCandidates[] = {
     {WasapiSampleFormat::Float32,     32, 32, true},
+    // Vòng G: plain float32 cho driver exclusive từ chối
+    // extensible. Không có plain int24-trong-32 vì plain bỏ qua
+    // validBits, căn trái/phải không chứng minh được.
+    {WasapiSampleFormat::Float32,     32, 32, false},
     {WasapiSampleFormat::Int32,       32, 32, true},
+    {WasapiSampleFormat::Int32,       32, 32, false},
     {WasapiSampleFormat::Int24In32,   32, 24, true},
     {WasapiSampleFormat::Int24Packed, 24, 24, true},
-    {WasapiSampleFormat::Int16,       16, 16, true},
-    {WasapiSampleFormat::Int32,       32, 32, false},
     {WasapiSampleFormat::Int24Packed, 24, 24, false},
+    {WasapiSampleFormat::Int16,       16, 16, true},
     {WasapiSampleFormat::Int16,       16, 16, false},
 };
 int sampleBytes(const SampleFormatSpec& spec) {
@@ -525,8 +844,48 @@ const char* sampleFormatName(WasapiSampleFormat format) {
         default: return "chưa xác lập";
     }
 }
+int channelMaskBitCount(DWORD mask) {
+    int n = 0;
+    while (mask != 0) {
+        n += (int)(mask & 1u);
+        mask >>= 1;
+    }
+    return n;
+}
+// Vòng G: mask extensible theo mix format thật khi số bit khớp số
+// kênh sẽ mở (endpoint mono có thể khai FRONT_LEFT thay vì
+// FRONT_CENTER; ép center làm probe/Initialize bị từ chối oan).
+// Vòng L: stereo chỉ nhận đúng FRONT_LEFT|FRONT_RIGHT; mask hai
+// bit vị trí khác (center/back...) mở thành kênh không phải
+// In1/In2 hay Out1/Out2 tuyệt đối nên giữ mask chuẩn để probe
+// exact quyết định. Mono giữ một bit vị trí thật bất kỳ.
+DWORD channelMaskForFormat(int channels, DWORD mixMask) {
+    // Vòng M: bit mono phải là vị trí loa SPEAKER_* đã biết
+    // (bit 0..17); bit lạ ngoài miền loa về mask chuẩn.
+    if (channels == 1 && mixMask != 0
+        && (mixMask & ~0x3ffffu) == 0
+        && channelMaskBitCount(mixMask) == 1)
+        return mixMask;
+    return channels == 1
+        ? (DWORD)SPEAKER_FRONT_CENTER
+        : (DWORD)(SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+}
+// Mã snapshot format một atomic: enum ở bit thấp, extensible ở
+// bit 16. status() đọc một lần không thấy cặp format/cờ lệch nhau
+// lúc open/close đổi trạng thái.
+constexpr int kFormatExtensibleBit = 16;
+int encodeFormatCode(const SampleFormatSpec& spec) {
+    return (int)spec.format | (spec.extensible ? kFormatExtensibleBit : 0);
+}
+WasapiSampleFormat decodeFormatCode(int code) {
+    return (WasapiSampleFormat)(code & ~kFormatExtensibleBit);
+}
+bool formatCodeExtensible(int code) {
+    return (code & kFormatExtensibleBit) != 0;
+}
 WAVEFORMATEXTENSIBLE makeWaveFormat(const SampleFormatSpec& spec,
-                                    int channels, int sampleRate) {
+                                    int channels, int sampleRate,
+                                    DWORD mixMask = 0) {
     WAVEFORMATEXTENSIBLE f{};
     const bool isFloat = spec.format == WasapiSampleFormat::Float32;
     f.Format.wFormatTag = spec.extensible
@@ -540,9 +899,7 @@ WAVEFORMATEXTENSIBLE makeWaveFormat(const SampleFormatSpec& spec,
         f.Format.nSamplesPerSec * f.Format.nBlockAlign;
     f.Format.cbSize = spec.extensible ? 22 : 0;
     f.Samples.wValidBitsPerSample = (WORD)spec.validBits;
-    f.dwChannelMask = channels == 1
-        ? SPEAKER_FRONT_CENTER
-        : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+    f.dwChannelMask = channelMaskForFormat(channels, mixMask);
     f.SubFormat = isFloat ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
                           : KSDATAFORMAT_SUBTYPE_PCM;
     return f;
@@ -633,14 +990,56 @@ void encodeSample(BYTE* dst, float value,
             break;
     }
 }
-// REFERENCE_TIME (đơn vị 100 ns) -> frame. Trả -1 khi chưa xác lập:
-// giá trị <=0, sampleRate sai, hoặc >10 giây (driver báo vô lý,
-// không đưa vào latency ước tính).
+// REFERENCE_TIME (đơn vị 100 ns) -> frame, làm tròn LÊN (vòng G):
+// latency dương không thành 0 frame và ước tính không báo thấp
+// hơn driver báo. Trả -1 khi chưa xác lập: giá trị <=0,
+// sampleRate sai, hoặc >10 giây (driver báo vô lý, không đưa vào
+// latency ước tính). latency <= 1e8 và sampleRate <= 96000 theo
+// validate nên tích vừa int64, không cần số thực.
 int64_t streamLatencyToFrames(REFERENCE_TIME latency, int sampleRate) {
     if (latency <= 0 || sampleRate <= 0) return -1;
     if (latency > 100000000ll) return -1; // >10 s
-    return (int64_t)std::llround(
-        (double)latency * (double)sampleRate / 10000000.0);
+    return (latency * (int64_t)sampleRate + 9999999ll) / 10000000ll;
+}
+// Frame yêu cầu -> REFERENCE_TIME, làm tròn LÊN (vòng G) để
+// duration gửi Initialize không ngắn hơn bufferFrames đã yêu cầu
+// (vd 64 frame @44,1 kHz = 14512,47 -> 14513, không phải 14512).
+REFERENCE_TIME referenceTimeForFrames(int64_t frames, int sampleRate) {
+    if (frames <= 0 || sampleRate <= 0) return 0;
+    // Vòng M: frame >10 giây là buffer aligned driver rác như
+    // validBufferFrames vòng L; trả 0 để caller fail rõ thay
+    // vì Initialize theo duration hàng chục giây.
+    if (frames > (int64_t)sampleRate * 10ll) return 0;
+    return (REFERENCE_TIME)((frames * 10000000ll + sampleRate - 1)
+                            / sampleRate);
+}
+// Vòng L: buffer thật quá 10 giây là số driver vô lý như stream
+// latency >10 giây ở trên; chặn thay vì latency ước tính hàng
+// chục giây và queue/scratch phình theo buffer rác. Buffer yêu
+// cầu tối đa 8192 frame, exclusive min period hợp lý <=1 giây.
+bool validBufferFrames(uint32_t frames, int sampleRate) {
+    return frames > 0 && sampleRate > 0
+        && (int64_t)frames <= (int64_t)sampleRate * 10ll;
+}
+// Vòng H: kênh format capture theo mix thật, không theo cfg khai.
+// mix >2 bị chặn ở caller (trộn In3-In8); ở đây trả 0 khi mix
+// không dùng được hoặc yêu cầu vượt mix thật. Endpoint stereo
+// luôn mở 2 kênh kể cả chỉ yêu cầu In1 (lấy kênh 1 theo stride,
+// không downmix mono); endpoint mono mở 1 kênh.
+int captureFormatChannelsFor(int mixChannels, int requestedChannels) {
+    if (mixChannels < 1 || mixChannels > 2) return 0;
+    if (requestedChannels < 1 || requestedChannels > mixChannels)
+        return 0;
+    return mixChannels;
+}
+// Vòng H: duration exclusive không ngắn hơn min period thiết bị
+// báo (GetDevicePeriod). minPeriod vô lý (<=0 hoặc >1 s) thì giữ
+// duration yêu cầu như trước, Initialize fail rõ nếu driver từ
+// chối thay vì tự nâng theo số rác.
+REFERENCE_TIME exclusiveDurationFor(REFERENCE_TIME requested,
+                                    REFERENCE_TIME minPeriod) {
+    if (minPeriod <= 0 || minPeriod > 10000000ll) return requested;
+    return requested < minPeriod ? minPeriod : requested;
 }
 // Latency hiệu dụng một phía: stream latency thường đã nằm trong
 // buffer engine cấp, cộng cả hai là đếm trùng; lấy số lớn hơn.
@@ -650,6 +1049,16 @@ uint64_t effectiveSideLatency(uint32_t bufferFrames,
         ? (uint64_t)streamLatencyFrames : 0;
     return std::max<uint64_t>((uint64_t)bufferFrames, stream);
 }
+// Vòng I: queue chỉ tính vào latency khi đang chạy và chưa mất
+// thiết bị. Sau deviceLost frame trong queue không bao giờ phát;
+// sau stop queue đã reset. Cộng frame stale là latency báo cao giả.
+uint32_t queueOccupancyForLatency(bool running, bool lost,
+                                  uint32_t occupancy) {
+    return running && !lost ? occupancy : 0;
+}
+// Vòng I: stall khi >1 s không packet, tính cả trước packet đầu
+// tiên (WASAPI vẫn giao packet SILENT khi im lặng).
+bool captureStallDue(int64_t ageMs) { return ageMs > 1000; }
 // [sample-format-end]
 
 } // namespace
@@ -691,6 +1100,10 @@ public:
                         if (rawId) CoTaskMemFree(rawId);
                         continue; // không bịa id rỗng
                     }
+                    if (!validEndpointId(juce::String(rawId))) {
+                        CoTaskMemFree(rawId);
+                        continue; // id không mở được, không phát giả
+                    }
                     DeviceInfo d;
                     d.backend = kind();
                     d.id = (flow == eCapture ? "wasapi-in:"
@@ -699,19 +1112,14 @@ public:
                     juce::String endpointId(rawId);
                     CoTaskMemFree(rawId);
                     readDeviceProps(dev.p, d.name, d.identity);
-                    if (d.name == "WASAPI") {
-                        // Không đọc được friendly name: gắn đuôi
-                        // endpoint id để hai endpoint cùng fallback
-                        // không bị sameDeviceName ghép thành một
-                        // soundcard/clock giả.
-                        d.name += " [" + endpointId.getLastCharacters(12)
-                                + "]";
-                    }
+                    if (d.name == "WASAPI")
+                        d.name = fallbackDeviceName(endpointId);
 
                     // Số kênh mix thật, nhưng chỉ khai phần WASAPI
                     // chứng minh được: thu In1-In2, phát Out1-Out2.
                     // Mix báo nhiều kênh hơn không thành kênh khai giả.
                     int mixChannels = 0;
+                    DWORD mixMask = 0;
                     {
                         ComPtr<IAudioClient> ac;
                         if (SUCCEEDED(dev->Activate(
@@ -720,6 +1128,13 @@ public:
                             WAVEFORMATEX* mix = nullptr;
                             if (SUCCEEDED(ac->GetMixFormat(&mix)) && mix) {
                                 mixChannels = (int)mix->nChannels;
+                                if (mix->wFormatTag
+                                        == WAVE_FORMAT_EXTENSIBLE
+                                    && mix->cbSize >= 22)
+                                    mixMask =
+                                        reinterpret_cast<
+                                            WAVEFORMATEXTENSIBLE*>(mix)
+                                            ->dwChannelMask;
                                 CoTaskMemFree(mix);
                             }
                         }
@@ -766,7 +1181,8 @@ public:
                                     for (const auto& spec :
                                              kSampleFormatCandidates) {
                                         auto f = makeWaveFormat(
-                                            spec, probeChannels, sr);
+                                            spec, probeChannels, sr,
+                                            mixMask);
                                         WAVEFORMATEX* closest = nullptr;
                                         HRESULT hr =
                                             ac->IsFormatSupported(
@@ -807,6 +1223,9 @@ public:
                     if (flow == eCapture && declared >= 2)
                         note += U("; chỉ yêu cầu In1 vẫn mở format "
                                   "stereo và lấy kênh 1, không downmix");
+                    if (flow == eRender && mixChannels > 2)
+                        note += U("; phát chỉ mở stereo Out1/Out2, "
+                                  "kênh còn lại của mix không dùng");
                     if (flow == eRender && declared == 1)
                         note += U("; phát mono bị chặn, đường phát "
                                   "là stereo Out1/Out2");
@@ -925,6 +1344,11 @@ public:
                 + juce::String::toHexString((int)hr));
         }
         streamStarted.store(true);
+        // Vòng G: đọc lại stream latency sau Start (periodicity/
+        // đường engine có thể khác lúc Initialize, nhất là sau
+        // Reset/restart); đọc lại lỗi thì giữ số đã xác lập ở open.
+        refreshStreamLatencyLocked(true, captureClient.p, true);
+        refreshStreamLatencyLocked(false, renderClient.p, true);
         shared->running.store(true);
         try {
             captureThread = std::thread([this] { captureLoop(); });
@@ -996,24 +1420,37 @@ public:
                   + juce::String(latencyFrames())
                   + U(" frame (max(buffer,stream latency) mỗi "
                       "phía + queue ")
-                  + juce::String((int)queue.occupancy()) + ")";
-            text += U(" | format thu ")
-                  + U(sampleFormatName((WasapiSampleFormat)
-                        captureFormatAtomic.load()))
-                  + U(", phát ")
-                  + U(sampleFormatName((WasapiSampleFormat)
-                        renderFormatAtomic.load()))
+                  + juce::String((int)queueOccupancyForLatency(
+                        shared->running.load(), shared->lost.load(),
+                        queue.occupancy()))
+                  + ")";
+            // Vòng G: mỗi phía đọc snapshot một atomic duy nhất
+            // (mã format+extensible, stream latency -1 = chưa
+            // xác lập) nên không thấy cặp lệch lúc open/close.
+            const int captureFormatCode = captureFormatAtomic.load();
+            const int renderFormatCode = renderFormatAtomic.load();
+            const int64_t captureLatency =
+                captureStreamLatencyFrames.load();
+            const int64_t renderLatency =
+                renderStreamLatencyFrames.load();
+            auto formatLabel = [](int code) {
+                return juce::String(sampleFormatName(
+                           decodeFormatCode(code)))
+                     + (decodeFormatCode(code)
+                                == WasapiSampleFormat::Unknown
+                            ? juce::String()
+                            : U(formatCodeExtensible(code)
+                                    ? " extensible" : " thường"));
+            };
+            text += U(" | format thu ") + formatLabel(captureFormatCode)
+                  + U(", phát ") + formatLabel(renderFormatCode)
                   + U(" | stream latency thu ")
-                  + (captureStreamLatencyKnown.load()
-                         ? juce::String((int64_t)
-                               captureStreamLatencyFrames.load())
-                               + U(" frame")
+                  + (captureLatency >= 0
+                         ? juce::String(captureLatency) + U(" frame")
                          : U("chưa xác lập"))
                   + U(", phát ")
-                  + (renderStreamLatencyKnown.load()
-                         ? juce::String((int64_t)
-                               renderStreamLatencyFrames.load())
-                               + U(" frame")
+                  + (renderLatency >= 0
+                         ? juce::String(renderLatency) + U(" frame")
                          : U("chưa xác lập"));
             text += U(" | identity thu ")
                   + U(captureIdentityKnown.load()
@@ -1058,15 +1495,13 @@ public:
         if (!opened.load()) return 0;
         uint64_t total = effectiveSideLatency(
                              captureFramesAtomic.load(),
-                             captureStreamLatencyKnown.load()
-                                 ? captureStreamLatencyFrames.load()
-                                 : -1)
+                             captureStreamLatencyFrames.load())
                        + effectiveSideLatency(
                              renderFramesAtomic.load(),
-                             renderStreamLatencyKnown.load()
-                                 ? renderStreamLatencyFrames.load()
-                                 : -1)
-                       + (uint64_t)queue.occupancy();
+                             renderStreamLatencyFrames.load())
+                       + (uint64_t)queueOccupancyForLatency(
+                             shared->running.load(),
+                             shared->lost.load(), queue.occupancy());
         return total > 2147483647ull ? 2147483647 : (int)total;
     }
     uint64_t xruns() const override { return shared->xruns.load(); }
@@ -1100,6 +1535,15 @@ private:
         if (cfg.input.inputChannels < 0 || cfg.input.inputChannels > 64)
             return U("WASAPI số kênh vào khai không hợp lệ: ")
                  + cfg.input.name;
+        // Vòng L: cfg khai thu >2 kênh là mix >2 đã biết trước:
+        // chặn ở validate thay vì đóng stream cũ rồi mới fail ở
+        // mix thật lúc open (stereo conversion trộn In3-In8).
+        if (cfg.input.inputChannels > 2)
+            return U("WASAPI thiết bị thu khai ")
+                 + juce::String(cfg.input.inputChannels)
+                 + U(" kênh vào, WASAPI chỉ mở In1/In2, cần ASIO "
+                     "cho kênh tuyệt đối: ")
+                 + cfg.input.name;
         if (cfg.inputChannelCount > cfg.input.inputChannels)
             return U("WASAPI yêu cầu In1..In")
                  + juce::String(cfg.inputChannelCount)
@@ -1114,6 +1558,15 @@ private:
             || cfg.output.outputChannels > 64)
             return U("WASAPI thiết bị phát phải có stereo Out1/Out2 thật: ")
                  + cfg.output.name;
+        // Vòng L: kênh chéo khai trong cfg cũng phải trong miền
+        // thật 0..64 như validateStreamConfig AudioTypes L, kể
+        // cả khi backend không dùng chiều đó để mở stream.
+        if (cfg.input.outputChannels < 0
+            || cfg.input.outputChannels > 64
+            || cfg.output.inputChannels < 0
+            || cfg.output.inputChannels > 64)
+            return U("WASAPI số kênh chéo thu/phát khai không hợp lệ "
+                     "(0..64) — Làm mới rồi chọn lại I-O");
         if (cfg.bufferFrames < 64 || cfg.bufferFrames > 8192
             || (cfg.bufferFrames & (cfg.bufferFrames - 1)) != 0)
             return U("WASAPI bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
@@ -1124,21 +1577,140 @@ private:
                  + juce::String(cfg.sampleRate);
         if (cfg.input.id == cfg.output.id)
             return U("WASAPI thu/phát cùng một endpoint, không phải cặp vào/ra");
-        if (!cfg.input.id.startsWith("wasapi-in:")
-            || cfg.input.id.fromFirstOccurrenceOf(":", false, false)
-                   .isEmpty())
+        // Vòng H: khớp validDeviceIdIdentity AudioTypes H — id
+        // chứa khoảng trắng/ký tự điều khiển là id giả, chặn ở
+        // validate thay vì qua rồi fail ở GetDevice.
+        auto badEndpointId = [](const juce::String& id,
+                                const char* prefix) {
+            // Suffix endpoint thật sau tiền tố wasapi-in:/out:,
+            // không phải phần sau dấu ":" đầu tiên ("in:...").
+            auto suffix = id.startsWith(prefix)
+                ? id.substring((int)juce::String(prefix).length())
+                : juce::String();
+            // Vòng L: listDevices chỉ phát endpoint id <=1000 ký
+            // tự (validEndpointId), suffix dài hơn là cfg giả/cũ
+            // không thể khớp endpoint đã liệt kê.
+            return id.length() > 1024 || !id.startsWith(prefix)
+                || suffix.isEmpty() || suffix.length() > 1000
+                || !hasAsciiAlnum(suffix)
+                || suffix.containsAnyOf(" \t\r\n")
+                || hasUnicodeSpaceChar(id)
+                || hasControlChar(id) || hasExtraFormatChar(id);
+        };
+        if (badEndpointId(cfg.input.id, "wasapi-in:"))
             return U("WASAPI id thiết bị thu không hợp lệ: ")
                  + cfg.input.id;
-        if (!cfg.output.id.startsWith("wasapi-out:")
-            || cfg.output.id.fromFirstOccurrenceOf(":", false, false)
-                   .isEmpty())
+        if (badEndpointId(cfg.output.id, "wasapi-out:"))
             return U("WASAPI id thiết bị phát không hợp lệ: ")
                  + cfg.output.id;
+        // Identity tiền tố backend khác hoặc wasapi: suffix
+        // rỗng/khoảng trắng là identity giả (AudioTypes H);
+        // identity legacy không tiền tố đã biết giữ đường đối
+        // chiếu exact lúc open.
+        auto badIdentity = [](const juce::String& identity) {
+            if (identity.isEmpty()) return false;
+            // Vòng M: identity thật không chứa khoảng trắng ở
+            // bất kỳ vị trí nào ("wasapi:{guid}" hoặc rỗng);
+            // identity legacy chứa khoảng trắng không thể khớp
+            // identity thật lúc open, chặn trước khi đóng cũ.
+            if (identity.length() > 1024
+                || identity.containsAnyOf(" \t\r\n")
+                || hasUnicodeSpaceChar(identity)
+                || hasControlChar(identity)
+                || hasExtraFormatChar(identity))
+                return true;
+            // Vòng I: tiền tố đã biết phải canonical chữ thường
+            // (AudioTypes I), GUID toàn 0 là identity rỗng giả.
+            auto lower = identity.toLowerCase();
+            for (auto prefix : {"wasapi:", "winmm:", "asio:"})
+                if (lower.startsWith(prefix)
+                    && !identity.startsWith(prefix))
+                    return true;
+            if (isZeroGuidIdentity(identity)) return true;
+            if (identity.startsWith("asio:")
+                || identity.startsWith("winmm:"))
+                return true;
+            if (identity.startsWith("wasapi:")) {
+                auto suffix = identity.substring(7);
+                return suffix.isEmpty()
+                    || suffix.containsAnyOf(" \t\r\n");
+            }
+            return false;
+        };
+        // Vòng J/L: tên cfg thô hoặc dài hơn 256 không khớp được
+        // tên endpoint đã vệ sinh kẹp 256 (fallback ngắn hơn) lúc
+        // open, chặn trước khi đóng stream cũ.
+        auto badName = [](const juce::String& name) {
+            // Vòng M: listDevices luôn phát tên thật hoặc
+            // fallback WASAPI, tên rỗng/toàn khoảng trắng là
+            // cfg không thể khớp endpoint thật lúc open.
+            return name.trim().isEmpty() || name.length() > 256
+                || hasUnicodeSpaceChar(name)
+                || hasControlChar(name)
+                || hasExtraFormatChar(name);
+        };
+        if (badName(cfg.input.name) || badName(cfg.output.name))
+            return U("WASAPI tên thiết bị thu/phát không hợp lệ ")
+                 + U("(ký tự điều khiển/dài bất thường) — Làm mới ")
+                 + U("rồi chọn lại I-O");
+        // Vòng K: note cùng chuẩn ký tự tên/id (AudioTypes K),
+        // trần 1024 vì note backend sinh dài hơn tên thật.
+        auto badNote = [](const juce::String& note) {
+            return note.length() > 1024 || hasControlChar(note)
+                || hasExtraFormatChar(note);
+        };
+        if (badNote(cfg.input.note) || badNote(cfg.output.note))
+            return U("WASAPI ghi chú thiết bị thu/phát không hợp lệ ")
+                 + U("(ký tự điều khiển/dài bất thường) — Làm mới ")
+                 + U("rồi chọn lại I-O");
+        // Vòng K: danh sách rate đã khai phải đúng dạng backend
+        // thật ghi ra (validDeclaredRates AudioTypes K).
+        if (!validDeclaredRates(cfg.input)
+            || !validDeclaredRates(cfg.output))
+            return U("WASAPI danh sách tốc độ lấy mẫu đã khai không ")
+                 + U("hợp lệ (trùng rate/rate ngoài 44100/48000/")
+                 + U("96000/dài bất thường) — Làm mới rồi chọn lại I-O");
+        // Vòng J: rate đã khai phải chứa rate chọn.
+        auto rateNotDeclared = [](const DeviceInfo& d, int rate) {
+            return !d.sampleRates.empty()
+                && std::find(d.sampleRates.begin(),
+                             d.sampleRates.end(), rate)
+                       == d.sampleRates.end();
+        };
+        if (rateNotDeclared(cfg.input, cfg.sampleRate)
+            || rateNotDeclared(cfg.output, cfg.sampleRate))
+            return U("WASAPI tốc độ lấy mẫu chọn ")
+                 + juce::String(cfg.sampleRate)
+                 + U(" Hz không nằm trong rate exact đã khai của ")
+                 + U("thiết bị thu/phát — Làm mới rồi chọn lại I-O");
+        if (badIdentity(cfg.input.identity)
+            || badIdentity(cfg.output.identity))
+            return U("WASAPI identity thu/phát không hợp lệ (tiền "
+                     "tố backend khác hoặc suffix rỗng): ")
+                 + cfg.input.identity + " / " + cfg.output.identity
+                 + U(" — Làm mới rồi chọn lại I-O");
         if (!samePhysicalDevice(cfg.input, cfg.output))
             return U("WASAPI thu/phát khác thiết bị, khác clock "
                      "(loopback yêu cầu cùng soundcard): ")
                  + cfg.input.name + " / " + cfg.output.name;
         return {};
+    }
+
+    // Đọc GetStreamLatency một phía vào snapshot atomic (-1 =
+    // chưa xác lập). keepPrevious (đọc lại sau Start, vòng G):
+    // lần đọc lại lỗi/giá trị vô lý thì giữ số đã xác lập ở open,
+    // không hạ xuống chưa xác lập vì một lần đọc hỏng.
+    void refreshStreamLatencyLocked(bool capture, IAudioClient* client,
+                                    bool keepPrevious) {
+        REFERENCE_TIME streamLatency = 0;
+        HRESULT latencyHr = client->GetStreamLatency(&streamLatency);
+        int64_t latencyFrames = SUCCEEDED(latencyHr)
+            ? streamLatencyToFrames(streamLatency, config.sampleRate)
+            : -1;
+        auto& slot = capture ? captureStreamLatencyFrames
+                             : renderStreamLatencyFrames;
+        if (latencyFrames >= 0 || !keepPrevious)
+            slot.store(latencyFrames);
     }
 
     static bool endpointActive(IMMDevice* dev) {
@@ -1170,8 +1742,6 @@ private:
         renderIdentityKnown.store(false);
         captureFormatAtomic.store((int)WasapiSampleFormat::Unknown);
         renderFormatAtomic.store((int)WasapiSampleFormat::Unknown);
-        captureStreamLatencyKnown.store(false);
-        renderStreamLatencyKnown.store(false);
         captureStreamLatencyFrames.store(-1);
         renderStreamLatencyFrames.store(-1);
         captureSampleFormat = {};
@@ -1255,7 +1825,7 @@ private:
             juce::String actualName, actualIdentity;
             readDeviceProps(device.p, actualName, actualIdentity);
             if (actualName == "WASAPI")
-                actualName += " [" + id.getLastCharacters(12) + "]";
+                actualName = fallbackDeviceName(id);
             const DeviceInfo& want = capture ? config.input
                                              : config.output;
             if (want.identity.isNotEmpty()
@@ -1281,15 +1851,14 @@ private:
             return juce::Result::fail(
                 U("Không kích hoạt được WASAPI client"));
 
-        // Format capture theo kênh endpoint đã khai (1 hoặc 2), không
-        // theo số kênh yêu cầu: yêu cầu In1 trên endpoint stereo vẫn
-        // mở stereo và lấy kênh 1 theo stride, tránh downmix mono.
-        int channels = capture
-            ? juce::jmin(2, config.input.inputChannels) : 2;
-        if (capture) captureFormatChannels = channels;
+        // Vòng H: kênh format capture suy từ mix thật ở dưới,
+        // không từ số kênh cfg khai (cfg khai 1 trên endpoint
+        // stereo mở mono là downmix In1 giả). Render luôn stereo.
+        int channels = 2;
         // Mix thật: capture mix >2 kênh thì format stereo có thể bị
         // shared engine trộn In3-In8 vào In1/In2; mix ít hơn format
         // thì kênh khai là giả. Cả hai đều chặn rõ, cần ASIO/chọn lại.
+        DWORD mixMask = 0;
         {
             WAVEFORMATEX* mix = nullptr;
             if (FAILED(client->GetMixFormat(&mix)) || mix == nullptr)
@@ -1297,6 +1866,13 @@ private:
                     U("WASAPI không đọc được mix format ")
                     + U(capture ? "(thu)" : "(phát)"));
             int mixChannels = (int)mix->nChannels;
+            // Vòng G: mask thật của endpoint (chỉ khi mix là
+            // extensible đủ cbSize) để format extensible không ép
+            // vị trí loa sai với endpoint mono.
+            if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE
+                && mix->cbSize >= 22)
+                mixMask = reinterpret_cast<WAVEFORMATEXTENSIBLE*>(mix)
+                              ->dwChannelMask;
             CoTaskMemFree(mix);
             if (capture && mixChannels > 2)
                 return juce::Result::fail(
@@ -1304,39 +1880,118 @@ private:
                     + juce::String(mixChannels)
                     + U(" kênh: format stereo có thể trộn In3-In8 "
                         "vào In1/In2, cần ASIO cho kênh tuyệt đối"));
-            if (mixChannels < channels)
+            if (capture) {
+                channels = captureFormatChannelsFor(
+                    mixChannels, config.inputChannelCount);
+                if (channels == 0)
+                    return juce::Result::fail(
+                        U("WASAPI mix capture thật chỉ có ")
+                        + juce::String(mixChannels)
+                        + U(" kênh, yêu cầu In1..In")
+                        + juce::String(config.inputChannelCount)
+                        + U(" — không nhân đôi mono thành Ref giả, "
+                            "Làm mới rồi chọn lại I-O"));
+                captureFormatChannels = channels;
+            } else if (mixChannels < channels) {
                 return juce::Result::fail(
                     U("WASAPI mix thật chỉ có ")
                     + juce::String(mixChannels)
                     + U(" kênh, ít hơn format sẽ mở ")
-                    + juce::String(channels) + U(" kênh ")
-                    + U(capture ? "(thu)" : "(phát)"));
+                    + juce::String(channels) + U(" kênh (phát)"));
+            }
         }
-        // Chọn format exact đầu tiên driver/engine xác nhận S_OK:
-        // float32 ưu tiên (không quantization), rồi int32/int24/
-        // int16 conversion trong backend. Closest/S_FALSE bị bỏ
-        // qua: mở format đó là engine tự đổi rate/kênh, có thể
-        // trộn In1/In2. Không candidate nào exact thì lỗi rõ.
-        WAVEFORMATEXTENSIBLE fmt{};
+        // Chọn format exact đầu tiên driver/engine xác nhận S_OK
+        // VÀ Initialize thành công: float32 ưu tiên (không
+        // quantization), rồi int32/int24/int16 conversion trong
+        // backend, extensible trước plain trong cùng format
+        // (plain vòng G/L cho driver exclusive từ chối
+        // extensible). Closest/S_FALSE
+        // bị bỏ qua: mở format đó là engine tự đổi rate/kênh, có
+        // thể trộn In1/In2. Vòng G: probe S_OK mà Initialize trả
+        // AUDCLNT_E_UNSUPPORTED_FORMAT thì thử candidate kế tiếp
+        // bằng IAudioClient mới thay vì open fail ngay; lỗi
+        // Initialize khác vẫn fail rõ. Không candidate nào mở
+        // được thì lỗi rõ, không mở gần đúng.
+        // Vòng H: min period exclusive của thiết bị. Buffer yêu
+        // cầu dưới min period có thể bị Initialize từ chối dù
+        // format exact; duration nâng lên min period, buffer thật
+        // đọc lại GetBufferSize, status hiện yêu cầu/thật riêng.
+        REFERENCE_TIME minPeriod = 0;
+        if (exclusive) {
+            REFERENCE_TIME defaultPeriod = 0;
+            if (FAILED(client->GetDevicePeriod(&defaultPeriod,
+                                               &minPeriod)))
+                minPeriod = 0;
+        }
         SampleFormatSpec chosen{};
-        bool formatFound = false;
+        bool initialized = false;
+        HRESULT lastUnsupportedHr = S_OK;
         for (const auto& spec : kSampleFormatCandidates) {
-            auto candidate = makeWaveFormat(spec, channels,
-                                            config.sampleRate);
+            auto fmt = makeWaveFormat(spec, channels,
+                                      config.sampleRate, mixMask);
             WAVEFORMATEX* closest = nullptr;
             HRESULT probeHr = client->IsFormatSupported(
                 exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE
                           : AUDCLNT_SHAREMODE_SHARED,
-                &candidate.Format, exclusive ? nullptr : &closest);
+                &fmt.Format, exclusive ? nullptr : &closest);
             if (closest) CoTaskMemFree(closest);
-            if (probeHr == S_OK) {
-                fmt = candidate;
+            if (probeHr != S_OK) continue;
+            // bufferFrames thật -> REFERENCE_TIME (100 ns), làm
+            // tròn lên. Shared: periodicity 0, engine có thể cấp
+            // buffer lớn hơn, số thật đọc lại bằng GetBufferSize.
+            // Exclusive: duration = periodicity, giữ aligned-retry.
+            REFERENCE_TIME duration = referenceTimeForFrames(
+                config.bufferFrames, config.sampleRate);
+            if (exclusive)
+                duration = exclusiveDurationFor(duration, minPeriod);
+            HRESULT hr = client->Initialize(
+                exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE
+                          : AUDCLNT_SHAREMODE_SHARED,
+                AUDCLNT_STREAMFLAGS_EVENTCALLBACK, duration,
+                exclusive ? duration : 0, &fmt.Format, nullptr);
+            if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && exclusive) {
+                UINT32 aligned = 0;
+                if (SUCCEEDED(client->GetBufferSize(&aligned))
+                    && validBufferFrames(aligned,
+                                         config.sampleRate)) {
+                    duration = referenceTimeForFrames(
+                        (int64_t)aligned, config.sampleRate);
+                    client.reset();
+                    if (FAILED(device->Activate(
+                            __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+                            (void**)client.put())))
+                        return juce::Result::fail(
+                            U("WASAPI kích hoạt lại sau aligned lỗi"));
+                    hr = client->Initialize(
+                        AUDCLNT_SHAREMODE_EXCLUSIVE,
+                        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, duration,
+                        duration, &fmt.Format, nullptr);
+                }
+            }
+            if (SUCCEEDED(hr)) {
                 chosen = spec;
-                formatFound = true;
+                initialized = true;
                 break;
             }
+            if (hr != AUDCLNT_E_UNSUPPORTED_FORMAT)
+                return juce::Result::fail(
+                    U("WASAPI Initialize lỗi HRESULT ")
+                    + juce::String::toHexString((int)hr)
+                    + U(", buffer yêu cầu ")
+                    + juce::String(config.bufferFrames) + U(" frame ")
+                    + U(capture ? "(thu)" : "(phát)"));
+            // Candidate này probe qua nhưng Initialize bị từ chối:
+            // client đã Initialize lỗi không dùng lại, kích hoạt
+            // client mới cho candidate kế tiếp.
+            lastUnsupportedHr = hr;
+            client.reset();
+            if (FAILED(device->Activate(__uuidof(IAudioClient),
+                                        CLSCTX_ALL, nullptr,
+                                        (void**)client.put())))
+                return juce::Result::fail(
+                    U("WASAPI kích hoạt lại để thử format exact kế tiếp lỗi"));
         }
-        if (!formatFound)
+        if (!initialized)
             return juce::Result::fail(
                 U("WASAPI không hỗ trợ format exact "
                   "float32/int32/int24/int16 ")
@@ -1345,58 +2000,27 @@ private:
                 + U(" Hz ở chế độ ")
                 + U(exclusive ? "Exclusive" : "Shared")
                 + U(capture ? " (thu)" : " (phát)")
+                + (lastUnsupportedHr != S_OK
+                       ? U(" (Initialize từ chối format đã probe, "
+                           "HRESULT ")
+                             + juce::String::toHexString(
+                                   (int)lastUnsupportedHr)
+                             + U(")")
+                       : juce::String())
                 + U(" — không mở gần đúng để engine tự đổi "
                     "rate/kênh"));
+        // Chỉ công bố format vào status sau Initialize thành công.
         (capture ? captureSampleFormat : renderSampleFormat) = chosen;
         (capture ? captureFormatAtomic : renderFormatAtomic)
-            .store((int)chosen.format);
-        HRESULT hr = S_OK;
-        // bufferFrames thật -> REFERENCE_TIME (đơn vị 100 ns).
-        // Shared: periodicity 0, engine có thể cấp buffer lớn hơn,
-        // số thật đọc lại bằng GetBufferSize và báo ở status.
-        // Exclusive: duration = periodicity, giữ aligned-retry.
-        REFERENCE_TIME duration = (REFERENCE_TIME)std::llround(
-            10000000.0 * (double)config.bufferFrames
-            / (double)config.sampleRate);
-        hr = client->Initialize(
-            exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE
-                      : AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK, duration,
-            exclusive ? duration : 0, &fmt.Format, nullptr);
-        if (hr == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED && exclusive) {
-            UINT32 aligned = 0;
-            if (SUCCEEDED(client->GetBufferSize(&aligned))
-                && aligned > 0) {
-                duration = (REFERENCE_TIME)std::llround(
-                    10000000.0 * (double)aligned
-                    / (double)config.sampleRate);
-                client.reset();
-                if (FAILED(device->Activate(
-                        __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                        (void**)client.put())))
-                    return juce::Result::fail(
-                        U("WASAPI kích hoạt lại sau aligned lỗi"));
-                hr = client->Initialize(
-                    AUDCLNT_SHAREMODE_EXCLUSIVE,
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK, duration,
-                    duration, &fmt.Format, nullptr);
-            }
-        }
-        if (FAILED(hr))
-            return juce::Result::fail(
-                U("WASAPI Initialize lỗi HRESULT ")
-                + juce::String::toHexString((int)hr)
-                + U(", buffer yêu cầu ")
-                + juce::String(config.bufferFrames) + U(" frame ")
-                + U(capture ? "(thu)" : "(phát)"));
+            .store(encodeFormatCode(chosen));
 
         HANDLE event = capture ? shared->captureEvent
                                : shared->renderEvent;
         if (FAILED(client->SetEventHandle(event)))
             return juce::Result::fail(U("WASAPI SetEventHandle lỗi"));
         UINT32 frames = 0;
-        if (FAILED(client->GetBufferSize(&frames)) || frames == 0
-            || frames > 1048576)
+        if (FAILED(client->GetBufferSize(&frames))
+            || !validBufferFrames(frames, config.sampleRate))
             return juce::Result::fail(
                 U("WASAPI GetBufferSize lỗi hoặc buffer vô lý: ")
                 + juce::String((int64_t)frames) + U(" frame"));
@@ -1405,21 +2029,7 @@ private:
         // Stream latency driver/engine báo sau Initialize. Không
         // đọc được/giá trị vô lý thì ghi chưa xác lập, không làm
         // open fail: latencyFrames() khi đó dùng buffer thật.
-        {
-            REFERENCE_TIME streamLatency = 0;
-            HRESULT latencyHr =
-                client->GetStreamLatency(&streamLatency);
-            int64_t latencyFrames = SUCCEEDED(latencyHr)
-                ? streamLatencyToFrames(streamLatency,
-                                        config.sampleRate)
-                : -1;
-            (capture ? captureStreamLatencyFrames
-                     : renderStreamLatencyFrames)
-                .store(latencyFrames);
-            (capture ? captureStreamLatencyKnown
-                     : renderStreamLatencyKnown)
-                .store(latencyFrames >= 0);
-        }
+        refreshStreamLatencyLocked(capture, client.p, false);
         if (capture) {
             if (FAILED(client->GetService(
                     IID_PPV_ARGS(captureService.put()))))
@@ -1589,8 +2199,6 @@ private:
         renderIdentityKnown.store(false);
         captureFormatAtomic.store((int)WasapiSampleFormat::Unknown);
         renderFormatAtomic.store((int)WasapiSampleFormat::Unknown);
-        captureStreamLatencyKnown.store(false);
-        renderStreamLatencyKnown.store(false);
         captureStreamLatencyFrames.store(-1);
         renderStreamLatencyFrames.store(-1);
         captureSampleFormat = {};
@@ -1730,13 +2338,18 @@ private:
                 }
             }
             if (!didWork && shared->running.load()) {
-                // Stall: đã primed mà >1 s không packet là mất mẫu
-                // thật dù endpoint chưa báo removed. Đếm xrun+gap
+                // Stall: >1 s không packet (kể cả chưa packet đầu
+                // tiên, vòng I) là mất mẫu thật dù endpoint chưa
+                // báo removed. Đếm xrun+gap
                 // một lần mỗi đợt, status hiện stall; packet trở
                 // lại thì xóa cờ. Không markLost vì có thể hồi.
-                if (primed.load() && !stallEpisode
-                    && std::chrono::steady_clock::now() - lastPacket
-                           > std::chrono::seconds(1)) {
+                if (!stallEpisode
+                    && captureStallDue(
+                           std::chrono::duration_cast<
+                               std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now()
+                               - lastPacket)
+                               .count())) {
                     stallEpisode = true;
                     shared->captureStalled.store(true);
                     shared->xruns.fetch_add(1);
@@ -1916,8 +2529,9 @@ private:
     std::atomic<bool> renderIdentityKnown{false};
     int captureFormatChannels = 2; // chỉ lifecycle/capture thread đọc
     // Format exact đã mở: lifecycle ghi ở open trước khi thread
-    // chạy, capture/render thread đọc bản sao cục bộ; atomic enum
-    // cho status() đọc từ thread bất kỳ.
+    // chạy, capture/render thread đọc bản sao cục bộ; mã snapshot
+    // một atomic (enum+extensible) cho status() đọc từ thread bất
+    // kỳ. Stream latency một atomic mỗi phía, -1 = chưa xác lập.
     SampleFormatSpec captureSampleFormat{};
     SampleFormatSpec renderSampleFormat{};
     std::atomic<int> captureFormatAtomic{
@@ -1926,8 +2540,6 @@ private:
         (int)WasapiSampleFormat::Unknown};
     std::atomic<int64_t> captureStreamLatencyFrames{-1};
     std::atomic<int64_t> renderStreamLatencyFrames{-1};
-    std::atomic<bool> captureStreamLatencyKnown{false};
-    std::atomic<bool> renderStreamLatencyKnown{false};
     std::vector<float> renderScratch; // chỉ render thread chạm
     juce::String actualCaptureIdentity, actualRenderIdentity;
     std::atomic<uint32_t> captureFramesAtomic{0};

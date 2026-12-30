@@ -9,19 +9,27 @@ namespace mn::ui {
 inline constexpr float fontButtonPx = 15.0f;
 inline constexpr float fontButtonNarrowPx = 12.5f;
 inline constexpr float fontButtonTinyPx = 11.0f;
+inline constexpr float fontButtonMicroPx = 10.0f;
 inline constexpr float fontComboPx = 15.0f;
 inline constexpr float fontComboNarrowPx = 13.0f;
+inline constexpr float fontComboTinyPx = 11.0f;
 inline constexpr float fontLabelPx = 14.0f;
 inline constexpr float fontLabelSmallPx = 12.0f;
+inline constexpr float fontLabelTinyPx = 10.5f;
+inline constexpr float fontEditorPx = 15.0f;
+inline constexpr float fontEditorNarrowPx = 13.0f;
+inline constexpr float fontEditorTinyPx = 11.0f;
 inline constexpr float fontMenuPx = 15.0f;
 inline constexpr float fontReadoutPx = 19.0f;
 inline constexpr int buttonNarrowWidthPx = 76;
 inline constexpr int buttonTinyWidthPx = 56;
 inline constexpr int comboNarrowWidthPx = 92;
+inline constexpr int comboTinyWidthPx = 56;
 // "Spectrum View" font 15 can ~118 px; nguong cu 92 van cat nhan
 // o cua so 760 px (o 94 px, 1 hang). Duoi 56 px dung nhan sieu ngan.
 inline constexpr int buttonShortLabelWidthPx = 118;
 inline constexpr int buttonTinyLabelWidthPx = 56;
+inline constexpr int buttonMicroLabelWidthPx = 36;
 inline constexpr juce::uint32 panelDark = 0xff1c2022;
 inline constexpr juce::uint32 panelTab = 0xff202326;
 inline constexpr juce::uint32 dataBar = 0xff0a0a0a;
@@ -46,14 +54,58 @@ inline constexpr juce::uint32 lightButtonOn = 0xffcfd8e3;
 inline constexpr juce::uint32 darkField = 0xff282d31;
 inline constexpr juce::uint32 popupDark = 0xff2a2f33;
 inline constexpr juce::uint32 popupHighlight = 0xff4a5560;
+inline constexpr juce::uint32 lightPopup = 0xffe8eaec;
+inline constexpr juce::uint32 lightPopupHighlight = 0xffcfd8e3;
 // Placeholder -48 dB skin toi: xam 0xff808080 cu chi 3,52:1 tren
 // darkField; mau nay 6,34:1. Skin sang dung 0xff5b6670 (5,87:1).
 inline constexpr juce::uint32 darkPlaceholder = 0xffa8b0b8;
 inline constexpr juce::uint32 lightPlaceholder = 0xff5b6670;
+// Vong J: dataGreen tren darkField chi 3,77:1 (track/rotary Slider
+// kho thay o DPI thap); xanh nay 5,38:1, khong doi dataGreen cua
+// du lieu/RTA Nguyen da chot. Thumb ScrollBar sang dung outline
+// manh hon: 0xff5b6670 tren lightTab chi 4,20:1, mau nay 5,44:1.
+inline constexpr juce::uint32 darkSliderTrack = 0xff1db954;
+inline constexpr juce::uint32 lightScrollThumb = 0xff4b5560;
+// Popup disabled: JUCE mac dinh mo chu con ~50% alpha (skin sang
+// chi 3,30:1 tren nen, 3,18:1 tren highlight). Alpha 0,75 dat
+// >=5,12:1 ca hai skin/nen/highlight, van phan biet disabled.
+inline constexpr float popupDisabledAlpha = 0.75f;
+// Vong K: duong phan cach popup alpha 0,45 cu chi 2,88:1 skin
+// sang (<3:1 phan tu phi van ban); 0,6 dat 4,51 sang/5,93 toi.
+// Combo disabled: mui ten/vien alpha 0,75 van >=3,41:1 ca hai
+// skin, phan biet duoc voi combo bat ma khong tang hinh.
+inline constexpr float popupSeparatorAlpha = 0.6f;
+inline constexpr float comboDisabledAlpha = 0.75f;
+// Vong L: chu ToggleButton disabled JUCE mac dinh alpha ~0,5,
+// skin sang tren lightPanel chi 3,30:1 (<4,5). Alpha 0,75 dat
+// 7,39:1 sang/9,70 toi, van phan biet disabled bang do mo.
+inline constexpr float toggleDisabledAlpha = 0.75f;
+// Vong M: chu Label/ComboBox disabled JUCE mac dinh alpha ~0,5,
+// skin sang tren lightPanel/lightField chi ~3,3:1 (<4,5). Alpha
+// 0,75 dat >=7,39:1 tren panel va >=6:1 tren field ca hai skin,
+// van phan biet disabled bang do mo + vien/mui ten mo.
+inline constexpr float labelDisabledAlpha = 0.75f;
+// Vong N: vien focus o nhap/combo dung chung hai skin (truoc day
+// TextEditor focusedOutline giu mau JUCE mac dinh lech skin, chi
+// ComboBox duoc dat rieng trong applySkin). Sang 5,47:1 tren
+// lightField, toi cam readout 6,95:1 tren darkField.
+inline constexpr juce::uint32 lightFocusOutline = 0xff2e6da4;
+inline constexpr juce::uint32 darkFocusOutline = readoutOrange;
+// Vong O: san font khung cuc thap. Font 10-11 px co dinh trong
+// khung cao 6-10 px bi cat doc; ha toi san nay thay cat chu.
+inline constexpr float fontMinimumPx = 6.0f;
+// Ban kinh bo goc nut/combo thuong; khung 1-5 px phai kep theo
+// canh ngan (vong O), khong ve bo goc lon hon nua khung.
+inline constexpr float cornerRadiusPx = 3.0f;
 } // namespace mn::ui
 
 struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
     SuiteLookAndFeel();
+    // Main goi khi doi skin de popup/alert/combo/editor/slider mac
+    // dinh (khong nam trong cay applySkinToTree) doi theo; vong G
+    // constructor chi co mau toi nen skin sang popup van toi.
+    void applySkin(bool light);
+    bool isLightSkin() const { return lightSkin; }
     juce::Font getTextButtonFont(juce::TextButton&, int) override;
     juce::Font getComboBoxFont(juce::ComboBox&) override;
     juce::Font getLabelFont(juce::Label&) override;
@@ -61,9 +113,49 @@ struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool over, bool down) override;
     void drawPopupMenuBackground(juce::Graphics&, int, int) override;
+    // Vong J tra no popup disabled vong I: ve lai item voi alpha
+    // 0,75 thay ~0,5 cua JUCE, giu tick/icon/submenu/shortcut/
+    // section header/custom component. Override ca duong
+    // WithOptions (duong JUCE hien tai goi) lan duong cu.
+    void drawPopupMenuItem(juce::Graphics&, const juce::Rectangle<int>&,
+                           bool isSeparator, bool isActive,
+                           bool isHighlighted, bool isTicked,
+                           bool hasSubMenu, const juce::String& text,
+                           const juce::String& shortcutKeyText,
+                           const juce::Drawable* icon,
+                           const juce::Colour* textColourToUse) override;
+    void drawPopupMenuItemWithOptions(juce::Graphics&,
+                                      const juce::Rectangle<int>&,
+                                      bool isHighlighted,
+                                      const juce::PopupMenu::Item& item,
+                                      const juce::PopupMenu::Options&) override;
+    void drawPopupMenuUpDownArrow(juce::Graphics&, int, int, bool) override;
     void drawComboBox(juce::Graphics&, int, int, bool, int, int, int, int,
                       juce::ComboBox&) override;
+    // Vong M: placeholder ComboBox (textWhenNothingSelected) JUCE
+    // mac dinh alpha 0,5; ve bang mau placeholder skin khi bat,
+    // alpha labelDisabledAlpha khi tat, font theo combo hep/thap.
+    void drawComboBoxTextWhenNothingSelected(juce::Graphics&,
+                                             juce::ComboBox&,
+                                             juce::Label&) override;
+    // Vong M: ve lai Label de chu disabled alpha 0,75 thay ~0,5
+    // cua JUCE; nen/vien/justification/min-scale giu cua Label,
+    // font qua getLabelFont (ton trong font rieng Main da dat).
+    void drawLabel(juce::Graphics&, juce::Label&) override;
     void drawButtonText(juce::Graphics&, juce::TextButton&, bool, bool) override;
+    // Vong L: ve lai ToggleButton de chu disabled alpha 0,75 thay
+    // ~0,5 cua JUCE (skin sang chi 3,30:1); tick box giu
+    // drawTickBox ke thua, them vien focus ban phim.
+    void drawToggleButton(juce::Graphics&, juce::ToggleButton&,
+                          bool highlighted, bool down) override;
+private:
+    void drawPopupItem(juce::Graphics&, juce::Rectangle<int>, bool isSeparator,
+                       bool isSectionHeader, bool isActive, bool isHighlighted,
+                       bool isTicked, bool hasSubMenu, const juce::String& text,
+                       const juce::String& shortcutKeyText,
+                       const juce::Drawable* icon,
+                       const juce::Colour* textColourToUse);
+    bool lightSkin = false;
 };
 namespace mn::ui {
 // Ap skin de quy len cay component (nut/nhan/combo/editor/slider).
@@ -88,9 +180,12 @@ struct PanelContent final : juce::Component {
 inline constexpr juce::uint32 pinkOnButton = 0xff1b7a2e;
 // Nen nut hover/down co gioi han tuong phan: brighter(0,12) cu lam
 // chu trang tren buttonGrey con 3,61:1, darker(0,25) lam chu den
-// tren buttonSelected con 3,0:1. Ham giam buoc toi khi chu (ke ca
-// alpha 0,9 khi disabled) dat >=4,5:1, hoac buoc nho nhat neu nen
-// goc da khong dat.
+// tren buttonSelected con 3,0:1. Ham giam buoc uu tien toi khi chu
+// (ke ca alpha 0,9 khi disabled) dat >=4,5:1; nen goc von khong dat
+// (vd chu trang tren readoutOrange 2,0:1) thi di nguoc huong toi
+// khi dat, thay vi tra nguyen nen khong doc duoc nhu vong F. Chu
+// xam giua + alpha thap khong the dat 4,5 o bat ky nen nao thi tra
+// nen tuong phan cao nhat tim duoc.
 juce::Colour buttonStateBackground(juce::Colour bg, juce::Colour text,
                                    bool over, bool down, bool enabled);
 bool ctrlRepaintSelfTest(juce::String& log);

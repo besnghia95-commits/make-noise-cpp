@@ -78,6 +78,8 @@ struct GraphPaintState {
 inline juce::Rectangle<int> trimmedPlotArea(juce::Rectangle<int> frame,
         int left, int bottom, int top, int right) {
     if (frame.isEmpty()) return {frame.getX(), frame.getY(), 0, 0};
+    left=juce::jmax(0,left);right=juce::jmax(0,right);
+    top=juce::jmax(0,top);bottom=juce::jmax(0,bottom);
     const int w = frame.getWidth(), h = frame.getHeight();
     // Tong dai nhan toi da nua khung: khung hep plot con >= nua be
     // rong/cao thay vi 1px sat mep phai/duoi. Khung thuong (dai nhan
@@ -152,8 +154,9 @@ inline TfFrameAreas tfSlotAreas(juce::Rectangle<int> a,const bool show[3]){
  // linH=56 tren h=40 cho rest am -> phase/mag am, y tran khung).
  int h=a.getHeight(),gap=n>1?juce::jmin(6,h/(2*n)):0;
  int avail=h-gap*(n-1);
- int linH=show[0]?(avail<168?h*24/100
-   :juce::jlimit(0,avail,juce::jmax(juce::jmin(56,avail),h*24/100))):0;
+ int linH=show[0]?((!show[1]&&!show[2])?avail
+   :(avail<168?h*24/100
+   :juce::jlimit(0,avail,juce::jmax(juce::jmin(56,avail),h*24/100)))):0;
  if(show[0]&&(show[1]||show[2]))linH=juce::jmin(linH,avail);
  int rest=avail-linH;
  int phaseH=show[1]?(show[2]?rest*47/100:rest):0;
@@ -182,7 +185,8 @@ struct MainLayout {
 inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
                                     bool showCtrl, bool showTab, bool showCommand) {
     MainLayout L;
-    const int W = area.getWidth(), H = area.getHeight();
+    const int W = juce::jmax(0,area.getWidth()), H = juce::jmax(0,area.getHeight());
+    if(W==0||H==0){L.dataContentW=L.ctrlContentW=0;return L;}
     L.compactW = W < 760; L.compactH = H < 560;
     L.commandTwoRows = L.compactW;
     // Khung cuc nho: moi dai co theo H, tong menu+tab+command <= H,
@@ -329,9 +333,9 @@ inline double dbLabelStepDb(double span,int plotHeight,double baseStep){
  if(!std::isfinite(span)||span<=0||!std::isfinite(baseStep)||baseStep<=0)
   return 12.0;
  double step=baseStep;
- const int maxLabels=juce::jmax(2,plotHeight/26);
- while(span/step>maxLabels&&step<96.0)step*=2.0;
- return step;}
+ const int maxLabels=plotHeight<40?2:juce::jmax(2,plotHeight/26);
+ while(span/step>maxLabels&&step<span)step*=2.0;
+ return juce::jmin(step,span);}
 // Legend capture trong plot: rong/ so hang kep theo plot that, khong
 // tran mep phai/day o khung hep/thap (252px/6 hang co dinh cu tran).
 inline int captureLegendWidth(int plotWidth){
@@ -349,6 +353,244 @@ inline juce::Colour ensureContrastOnBlack(juce::Colour c,double minRatio){
   c=juce::Colour(mix(c.getRed()),mix(c.getGreen()),mix(c.getBlue()))
      .withAlpha(c.getAlpha()/255.0f);}
  return c;}
+// Vong G: be rong dai nhan truc trai that (trimmedPlotArea co dai
+// nhan o khung hep) — nhan 42/48px co dinh tran vao plot/ngoai khung.
+inline int axisLabelWidth(juce::Rectangle<int> frame,juce::Rectangle<int> plot){
+ return juce::jlimit(0,48,plot.getX()-frame.getX()-4);}
+// X nhan kep trong khung; khung hep hon nhan thi nhan co theo khung.
+inline int clampedLabelX(int frameX,int frameRight,int desiredX,int labelW){
+ labelW=juce::jmax(0,labelW);
+ return juce::jlimit(frameX,juce::jmax(frameX,frameRight-labelW),desiredX);}
+// Co font theo khung SPL/meters nho, san 9px de con doc duoc; khung
+// thuong giu nguyen co cu (scale=1).
+inline float scaledFontPx(float base,int availW,int needW,int availH,int needH){
+ if(!std::isfinite(base)||base<=0)return 9.0f;
+ double sc=1.0;
+ if(needW>0&&availW<needW)sc=std::min(sc,(double)juce::jmax(0,availW)/needW);
+ if(needH>0&&availH<needH)sc=std::min(sc,(double)juce::jmax(0,availH)/needH);
+ return (float)juce::jmax(9.0,std::min((double)base,base*sc));}
+// Nhan phu Magnitude (Group Delay/MTW/Coh) khong de nhau: be rong
+// con lai cho Group Delay khi nhan Coh chiem 230px ben phai.
+inline int groupDelayLabelWidth(int plotWidth,bool cohLabelShown){
+ return juce::jmax(0,plotWidth-138-(cohLabelShown?232:0));}
+// Vong H: nhan truc o mep tren/duoi plot (y-7/y-8) tran ra ngoai
+// frame khi plot sat mep; kep Y nhan trong frame, khung thuong
+// chi dich nhan dau/cuoi toi da 8px vao trong.
+inline int clampedLabelY(int frameY,int frameBottom,int desiredY,int labelH){
+ labelH=juce::jmax(0,labelH);
+ return juce::jlimit(frameY,juce::jmax(frameY,frameBottom-labelH),desiredY);}
+// Dai duoi plot (trimmedPlotArea co lai o khung thap) du cho 1 dong
+// nhan Hz/ms + tick chua; thieu thi an nhan so, luoi/tick van du.
+inline bool axisBottomStripFits(juce::Rectangle<int> frame,
+        juce::Rectangle<int> plot,int labelH){
+ return frame.getBottom()-plot.getBottom()>=labelH+4;}
+// Tam nhan Hz ke nhau (stride x octPx) phai cach >=30px moi khong
+// de chu; khung cuc hep an nhan so thay vi chong 31.5/250/2k len nhau.
+inline bool hzLabelsFit(double octPx,int stride){
+ return std::isfinite(octPx)&&stride>0&&octPx*stride>=30.0;}
+// Nang tuong phan tren nen bat ky (logo tren tab Sang/Toi): tron ve
+// trang neu nen toi, ve den neu nen sang, giu alpha. Mau da dat
+// nguong (skin Toi) giu nguyen tung byte.
+inline juce::Colour ensureContrastAgainst(juce::Colour c,juce::Colour bg,
+        double minRatio){
+ if(!std::isfinite(minRatio)||minRatio<=1.0)return c;
+ const bool towardWhite=tfColourContrastRatio(juce::Colours::white,bg)
+     >=tfColourContrastRatio(juce::Colours::black,bg);
+ for(int i=0;i<16&&tfColourContrastRatio(c,bg)<minRatio;++i){
+  auto mix=[towardWhite](int v){return (juce::uint8)std::lround(
+   towardWhite?v+(255-v)*0.22:v*0.78);};
+  c=juce::Colour(mix(c.getRed()),mix(c.getGreen()),mix(c.getBlue()))
+     .withAlpha(c.getAlpha()/255.0f);}
+ return c;}
+// Nhan Scope theo scopeVolt: volt lon bot thap phan de "-10.00"
+// khong bi cat trong dai truc 48px; volt nho giu 2 thap phan.
+inline int scopeVoltDecimals(double volt){
+ const double a=std::isfinite(volt)?std::abs(volt):1.0;
+ return a>=100.0?0:(a>=10.0?1:2);}
+// Font nhan Phase unwrap gia tri lon (-1234 do) trong dai truc hep:
+// co theo so ky tu uoc tinh, san 9px, khung thuong giu 12.5px.
+inline float axisValueFontPx(int axisW,double maxAbs){
+ if(!std::isfinite(maxAbs))maxAbs=180.0;
+ const int chars=(maxAbs>=10000.0?6:(maxAbs>=1000.0?5:4));
+ if(axisW>=chars*8)return 12.5f;
+ return (float)juce::jmax(9.0,juce::jmin(12.5,axisW/(double)chars*1.55));}
+// Dong SPL/meters chi ve khi con vua trong khung; khung cuc thap
+// bo dong duoi thay vi de len dong Cal/tran day cua so.
+inline bool textRowFits(int y,int rowH,int bottom){
+ return rowH>0&&y+rowH<=bottom;}
+inline int metersLabelY(int centreY,int centreBottom,int desiredY,int rowsH){
+ return juce::jlimit(centreY,juce::jmax(centreY,centreBottom-rowsH),desiredY);}
+// Locked Cursor can theo PLOT (sau dai truc), khong theo frame tho
+// (lech ~54px o RTA, ~52px o TF nhu ban cu).
+inline int lockedCursorX(juce::Rectangle<int> plot,double frac){
+ if(!std::isfinite(frac))frac=0.0;
+ return plot.getX()+(int)std::lround(
+  juce::jlimit(0.0,1.0,frac)*juce::jmax(0,plot.getWidth()));}
+
+// Vong I: legend Capture khong de nhan phu day plot (Group Delay/
+// MTW/Coh o bottom-24..-46): so hang legend tinh tren phan plot
+// con lai sau khi chua bottomReserve px o day.
+inline int captureLegendRowsBottom(int plotHeight,int topOffset,
+        int maxRows,int bottomReserve){
+ bottomReserve=juce::jmax(0,bottomReserve);
+ if(plotHeight<=topOffset+16+bottomReserve||maxRows<=0)return 0;
+ return juce::jlimit(0,maxRows,
+  (plotHeight-topOffset-4-bottomReserve)/17);}
+// Font nhan truc co theo dai nhan that + so ky tu dai nhat, san
+// 9px; dai qua hep (<5px/ky tu) an nhan thay vi ep chu khong doc.
+inline float axisTextFontPx(int axisW,int chars,float base){
+ if(!std::isfinite(base)||base<=0)base=12.5f;
+ chars=juce::jmax(1,chars);
+ if(axisW>=chars*8)return base;
+ return (float)juce::jmax(9.0,juce::jmin((double)base,
+  axisW/(double)chars*1.55));}
+inline bool axisLabelsFit(int axisW,int chars){
+ return axisW>=juce::jmax(1,chars)*5;}
+// Tieu de Scope theo be rong plot: 0 an, 1 ngan, 2 day du; khung
+// hep khong ep ngang cau dai thanh chu khong doc duoc.
+inline int scopeTitleMode(int plotWidth,int plotHeight){
+ if(plotWidth<180||plotHeight<28)return 0;
+ return plotWidth<360?1:2;}
+// Vong O: hint dam tieng Viet/chu hoa (TF, Pink, COH) rong hon uoc
+// 0,52*font cu: uoc 0,60*font cho hintFontPx/hintFitsFloorPx, va
+// paintGraphs do glyph + wrap theo tu that truoc khi ve (helper
+// hintGlyphFontPx trong .cpp) nen uoc nay chi la lop phong thu.
+inline constexpr double kHintCharWidthFactor=0.60;
+// Font hint wrap nhieu dong: co font toi khi so dong vua hop,
+// san 9px. Hint dai o khung hep khong bi ellipsis cat huong dan.
+inline float hintFontPx(float base,int textChars,int boxW,int boxH){
+ if(!std::isfinite(base)||base<=0)base=14.0f;
+ if(textChars<=0||boxW<=0||boxH<=0)return 9.0f;
+ float fs=base;
+ while(fs>9.0f){
+  const double charW=kHintCharWidthFactor*fs;
+  const int perLine=juce::jmax(1,(int)(boxW/charW));
+  const int lines=(textChars+perLine-1)/perLine;
+  if(lines*1.25*fs<=boxH)break;
+  fs-=0.5f;}
+ return fs;}
+// Cot RTA engine khong chon + song IR mo: alpha 0,55 cu cho mau
+// xanh 009b05/hong tren den chi 2,3-2,5:1; 0,72 dat >=3:1 moi mau
+// engine, van phan biet engine dang chon alpha 1,0.
+inline constexpr float kRtaNonSelectedAlpha=0.72f;
+// Meters chu dai: khung qua hep thi an thay vi ellipsis cat so dB.
+inline bool metersFitWidth(int centreWidth){return centreWidth>=180;}
+
+// Vong J: so ky tu nhan truc that theo gia tri (dau tru + chu so
+// nguyen + thap phan), khong uoc thieu lam nhan bi cat o dai hep.
+inline int axisValueChars(double maxAbs){
+ if(!std::isfinite(maxAbs))maxAbs=180.0;
+ const double a=std::abs(maxAbs);
+ const int digits=a>=10000.0?5:(a>=1000.0?4:(a>=100.0?3:(a>=10.0?2:1)));
+ return digits+1; // dau tru
+}
+inline int scopeVoltChars(double volt){
+ const double a=std::isfinite(volt)?std::abs(volt):1.0;
+ const int dec=scopeVoltDecimals(volt);
+ const int digits=a>=100.0?3:(a>=10.0?2:1);
+ return 1+digits+(dec>0?1+dec:0);
+}
+// Ten legend Capture cat theo be rong legend that (font san 9,5px,
+// uoc 0,52*font/ky tu) thay cat cung 36 ky tu roi ellipsis cat tiep
+// o legend hep; legend rong giu tran 36 nhu cu.
+inline int legendNameMaxChars(int legendWidth){
+ const int avail=juce::jmax(0,legendWidth-30); // so thu tu + swatch
+ return juce::jlimit(4,36,(int)(avail/(0.52*9.5)));
+}
+// Nhan don vi truc (Hz/ms o dai trai) chi ve khi nhan so dau tien
+// khong de len: don vi ket thuc o frameX+48, can khe 4px.
+inline bool axisUnitLabelFits(int frameX,int firstLabelX){
+ return firstLabelX>=frameX+52;
+}
+// Tieu de khung TF theo be rong o tieu de: >=300 day du (kem
+// Dinh/Coh), 120..299 ngan, hep hon an thay ellipsis cat so.
+inline int tfTitleMode(int titleWidth){
+ if(titleWidth<120)return 0;
+ return titleWidth<300?1:2;
+}
+// Be rong nhan phan xa theo do dai chu that, kep trong plot.
+inline int reflectionLabelWidth(int plotWidth,int textChars){
+ const int want=juce::jmax(120,textChars*6+12);
+ return juce::jlimit(0,190,juce::jmin(want,juce::jmax(0,plotWidth-8)));
+}
+// Font meters co theo dong dai nhat that (uoc 0,52*font/ky tu),
+// san 9px; khung rong giu font co so.
+inline float metersFontPx(float base,int availW,int longestChars){
+ if(!std::isfinite(base)||base<=0)base=13.5f;
+ if(availW<=0||longestChars<=0)return 9.0f;
+ const double fit=availW/(0.52*longestChars);
+ return (float)juce::jmax(9.0,juce::jmin((double)base,fit));
+}
+// Lech nhan chong hu: them nac x min hon (1/4,3/4,3/2 be rong nhan)
+// de tim o trong khong de legend/nhan khac o plot hep.
+inline int feedbackLabelOffsetCount(){return 11;}
+inline int feedbackLabelOffsetX(int idx,int labelW){
+ const int offs[11]={0,-labelW/4,labelW/4,-labelW/2,labelW/2,
+  -3*labelW/4,3*labelW/4,-labelW,labelW,-3*labelW/2,3*labelW/2};
+ return offs[juce::jlimit(0,10,idx)];
+}
+
+// Vong K: be rong nhan Locked Cursor kep theo PLOT that (khong theo
+// frame tho): plot hep hon 80px thi nhan co theo plot, khong tran
+// sang dai Coherence/ngoai khung.
+inline int lockedLabelWidth(int plotWidth){
+ return juce::jlimit(0,80,plotWidth);}
+// Font nhan chong hu theo be ngang chu do that o font 12: co toi
+// san 9px; san van khong vua thi tra 0 (an nhan, giu cot do/notch)
+// thay ellipsis cat Hz/notch/Q thanh so khac.
+inline float feedbackLabelFontPx(float textW12,int availW){
+ if(!std::isfinite(textW12)||textW12<=0||availW<=0)return 0.0f;
+ if(textW12<=(float)availW)return 12.0f;
+ const float fs=12.0f*(float)availW/textW12;
+ return fs>=9.0f?fs:0.0f;}
+// Nhan Impulse: 2 = day du (dinh/met/cuc/Coh), 1 = ngan (dinh/Coh),
+// 0 = an; uoc 0,52*9,5px/ky tu o font san, hop hep khong ellipsis
+// cat mat Coh% nhu CI200.
+inline int impulseLabelMode(int boxW,int fullChars,int shortChars){
+ const double per=0.52*9.5;
+ if(boxW-16>=fullChars*per)return 2;
+ if(boxW-16>=shortChars*per)return 1;
+ return 0;}
+// Dong Cal SPL: khung hep dung cau ngan (van du trang thai hieu
+// chuan/kenh/Cal) thay cau dai wrap tran chieu cao con lai.
+inline bool splCalShortText(int gaWidth){return gaWidth<340;}
+
+// Vong L: dong chu o font san 9px (uoc 0,52*font/ky tu) con vua be
+// rong that khong; khong vua thi an dong phu/nhan thay ellipsis cat
+// mat chu so (meters/Locked/Impulse dong phu) thanh so doc sai.
+inline bool textFitsFloorPx(int textChars,int availW){
+ return textChars>=0&&availW>0&&textChars*0.52*9.0<=availW;}
+inline bool metersRowFits(int textChars,int availW){
+ return textFitsFloorPx(textChars,availW);}
+inline bool lockedLabelFits(int textChars,int availW){
+ return textFitsFloorPx(textChars,availW);}
+inline bool impulseLab2Fits(int textChars,int labelW){
+ return textFitsFloorPx(textChars,labelW-16);}
+// Dong "+N Capture Spectrum/TF" o legend hep (<120px) rut gon
+// "+N Capture" de vua font san, khong ellipsis cat mat chu.
+inline bool capturePlusShortText(int legendWidth){
+ return legendWidth<120;}
+// Hint/Cal wrap nhieu dong: o font san 9px so dong uoc tinh phai
+// vua chieu cao hop, khong thi an thay wrap bi cat mat dong cuoi.
+inline bool hintFitsFloorPx(int textChars,int boxW,int boxH){
+ if(textChars<=0||boxW<=0||boxH<=0)return false;
+ const int perLine=juce::jmax(1,(int)(boxW/(kHintCharWidthFactor*9.0)));
+ const int lines=(textChars+perLine-1)/perLine;
+ return lines*1.25*9.0<=boxH;}
+
+// Vong M: nhan 1 dong co font toi san rieng (tieu de TF/Scope san
+// 10px, legend/phan xa san 9,5px, Coh san 10px) con vua be rong
+// that khong; khong vua thi an nhan thay ellipsis cat chu/so.
+inline bool fittedLabelFitsFloorPx(int textChars,int availW,float floorPx){
+ return textChars>=0&&availW>0&&std::isfinite(floorPx)&&floorPx>0
+  &&textChars*0.52*(double)floorPx<=availW;}
+
+// Vong N: nen den sau nhan/hint/legend alpha 0,88 (cu 0,72): tren
+// cot/trace sang nhat (trang/vang) nen tron con ~#1f1f1f thay
+// #474747, chu cam/vang/magenta/trang giu tuong phan >=4,5:1.
+// Khong doi mau chu/net trace Nguyen da chot.
+inline juce::Colour labelBackdropColour(){
+ return juce::Colours::black.withAlpha(0.88f);}
 
 // Sanitize ban sao state truoc khi ve (B-M13): moi truong so ngoai
 // mien/NaN/Inf ve mac dinh an toan, loai khung theo dung slot, so

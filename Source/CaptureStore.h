@@ -77,14 +77,28 @@ public:
     juce::String serializeSessionSzs() const;
     bool parseSessionSzs(const juce::String& text,
                          juce::String* error = nullptr);
-    // Lưu phiên atomic durable: khóa liên tiến trình theo đường dẫn
-    // (named mutex/flock, chờ 5 giây), validate snapshot, tmp duy
-    // nhất ghi + FlushFileBuffers, .bak nguyên tử đọc lại so byte,
-    // thay đích MoveFileExW WRITE_THROUGH (không khoảng trống mất
-    // file), đọc lại đích so byte. Phiên rỗng (header) nạp lại thành
-    // Data Bar rỗng. load: trần 64 MB kiểm trước khi đọc, UTF-8 chặt/
-    // UTF-16 BOM ghép surrogate, mất file chính thì khôi phục .bak
-    // có cảnh báo, file chính hỏng thì báo lỗi không tự nạp .bak.
+    // Lưu phiên atomic durable (chuỗi symlink/mọi thư mục tổ
+    // tiên link ghi vào đích thật, link còn nguyên, .bak cạnh
+    // đích thật, đích/.bak không phải file thường hoặc .bak
+    // hardlink trùng đích bị từ chối): khóa liên
+    // tiến trình theo đường dẫn đích chuẩn hoá (..///. cùng khóa,
+    // Windows bỏ chấm/trắng cuối thành phần, C: khác C:/)
+    // (named mutex hash đôi/flock, chờ 5 giây), validate cấu trúc +
+    // snapshot nạp lại đủ trace/điểm/tên/stamp/Mag/Hz/Phase/Coh/
+    // loại/màu/offset/ẩn/Delay và ≤64 MB, tmp duy nhất CREATE_NEW/
+    // O_EXCL (trùng tên mới thử tên khác, lỗi đĩa dừng ngay) ghi +
+    // flush/fsync, .bak nguyên tử đọc lại so byte, thay đích
+    // MoveFileExW WRITE_THROUGH/rename (không khoảng trống mất
+    // file), đọc lại đích so byte đúng kích thước ban đầu. Phiên
+    // rỗng (header) nạp lại thành Data Bar rỗng. load: đọc fd
+    // trần 64 MB chỉ file thường (POSIX O_NONBLOCK+fstat), UTF-8
+    // chặt/UTF-16 BOM ghép
+    // surrogate (C1/zero-width/tách dòng/bidi/BOM/format vô hình
+    // kể cả tag/shorthand/variation selector/noncharacter trên
+    // U+FFFF giữa chuỗi bị chặn; tên/stamp khoảng trắng Unicode
+    // chuẩn hoá thành trắng thường), mất
+    // file chính thì khôi phục .bak có cảnh báo (không leo thang
+    // .bak.bak), file chính hỏng thì báo lỗi không tự nạp .bak.
     bool saveSessionSzsAtomic(const juce::File& file,
                               juce::String* error = nullptr) const;
     bool loadSessionSzsFile(const juce::File& file,
@@ -97,9 +111,14 @@ public:
     bool parseTraceFile(const juce::String& text, int expectedKind,
                         juce::String* error = nullptr);
     // CSV trace đúng dạng Main export: "# tên" + Hz,Magnitude_dB,
-    // Phase_deg,Coherence; NaN ghi ô rỗng. Nạp thêm từng khối trace,
-    // nhận cả CSV Excel vi-VN (';' + thập phân phẩy), khối quá 32
-    // bỏ cả dữ liệu không gộp vào khối cuối.
+    // Phase_deg,Coherence; NaN/Mag ngoài dải ghi ô rỗng giữ điểm.
+    // Nạp thêm từng khối trace, nhận cả CSV Excel vi-VN (';' ngoài
+    // ngoặc kép + thập phân phẩy/nhóm nghìn 1.000,5, trường ngoặc
+    // kép chứa dấu phân cách/"" thoát, dấu trừ/khoảng trắng
+    // Unicode trong số; ';' trong ngoặc của CSV dấu phẩy không
+    // đổi loại), khối quá 32 bỏ cả dữ liệu không gộp vào khối
+    // cuối, header cột (kể cả bọc ngoặc kép Excel/đệm khoảng
+    // trắng Unicode) sau dữ liệu mở khối mới không tên.
     juce::String serializeTraceCsv(int index) const;
     bool parseTraceCsv(const juce::String& text, int kind,
                        juce::String* error = nullptr);

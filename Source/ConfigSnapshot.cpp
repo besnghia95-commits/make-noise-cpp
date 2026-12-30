@@ -9,9 +9,19 @@
  #include <windows.h>
 #endif
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cerrno>
+#include <cstdio>
+#if !defined(_WIN32)
+ #include <fcntl.h>
+ #include <sys/file.h>
+ #include <sys/stat.h>
+ #include <unistd.h>
+#endif
 #include <initializer_list>
 #include <map>
+#include <memory>
 #include <vector>
 
 // importLegacyCfgV0630: than that theo header cay e0d7d496... (Noise
@@ -35,13 +45,24 @@ namespace {
 // that, khong chi flush buffer cua stream); ngoai Windows dung JUCE
 // replaceWithText nhu cu. Loi giua chung: file dich co the do dang,
 // nen chi goi tren file tam roi thay nguyen tu sang dich that.
-bool writeBytesDurable(const juce::File& file, const void* data,
-                       size_t bytes) {
+// Phan biet trung ten tam (thu ten khac) voi loi ghi that (dia day/
+// quyen: thu lai 8 lan chi de lai 8 tmp do dang). Ghi loi sau khi
+// CREATE_NEW thanh cong thi xoa dung tmp minh vua tao; tmp instance
+// khac (CREATE_NEW that bai vi da co) khong bao gio bi xoa.
+enum class WriteResult { ok, exists, failed };
+WriteResult writeBytesDurable(const juce::File& file, const void* data,
+                              size_t bytes, bool createNew = false) {
 #if defined(_WIN32)
     HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
-                           GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           GENERIC_WRITE, 0, nullptr,
+                           createNew ? CREATE_NEW : CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        return createNew && (err == ERROR_FILE_EXISTS
+                             || err == ERROR_ALREADY_EXISTS)
+                   ? WriteResult::exists : WriteResult::failed;
+    }
     const auto* p = static_cast<const unsigned char*>(data);
     size_t left = bytes;
     bool ok = true;
@@ -53,32 +74,57 @@ bool writeBytesDurable(const juce::File& file, const void* data,
     }
     if (ok) ok = FlushFileBuffers(h) != FALSE;
     ok = (CloseHandle(h) != FALSE) && ok;
-    return ok;
+    if (!ok && createNew)
+        DeleteFileW(file.getFullPathName().toWideCharPointer());
+    return ok ? WriteResult::ok : WriteResult::failed;
 #else
-    juce::MemoryBlock block(data, bytes);
-    return file.replaceWithData(block.getData(), block.getSize());
+    const auto pathUtf8 = file.getFullPathName().toUTF8();
+    const int fd = ::open(pathUtf8.getAddress(),
+                          O_CREAT | O_WRONLY | (createNew ? O_EXCL : O_TRUNC),
+                          0600);
+    if (fd < 0)
+        return createNew && errno == EEXIST ? WriteResult::exists
+                                            : WriteResult::failed;
+    const auto* p = static_cast<const unsigned char*>(data);
+    size_t left = bytes;
+    bool ok = true;
+    while (ok && left > 0) {
+        const ssize_t done = ::write(fd, p, left);
+        if (done < 0 && errno == EINTR) continue;
+        ok = done > 0;
+        if (ok) { p += (size_t) done; left -= (size_t) done; }
+    }
+    if (ok) ok = ::fsync(fd) == 0;
+    ok = (::close(fd) == 0) && ok;
+    if (!ok && createNew) ::unlink(pathUtf8.getAddress());
+    return ok ? WriteResult::ok : WriteResult::failed;
 #endif
 }
-bool writeTextDurable(const juce::File& file, const juce::String& text) {
+WriteResult writeTextDurable(const juce::File& file, const juce::String& text,
+                             bool createNew = false) {
     const auto utf8 = text.toUTF8();
     return writeBytesDurable(file, utf8.getAddress(),
-                             utf8.sizeInBytes() - 1);
+                             utf8.sizeInBytes() - 1, createNew);
 }
 // Thay dich bang file tam nguyen tu: Windows MoveFileExW
 // REPLACE_EXISTING|WRITE_THROUGH (metadata thay doi ghi thang xuong
 // dia); dich dang bi khoa chia se thi thu lai vai lan ngan roi bao
 // loi, khong xoa dich truoc de tranh khoang trong mat file. Ngoai
 // Windows: moveFileTo cua JUCE nhu cu.
-bool replaceFileDurable(const juce::File& tmp, const juce::File& dest) {
+bool replaceFileDurable(const juce::File& tmp, const juce::File& dest,
+                        bool noReplace = false) {
 #if defined(_WIN32)
     for (int attempt = 0; attempt < 6; ++attempt) {
         if (MoveFileExW(tmp.getFullPathName().toWideCharPointer(),
                         dest.getFullPathName().toWideCharPointer(),
-                        MOVEFILE_REPLACE_EXISTING
+                        (noReplace ? 0 : MOVEFILE_REPLACE_EXISTING)
                             | MOVEFILE_WRITE_THROUGH)
             != FALSE)
             return true;
         const DWORD err = GetLastError();
+        if (noReplace && (err == ERROR_FILE_EXISTS
+                          || err == ERROR_ALREADY_EXISTS))
+            return false;
         if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED
             && err != ERROR_LOCK_VIOLATION)
             return false;
@@ -86,9 +132,109 @@ bool replaceFileDurable(const juce::File& tmp, const juce::File& dest) {
     }
     return false;
 #else
-    return tmp.moveFileTo(dest);
+    const auto tmpUtf8 = tmp.getFullPathName().toUTF8();
+    const auto destUtf8 = dest.getFullPathName().toUTF8();
+    if (noReplace) {
+        // link() that bai neu dich vua xuat hien: khong co khoang
+        // trong kiem-tra-roi-ghi-de nhu exists()+moveFileTo.
+        if (::link(tmpUtf8.getAddress(), destUtf8.getAddress()) != 0)
+            return false;
+        // Dich da dung noi dung sau link: unlink tmp loi chi de lai
+        // tmp mo coi (don sau 1 ngay), khong bao that bai oan khien
+        // nguoi goi tuong chua di tru/sao luu duoc.
+        ::unlink(tmpUtf8.getAddress());
+        return true;
+    }
+    return ::rename(tmpUtf8.getAddress(), destUtf8.getAddress()) == 0;
 #endif
 }
+juce::String truncatedFileName(const juce::String& name, int maxBytes);
+juce::String normalizedPathKey(const juce::File& file);
+// Khoa lien tien trinh theo duong dan file dich: hai instance cung
+// luu hai o khac nhau khong ghi de mat cap nhat cua nhau (load-sua-
+// ghi khong nguyen tu neu khong khoa). Windows named mutex, POSIX
+// flock file .lock canh dich. Cho toi 5 giay roi bao loi, khong
+// ghi de mu. Khoa chi giu trong saveSlot/di tru, load khong khoa
+// vi thay file nguyen tu.
+class ConfigFileLock {
+public:
+    explicit ConfigFileLock(const juce::File& dest) {
+#if defined(_WIN32)
+        const auto path = normalizedPathKey(dest);
+        // Hai hash doc lap (xuoi/nguoc): trung ca hai moi khoa oan
+        // hai file khac nhau, mot hash 64-bit van co the trung.
+        unsigned long long hash = 1469598103934665603ull;
+        unsigned long long hashRev = 1099511628211ull;
+        for (auto c : path) {
+            hash ^= (unsigned long long) (unsigned int) c;
+            hash *= 1099511628211ull;
+        }
+        for (int i = path.length() - 1; i >= 0; --i) {
+            hashRev ^= (unsigned long long) (unsigned int) path[i];
+            hashRev *= 1469598103934665603ull;
+        }
+        const auto name = "Local\\MakeNoiseConfig-"
+                          + juce::String::toHexString((long long) hash)
+                          + "-"
+                          + juce::String::toHexString((long long) hashRev);
+        handle_ = CreateMutexW(nullptr, FALSE, name.toWideCharPointer());
+        if (handle_ != nullptr) {
+            const DWORD wait = WaitForSingleObject(handle_, 5000);
+            locked_ = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+        }
+#else
+        auto parent = dest.getParentDirectory();
+        if (!parent.isDirectory()) parent.createDirectory();
+        // Ten dich gan tran 255 byte cong ".lock" vuot tran thanh
+        // phan thi khoa POSIX that bai mai du dich hop le (vong J
+        // chi cat tmp/.bak/corrupt). Cat goc 200 byte nhu .bak;
+        // ten thuong configs.json khong doi, hai ten dai chung
+        // tien to 200 byte chi khoa chung an toan hon.
+        const auto lockPath = dest.getParentDirectory()
+            .getChildFile(truncatedFileName(dest.getFileName(), 200)
+                          + ".lock")
+            .getFullPathName();
+        const auto lockUtf8 = lockPath.toUTF8();
+        // O_NOFOLLOW: .lock la symlink thi khong flock sang file
+        // khac (hai dich khac nhau co the bi khoa chung/keo khoa
+        // sang noi khac); khoa that bai ro thay vi khoa nham.
+        fd_ = ::open(lockUtf8.getAddress(),
+                     O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+        if (fd_ >= 0) {
+            struct stat st {};
+            if (::fstat(fd_, &st) != 0 || !S_ISREG(st.st_mode)) {
+                ::close(fd_);
+                fd_ = -1;
+            }
+        }
+        if (fd_ >= 0) {
+            for (int i = 0; i < 250 && !locked_; ++i) {
+                locked_ = ::flock(fd_, LOCK_EX | LOCK_NB) == 0;
+                if (!locked_) juce::Thread::sleep(20);
+            }
+        }
+#endif
+    }
+    ~ConfigFileLock() {
+#if defined(_WIN32)
+        if (locked_) ReleaseMutex(handle_);
+        if (handle_ != nullptr) CloseHandle(handle_);
+#else
+        if (locked_) ::flock(fd_, LOCK_UN);
+        if (fd_ >= 0) ::close(fd_);
+#endif
+    }
+    ConfigFileLock(const ConfigFileLock&) = delete;
+    ConfigFileLock& operator=(const ConfigFileLock&) = delete;
+    bool locked() const { return locked_; }
+private:
+    bool locked_ = false;
+#if defined(_WIN32)
+    HANDLE handle_ = nullptr;
+#else
+    int fd_ = -1;
+#endif
+};
 // Flush thu muc chua file (best-effort): Windows mo thu muc bang
 // FILE_FLAG_BACKUP_SEMANTICS roi FlushFileBuffers; loi o day khong
 // lam hong lan luu da thay file + doc lai khop.
@@ -103,53 +249,639 @@ void flushParentDirectory(const juce::File& file) {
         CloseHandle(h);
     }
 #else
-    juce::ignoreUnused(file);
+    const auto dirUtf8 = file.getParentDirectory().getFullPathName().toUTF8();
+    const int fd = ::open(dirUtf8.getAddress(), O_RDONLY);
+    if (fd >= 0) { ::fsync(fd); ::close(fd); }
 #endif
 }
+// Cat ten file theo byte UTF-8 khong dut ky tu: ten dich gan tran
+// 255 byte ma cong them hau to tmp/.bak/corrupt se vuot tran thanh
+// phan, ghi tmp that bai mai du dich hop le. Ten thuong
+// (configs.json) khong doi.
+juce::String truncatedFileName(const juce::String& name, int maxBytes) {
+    const auto utf8 = name.toUTF8();
+    const int bytes = (int) utf8.sizeInBytes() - 1;
+    if (bytes <= maxBytes) return name;
+    int cut = maxBytes;
+    const auto* p = (const unsigned char*) utf8.getAddress();
+    while (cut > 0 && (p[cut] & 0xc0) == 0x80) --cut;
+    return juce::String::fromUTF8(p, cut);
+}
 juce::File uniqueSiblingTmp(const juce::File& dest, const char* tag) {
+    static std::atomic<unsigned int> counter { 0 };
+#if defined(_WIN32)
+    const auto pid = (long long) GetCurrentProcessId();
+#else
+    const auto pid = (long long) ::getpid();
+#endif
     return dest.getSiblingFile(
-        dest.getFileName() + "." + tag + "-"
+        truncatedFileName(dest.getFileName(), 80) + "." + tag + "-"
         + juce::String(juce::Time::currentTimeMillis()) + "-"
+        + juce::String(pid) + "-"
+        + juce::String(counter.fetch_add(1)) + "-"
         + juce::String(juce::Random().nextInt(1000000000)) + ".tmp");
+}
+// Doc configs thanh text co tran kich thuoc + giai ma BOM: file
+// 9 o that chi vai chuc KB, tran 4 MiB chan file hong/khong lo
+// lam JSON parse nghen bo nho. Notepad/PowerShell 5.1 luu UTF-16LE
+// BOM van doc duoc; NUL/nhi phan bi chan ro.
+constexpr long long maxConfigBytes = 4 * 1024 * 1024;
+// Doc file co tran that su: doc tung doan toi da cap+1 byte, file
+// lon len giua luc kiem tra kich thuoc va doc cung khong nap het
+// vao RAM. Dung cho configs (4 MiB) va sao chep .bak/corrupt/di tru
+// (64 MiB: ban hong khong lo thi bao loi giu nguyen goc, khong doc mu).
+bool readFileBytesCapped(const juce::File& file, long long cap,
+                         juce::MemoryBlock& bytes) {
+    bytes.reset();
+#if !defined(_WIN32)
+    // Mo fd O_NONBLOCK roi fstat tren chinh fd: stat truoc roi mo
+    // sau co khe file thuong bi thay bang FIFO giua hai buoc lam mo
+    // doc treo cho nguoi ghi. Chi doc file thuong, tong dai lay tu
+    // fstat de phat hien cat ngan giua luc doc.
+    {
+        const auto pathUtf8 = file.getFullPathName().toUTF8();
+        const int fd = ::open(pathUtf8.getAddress(),
+                              O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return false;
+        struct stat st {};
+        bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode)
+                  && (long long) st.st_size <= cap;
+        unsigned char chunk[65536];
+        while (ok) {
+            const ssize_t done = ::read(fd, chunk, sizeof(chunk));
+            if (done < 0 && errno == EINTR) continue;
+            if (done < 0) { ok = false; break; }
+            if (done == 0) break;
+            if ((long long) bytes.getSize() + done > cap) {
+                ok = false;
+                break;
+            }
+            bytes.append(chunk, (size_t) done);
+        }
+        ::close(fd);
+        return ok && (long long) bytes.getSize() == (long long) st.st_size;
+    }
+#endif
+    if (file.getSize() > cap) return false;
+    auto stream = file.createInputStream();
+    if (stream == nullptr || stream->failedToOpen()) return false;
+    // Tong dai luc mo: file bi cat ngan tai cho giua luc doc thi
+    // read tra 0 som, khong chap nhan ban cut lam ban day du.
+    const long long total = stream->getTotalLength();
+    if (total > cap) return false;
+    unsigned char chunk[65536];
+    while (!stream->isExhausted()) {
+        const int done = stream->read(chunk, (int) sizeof(chunk));
+        if (done < 0) return false;
+        if (done == 0) break;
+        if ((long long) bytes.getSize() + done > cap) return false;
+        bytes.append(chunk, (size_t) done);
+    }
+    return total < 0 || (long long) bytes.getSize() == total;
+}
+// Ghep codepoint bang UTF-8 tu ma hoa: juce_wchar tren Windows la
+// wchar_t 16-bit, cast cp > U+FFFF se cat mat phan cao (emoji trong
+// ten o/ten thiet bi thanh ky tu khac im lang).
+void appendCodePointUtf8(juce::String& out, unsigned int cp) {
+    char buf[4];
+    int len = 0;
+    if (cp < 0x80) {
+        buf[len++] = (char) cp;
+    } else if (cp < 0x800) {
+        buf[len++] = (char) (0xc0 | (cp >> 6));
+        buf[len++] = (char) (0x80 | (cp & 0x3f));
+    } else if (cp < 0x10000) {
+        buf[len++] = (char) (0xe0 | (cp >> 12));
+        buf[len++] = (char) (0x80 | ((cp >> 6) & 0x3f));
+        buf[len++] = (char) (0x80 | (cp & 0x3f));
+    } else {
+        buf[len++] = (char) (0xf0 | (cp >> 18));
+        buf[len++] = (char) (0x80 | ((cp >> 12) & 0x3f));
+        buf[len++] = (char) (0x80 | ((cp >> 6) & 0x3f));
+        buf[len++] = (char) (0x80 | (cp & 0x3f));
+    }
+    out += juce::String::fromUTF8(buf, len);
+}
+bool decodeUtf8Strict(const unsigned char* p, size_t n, juce::String& text) {
+    juce::String out;
+    size_t i = 0;
+    if (n >= 3 && p[0] == 0xef && p[1] == 0xbb && p[2] == 0xbf) i = 3;
+    while (i < n) {
+        const unsigned char c = p[i];
+        unsigned int cp = 0;
+        size_t len = 0;
+        if (c < 0x80) { cp = c; len = 1; }
+        else if ((c & 0xe0) == 0xc0) { cp = c & 0x1f; len = 2; }
+        else if ((c & 0xf0) == 0xe0) { cp = c & 0x0f; len = 3; }
+        else if ((c & 0xf8) == 0xf0) { cp = c & 0x07; len = 4; }
+        else return false;
+        if (i + len > n) return false;
+        for (size_t k = 1; k < len; ++k) {
+            if ((p[i + k] & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (p[i + k] & 0x3f);
+        }
+        const unsigned int minCp = len == 1 ? 0 : len == 2 ? 0x80
+                                   : len == 3 ? 0x800 : 0x10000;
+        if (cp == 0 || cp < minCp || cp > 0x10ffff
+            || (cp >= 0xd800 && cp <= 0xdfff))
+            return false;
+        appendCodePointUtf8(out, cp);
+        i += len;
+    }
+    text = out;
+    return true;
+}
+bool readConfigText(const juce::File& file, juce::String& text) {
+    text = {};
+    juce::MemoryBlock bytes;
+    if (!readFileBytesCapped(file, maxConfigBytes, bytes)) return false;
+    const auto* p = static_cast<const unsigned char*>(bytes.getData());
+    const size_t n = bytes.getSize();
+    if (n >= 2 && ((p[0] == 0xff && p[1] == 0xfe)
+                   || (p[0] == 0xfe && p[1] == 0xff))) {
+        const bool littleEndian = p[0] == 0xff;
+        if ((n % 2) != 0) return false;
+        auto unit = [&](size_t at) {
+            return littleEndian
+                ? (unsigned int) (p[at] | (p[at + 1] << 8))
+                : (unsigned int) ((p[at] << 8) | p[at + 1]);
+        };
+        juce::String out;
+        for (size_t i = 2; i + 1 < n; i += 2) {
+            unsigned int cp = unit(i);
+            if (cp == 0) return false;
+            if (cp >= 0xd800 && cp <= 0xdbff) {
+                if (i + 3 >= n) return false; // surrogate cao le cuoi file
+                const unsigned int lo = unit(i + 2);
+                if (lo < 0xdc00 || lo > 0xdfff) return false;
+                cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+                i += 2;
+            } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+                return false; // surrogate thap le
+            }
+            appendCodePointUtf8(out, cp);
+        }
+        text = out;
+        return true;
+    }
+    return decodeUtf8Strict(p, n, text);
+}
+// Quet hinh dang JSON truoc khi parse: JUCE JSON::parse de quy theo
+// do long (file 4 MiB toan "[[[[" lam tran stack) va khong bao du
+// lieu thua sau object goc (ban tot + rac phia sau nap nhu tot, lan
+// luu sau ghi de mat rac ma khong sao luu corrupt). Tran long 64
+// (snapshot that long ~4), sau object goc chi duoc khoang trang.
+bool jsonTextShapeOk(const juce::String& text) {
+    const auto utf8 = text.toUTF8();
+    const auto* p = (const unsigned char*) utf8.getAddress();
+    const size_t n = utf8.sizeInBytes() - 1;
+    size_t i = 0;
+    auto skipWs = [&]() {
+        while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r'
+                         || p[i] == '\n'))
+            ++i;
+    };
+    skipWs();
+    if (i >= n || p[i] != '{') return false;
+    int depth = 0;
+    bool inString = false;
+    for (; i < n; ++i) {
+        const unsigned char c = p[i];
+        if (inString) {
+            if (c == '\\') { ++i; continue; }
+            if (c == '"') inString = false;
+            continue;
+        }
+        if (c == '"') { inString = true; continue; }
+        if (c == '{' || c == '[') {
+            if (++depth > 64) return false;
+        } else if (c == '}' || c == ']') {
+            if (--depth == 0) {
+                ++i;
+                skipWs();
+                return i >= n;
+            }
+            if (depth < 0) return false;
+        }
+    }
+    return false; // chua dong object goc / chuoi chua ket thuc
+}
+// Dich ghi that khi file la symlink: thay file nguyen tu tren duong
+// dan link se thay ca link bang file thuong (POSIX rename/Windows
+// MoveFileEx), dich link giu ban cu va link bi pha im lang. Ghi vao
+// dich link thi link con nguyen, ca link hong (dich chua co) cung
+// tao duoc file dich thay vi bao loi mai.
+juce::File effectiveDestFile(const juce::File& file) {
+    // Giai chuoi symlink cua chinh file va cua MOI thu muc to tien
+    // (link -> link -> dich, linkDir/sub/configs.json): khoa/tmp/
+    // .bak canh dich that, hai duong dan qua link khac nhau toi
+    // cung dich chung khoa. Vong J chi giai thu muc cha truc tiep,
+    // to tien xa hon la link thi khoa/tmp van o phia link. Vong M:
+    // tran 40 buoc (chuoi link dai hop le khong bi cat o 8) kem nho
+    // duong da qua de dung ngay khi gap vong lap link.
+    auto result = file;
+    std::vector<juce::String> visited;
+    for (int hop = 0; hop < 40; ++hop) {
+        const auto key = normalizedPathKey(result);
+        if (std::find(visited.begin(), visited.end(), key)
+            != visited.end())
+            break; // vong lap link: pathExistsNonRegular tu choi
+        visited.push_back(key);
+        if (result.isSymbolicLink()) {
+            const auto target = result.getLinkedTarget();
+            if (target.getFullPathName().isEmpty()
+                || target == result)
+                break;
+            result = target;
+            continue;
+        }
+        bool resolved = false;
+        for (auto ancestor = result.getParentDirectory();
+             ancestor.getFullPathName().isNotEmpty();
+             ancestor = ancestor.getParentDirectory()) {
+            if (!ancestor.isSymbolicLink()) {
+                if (ancestor.getParentDirectory() == ancestor) break;
+                continue;
+            }
+            const auto target = ancestor.getLinkedTarget();
+            if (target.getFullPathName().isEmpty()
+                || target == ancestor)
+                break;
+            // Ghep lai phan duoi to tien link bang ten tung cap,
+            // khong cat chuoi duong dan (dau phan cach/khac hoa
+            // thuong tren Windows de cat nham).
+            std::vector<juce::String> tail;
+            for (auto cur = result; cur != ancestor;
+                 cur = cur.getParentDirectory())
+                tail.push_back(cur.getFileName());
+            auto rebuilt = target;
+            for (int i = (int) tail.size() - 1; i >= 0; --i)
+                rebuilt = rebuilt.getChildFile(tail[(size_t) i]);
+            if (rebuilt == result) break;
+            result = rebuilt;
+            resolved = true;
+            break;
+        }
+        if (!resolved) break;
+    }
+    return result;
+}
+// Hai duong dan cung mot file that sau khi giai link: .bak/corrupt
+// la symlink tro ve chinh dich thi "ban sao luu" chi la alias cua
+// dich, ghi de dich xong ban sao cung thanh ban moi, ban cu mat
+// im lang du da bao sao luu xong.
+// Chuan hoa duong dan theo tu vung de so/khoa: gop dau phan cach
+// trung, bo thanh phan ".", giai ".." bang cach bo thanh phan truoc
+// (khong vuot goc o dia/goc tuyet doi; ".." dan dau duong tuong doi
+// giu nguyen). Duong dir/sub/../configs.json va dir/configs.json
+// cung khoa mutex Windows va cung mot file khi so alias; vong K so
+// chuoi tho nen hai duong nay khac khoa, hai instance luu song song
+// ghi de mat o cua nhau. Khong giai 8.3/subst (can API he thong).
+juce::String normalizedPathKey(const juce::File& file) {
+    auto p = file.getFullPathName().replaceCharacter('\\', '/');
+    const bool absolute = p.startsWithChar('/');
+    const bool unc = p.startsWith("//");
+    const bool drive = p.length() >= 2 && p[1] == ':';
+    const bool driveRooted = drive && p.length() >= 3 && p[2] == '/';
+    const bool driveRelative = drive && !driveRooted;
+    // Vong M: goc khong duoc bi ".." vuot qua gom server+share cua
+    // UNC (//srv/share/../x van trong share) va o dia; duong
+    // drive-relative C:foo khac C:/foo nen khoa giu dau "." rieng.
+    const int rootParts = unc ? 2 : (drive ? 1 : 0);
+    const bool rooted = absolute || driveRooted;
+    juce::StringArray parts;
+    for (auto part : juce::StringArray::fromTokens(p, "/", "")) {
+        if (part.isEmpty() || part == ".") continue;
+#if defined(_WIN32)
+        // Win32 bo dau cham/trang cuoi moi thanh phan: configs.json.
+        // va configs.json cung mot file, khoa phai cung mot.
+        if (part != ".." && !(parts.isEmpty() && drive))
+            while (part.length() > 1
+                   && (part.endsWithChar('.') || part.endsWithChar(' ')))
+                part = part.dropLastCharacters(1);
+#endif
+        if (part == "..") {
+            if (parts.size() > rootParts
+                && parts[parts.size() - 1] != "..")
+                parts.remove(parts.size() - 1);
+            else if (!rooted)
+                parts.add(part);
+            continue;
+        }
+        parts.add(part);
+    }
+    auto key = parts.joinIntoString("/");
+    if (unc) key = "//" + key;
+    else if (absolute) key = "/" + key;
+    else if (driveRelative && parts.size() >= 1)
+        key = parts[0] + "/./"
+              + juce::StringArray(parts).joinIntoString("/").fromFirstOccurrenceOf("/", false, false);
+
+#if defined(_WIN32)
+    key = key.replaceCharacter('/', '\\').toLowerCase();
+#endif
+    return key;
+}
+// Cung mot file that qua hardlink (hai ten, mot inode/file index):
+// .bak/corrupt hardlink ve dich khong phai ban sao doc lap du duong
+// dan khac nhau, vong K chi thay alias qua symlink. Kieu Capture L.
+bool sameFileIdentity(const juce::File& a, const juce::File& b) {
+#if defined(_WIN32)
+    auto identityOf = [](const juce::File& f, unsigned long long& vol,
+                         unsigned long long& index) {
+        HANDLE h = CreateFileW(f.getFullPathName().toWideCharPointer(),
+                               0, FILE_SHARE_READ | FILE_SHARE_WRITE
+                                   | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info {};
+        const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+        CloseHandle(h);
+        if (!ok) return false;
+        vol = info.dwVolumeSerialNumber;
+        index = ((unsigned long long) info.nFileIndexHigh << 32)
+            | info.nFileIndexLow;
+        return true;
+    };
+    unsigned long long volA = 0, idxA = 0, volB = 0, idxB = 0;
+    // Vong M: file index 0 khong phai danh tinh that.
+    return identityOf(a, volA, idxA) && identityOf(b, volB, idxB)
+        && volA == volB && idxA != 0 && idxA == idxB;
+#else
+    struct stat sa {}, sb {};
+    return ::stat(a.getFullPathName().toUTF8().getAddress(), &sa) == 0
+        && ::stat(b.getFullPathName().toUTF8().getAddress(), &sb) == 0
+        && sa.st_dev == sb.st_dev && sa.st_ino != 0
+        && sa.st_ino == sb.st_ino;
+#endif
+}
+bool sameEffectivePath(const juce::File& a, const juce::File& b) {
+    const auto ea = effectiveDestFile(a);
+    const auto eb = effectiveDestFile(b);
+    return normalizedPathKey(ea) == normalizedPathKey(eb)
+           || sameFileIdentity(ea, eb);
+}
+// Dich ton tai nhung khong phai file thuong/thu muc (FIFO/thiet bi/
+// reparse chua giai duoc): thay file nguyen tu se thay ca node do
+// bang file thuong im lang, phai tu choi ro.
+bool pathExistsNonRegular(const juce::File& file) {
+#if defined(_WIN32)
+    const DWORD attrs = GetFileAttributesW(
+        file.getFullPathName().toWideCharPointer());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+    return (attrs & (FILE_ATTRIBUTE_DEVICE
+                     | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
+#else
+    struct stat st {};
+    if (::stat(file.getFullPathName().toUTF8().getAddress(), &st) != 0) {
+        // Vong M: symlink vong lap sau khi giai link van la duong
+        // khong thuong, khong ghi de pha link.
+        struct stat lst {};
+        return ::lstat(file.getFullPathName().toUTF8().getAddress(),
+                       &lst) == 0
+               && S_ISLNK(lst.st_mode);
+    }
+    return !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
+#endif
+}
+// Ten file corrupt suy tu ten dich: configs.json ->
+// configs.corrupt.json nhu cu, store ten khac khong dung chung mot
+// file corrupt voi store khac cung thu muc. Ten dai bi cat de
+// khong vuot tran 255 byte khi cong hau to.
+juce::String corruptSiblingName(const juce::File& file) {
+    return truncatedFileName(file.getFileNameWithoutExtension(), 190)
+           + ".corrupt"
+           + truncatedFileName(file.getFileExtension(), 16);
+}
+juce::String bakSiblingName(const juce::File& file) {
+    return truncatedFileName(file.getFileName(), 200) + ".bak";
+}
+// Don file tam mo coi qua 1 ngay cua chinh dich nay (instance chet
+// giua luu): chi xoa mau <ten dich>.*.tmp duoi khoa lien tien
+// trinh, khong dung *.tmp cua ung dung khac.
+void pruneStaleTmp(const juce::File& dest) {
+    const auto cutoff = juce::Time::getCurrentTime()
+                        - juce::RelativeTime::days(1);
+    // Loc tien to bang tay thay wildcard theo ten dich: ten file chua
+    // ky tu wildcard khong quet nham, va tmp cua ban sao corrupt/
+    // corrupt-<thoi gian> (khong bat dau bang ten dich) cung duoc don.
+    const juce::String prefixes[] = {
+        dest.getFileName() + ".",
+        truncatedFileName(dest.getFileName(), 80) + ".",
+        corruptSiblingName(dest) + ".",
+        truncatedFileName(corruptSiblingName(dest), 80) + ".",
+        dest.getFileNameWithoutExtension() + ".corrupt-",
+        truncatedFileName(dest.getFileNameWithoutExtension(), 80)
+            + ".corrupt-",
+    };
+    // Vong M: quet theo mau tien to cua minh thay "*.tmp" toan thu
+    // muc, tmp la dung truoc khong che tmp cua minh khoi tran 4096.
+    const juce::String patterns[] = {
+        truncatedFileName(dest.getFileName(), 80) + ".*.tmp",
+        truncatedFileName(corruptSiblingName(dest), 80) + ".*.tmp",
+        dest.getFileNameWithoutExtension() + ".corrupt-*.tmp",
+        truncatedFileName(dest.getFileNameWithoutExtension(), 80)
+            + ".corrupt-*.tmp",
+    };
+    int scanned = 0;
+    std::vector<juce::String> seen;
+    for (auto& pattern : patterns) {
+        for (auto f : dest.getParentDirectory().findChildFiles(
+                 juce::File::findFiles, false, pattern)) {
+            if (++scanned > 4096) break;
+            const auto seenKey = normalizedPathKey(f);
+            if (std::find(seen.begin(), seen.end(), seenKey)
+                != seen.end())
+                continue;
+            seen.push_back(seenKey);
+            const auto name = f.getFileName();
+            bool ours = false;
+            for (auto& prefix : prefixes)
+                ours = ours || name.startsWithIgnoreCase(prefix);
+            if (ours && f.getLastModificationTime() < cutoff)
+                f.deleteFile();
+        }
+        if (scanned > 4096) break;
+    }
 }
 // Sao chep nguyen byte src -> dest an toan: ghi tam duy nhat cung
 // thu muc + flush + thay nguyen tu + doc lai so byte; loi thi xoa
 // tam, dest cu giu nguyen. Dung cho .bak/configs.corrupt/di tru.
-bool atomicCopyDurable(const juce::File& src, const juce::File& dest) {
+bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
+                       bool noReplace = false) {
+    // Sao vao dich symlink (.bak/corrupt la link) ghi vao dich link,
+    // khong thay ca link bang file thuong nhu file chinh vong I.
+    const auto src = effectiveDestFile(srcIn);
+    const auto dest = effectiveDestFile(destIn);
+    if (dest.isDirectory() || pathExistsNonRegular(dest)) return false;
+    // Nguon FIFO/thiet bi: doc stream Windows co the treo cho nguoi
+    // ghi (POSIX da chan bang fstat); tu choi truoc khi doc.
+    if (pathExistsNonRegular(src)) return false;
+    if (sameEffectivePath(src, dest))
+        // Cung file that: copy ghi de coi nhu xong, nhung
+        // noReplace (corrupt timestamped/di tru) phai bao chua
+        // sao duoc de nguoi goi doi ten khac, khong nhan alias
+        // cua chinh nguon lam ban sao doc lap.
+        return !noReplace && dest.existsAsFile();
     juce::MemoryBlock bytes;
-    if (!src.loadFileAsData(bytes)) return false;
+    if (!readFileBytesCapped(src, 64 * 1024 * 1024, bytes)) return false;
     auto parent = dest.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory()) return false;
-    auto tmp = uniqueSiblingTmp(dest, "copy");
-    if (!writeBytesDurable(tmp, bytes.getData(), bytes.getSize())
-        || !replaceFileDurable(tmp, dest)) {
-        tmp.deleteFile();
-        return false;
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        auto tmp = uniqueSiblingTmp(dest, "copy");
+        const auto written = writeBytesDurable(
+            tmp, bytes.getData(), bytes.getSize(), true);
+        if (written == WriteResult::exists) continue;
+        if (written != WriteResult::ok) return false;
+        if (!replaceFileDurable(tmp, dest, noReplace)) {
+            tmp.deleteFile();
+            return false;
+        }
+        flushParentDirectory(dest);
+        juce::MemoryBlock back;
+        return readFileBytesCapped(dest, 64 * 1024 * 1024, back)
+               && back == bytes;
     }
-    flushParentDirectory(dest);
-    juce::MemoryBlock back;
-    return dest.loadFileAsData(back) && back == bytes;
+    return false;
 }
 } // namespace
 
-bool ConfigSnapshotStore::migrateLegacyConfigsFile(const juce::File& dest,
-                                                   const juce::File& legacy,
+bool ConfigSnapshotStore::migrateLegacyConfigsFile(const juce::File& destIn,
+                                                   const juce::File& legacyIn,
                                                    juce::String* error) {
-    if (dest.existsAsFile()) return true; // ban moi thang, khong dung cu
-    if (!legacy.existsAsFile()) {
+    const auto dest = effectiveDestFile(destIn);
+    const auto legacy = effectiveDestFile(legacyIn);
+    // Khoa ca dich lan ban cu theo thu tu duong dan chuan hoa: ban
+    // cu dang duoc instance cu luu (khoa o duong dan cu) thi di tru
+    // cho, khong sao ban nua voi roi ban moi thang lam mat cap nhat
+    // cu vua luu. Thu tu khoa co dinh chong khoa cheo hai chieu.
+    auto lockKey = [](const juce::File& f) {
+        return normalizedPathKey(f);
+    };
+    std::unique_ptr<ConfigFileLock> lockA, lockB;
+    const bool sameFile = sameEffectivePath(dest, legacy);
+    // Thu muc cu chua co thi ban cu khong the dang duoc luu o do;
+    // khong tao thu muc cu chi de khoa.
+    const bool needLegacyLock = !sameFile
+        && legacy.getParentDirectory().isDirectory();
+    if (needLegacyLock && lockKey(legacy) < lockKey(dest)) {
+        lockA = std::make_unique<ConfigFileLock>(legacy);
+        lockB = std::make_unique<ConfigFileLock>(dest);
+    } else {
+        lockA = std::make_unique<ConfigFileLock>(dest);
+        if (needLegacyLock)
+            lockB = std::make_unique<ConfigFileLock>(legacy);
+    }
+    if (!lockA->locked() || (lockB != nullptr && !lockB->locked())) {
         if (error)
             *error = juce::String::fromUTF8(
-                "Không có configs.json cũ để di trú");
+                "configs.json đang được tiến trình khác giữ, chưa di trú");
         return false;
     }
-    if (!atomicCopyDurable(legacy, dest)) {
+    pruneStaleTmp(dest);
+    if (dest.isDirectory() || pathExistsNonRegular(dest)) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "Đích di trú configs.json không phải file thường, không ghi đè");
+        return false;
+    }
+    // Mang theo .bak/corrupt/corrupt-<thoi gian> cu khi dich chua co
+    // ban tuong ung, ke ca khi configs.json moi da co (ban E da di
+    // tru file chinh): khong de ban sao luu tot cuoi cung ket o thu
+    // muc cu. Copy khong ghi de (noReplace), loi ban phu khong lam
+    // hong file chinh nhung phai bao canh bao qua error, tich luy
+    // moi ban phu loi khong ghi de canh bao truoc. Tra true kem
+    // error khac rong = file chinh xong, ban phu con thieu.
+    juce::String companionWarning;
+    auto addWarning = [&](const juce::String& destName) {
+        const auto one = juce::String::fromUTF8(
+                             "chưa mang được bản phụ ")
+                         + destName;
+        companionWarning = companionWarning.isEmpty()
+                               ? juce::String::fromUTF8(
+                                     "Di trú file chính xong nhưng ")
+                                     + one
+                               : companionWarning + "; " + one;
+    };
+    auto carryCompanion = [&](const juce::String& legacyName,
+                              const juce::String& destName) {
+        auto src = legacy.getSiblingFile(legacyName);
+        auto dst = dest.getSiblingFile(destName);
+        if (dst.existsAsFile()) return;
+        if (!src.existsAsFile()) {
+            // Ban phu cu la thu muc/FIFO: ket o thu muc cu, bao ro
+            // thay vi coi nhu khong co ban phu.
+            if (src.exists() || src.isDirectory()) addWarning(destName);
+            return;
+        }
+        if (!atomicCopyDurable(src, dst, true) && !dst.existsAsFile())
+            addWarning(destName);
+    };
+    auto carryCompanions = [&]() {
+        carryCompanion(bakSiblingName(legacy), bakSiblingName(dest));
+        carryCompanion(corruptSiblingName(legacy), corruptSiblingName(dest));
+        // Ban corrupt timestamped la ban sao cuu duy nhat cua lan
+        // hong truoc: mang theo nguyen ten, khong ghi de ban dich.
+        const auto prefix = legacy.getFileNameWithoutExtension()
+                            + ".corrupt-";
+        int carried = 0;
+        int scanned = 0;
+        // Vong M: mau rieng corrupt timestamped, file .json la
+        // khong che ban corrupt khoi tran quet 4096.
+        for (auto f : legacy.getParentDirectory().findChildFiles(
+                 juce::File::findFiles, false, prefix + "*.json")) {
+            if (++scanned > 4096) {
+                addWarning(juce::String::fromUTF8(
+                    "corrupt cũ (thư mục cũ quá nhiều file)"));
+                break;
+            }
+            const auto name = f.getFileName();
+            if (!name.startsWithIgnoreCase(prefix)
+                || !name.endsWithIgnoreCase(".json"))
+                continue;
+            if (++carried > 128) {
+                addWarning(name + juce::String::fromUTF8(
+                                      " (quá nhiều bản corrupt cũ)"));
+                break;
+            }
+            carryCompanion(name, name);
+        }
+    };
+    if (dest.existsAsFile()) {
+        carryCompanions();
+        if (error) *error = companionWarning;
+        return true; // ban moi thang, khong dung file chinh cu
+    }
+    if (!legacy.existsAsFile()) {
+        // File chinh cu da mat nhung .bak/corrupt cu con: van mang
+        // ban phu sang de con duong cuu, roi moi bao khong co ban chinh.
+        carryCompanions();
+        if (error) {
+            *error = juce::String::fromUTF8(
+                "Không có configs.json cũ để di trú");
+            if (companionWarning.isNotEmpty())
+                *error += "; " + companionWarning;
+        }
+        return false;
+    }
+    // noReplace: dich vua duoc instance khac tao giua luc kiem tra
+    // va copy thi ban moi thang, khong ghi de mat ban moi.
+    if (!atomicCopyDurable(legacy, dest, true)) {
+        if (dest.existsAsFile()) {
+            carryCompanions();
+            if (error) *error = companionWarning;
+            return true;
+        }
         if (error)
             *error = juce::String::fromUTF8(
                 "Không di trú được configs.json cũ sang thư mục Make Noise, "
                 "bản cũ vẫn giữ nguyên");
         return false;
     }
-    if (error) *error = {};
+    carryCompanions();
+    if (error) *error = companionWarning;
     return true;
 }
 
@@ -163,10 +895,44 @@ juce::File ConfigSnapshotStore::defaultFile() {
     // tung dung ten nay, Main/settings/log deu "Make Noise"): sao
     // chep khi dich chua co, khong xoa ban cu; loi di tru khong chan
     // mo app, load() se bao chua co file va ban cu van con de cuu tay.
-    if (!dest.existsAsFile())
-        migrateLegacyConfigsFile(
-            dest, appData.getChildFile("MakeNoise")
-                      .getChildFile("configs.json"));
+    const auto legacyDir = appData.getChildFile("MakeNoise");
+    const auto legacy = legacyDir.getChildFile("configs.json");
+    // Dich da co van di tru ban phu neu thu muc cu con .bak/corrupt
+    // (vong E da mang file chinh, ban phu ket lai); khong co gi o
+    // thu muc cu thi khong khoa/khong cham gi moi lan mo.
+    // Dich + ban phu da du thi khong khoa/quet tmp moi lan mo app
+    // chi vi thu muc cu con file; chi di tru khi thieu that.
+    // Lan chay dau chua co ban cu: khong khoa/quet tmp moi lan mo
+    // app chi vi dich chua co; chi di tru khi ban cu that su co.
+    const bool needMain = !dest.existsAsFile() && legacy.existsAsFile();
+    const bool needBak = legacyDir.getChildFile("configs.json.bak").existsAsFile()
+                         && !dir.getChildFile("configs.json.bak").existsAsFile();
+    const bool needCorrupt
+        = legacyDir.getChildFile("configs.corrupt.json").existsAsFile()
+          && !dir.getChildFile("configs.corrupt.json").existsAsFile();
+    bool needTimestamped = false;
+    if (legacyDir.isDirectory()) {
+        int scanned = 0;
+        for (auto f : legacyDir.findChildFiles(
+                 juce::File::findFiles, false,
+                 "configs.corrupt-*.json")) {
+            if (++scanned > 4096) {
+                // Qua tran van goi di tru de canh bao/mang theo,
+                // khong im lang bo sot ban corrupt dung sau tran.
+                needTimestamped = true;
+                break;
+            }
+            const auto name = f.getFileName();
+            if (name.startsWithIgnoreCase("configs.corrupt-")
+                && name.endsWithIgnoreCase(".json")
+                && !dir.getChildFile(name).existsAsFile()) {
+                needTimestamped = true;
+                break;
+            }
+        }
+    }
+    if (needMain || needBak || needCorrupt || needTimestamped)
+        migrateLegacyConfigsFile(dest, legacy);
     return dest;
 }
 
@@ -194,6 +960,7 @@ bool intValueIn(const juce::var& v, int lo, int hi, int* out = nullptr) {
     if (out) *out = (int)d;
     return true;
 }
+bool hasControlChars(const juce::String& text);
 // Khoa schema: truong la o bat ky cap nao bi tu choi kem ten truong,
 // khong luu/nap im lang truong khong ai validate.
 bool knownKeysOnly(const juce::var& obj,
@@ -205,11 +972,114 @@ bool knownKeysOnly(const juce::var& obj,
     for (int i = 0; i < props.size(); ++i) {
         const auto name = props.getName(i).toString();
         if (std::find(allowed.begin(), allowed.end(), name) == allowed.end()) {
-            if (unknown) *unknown = name;
+            // Ten truong la co the dai hang MB trong file hong: loi
+            // bao ra UI chi giu 64 ky tu dau, khong phinh chuoi loi.
+            if (unknown)
+                // Vong M: ten chua dieu khien/format vo hinh khong
+                // in nguyen vao loi UI/log (gia mao hien thi).
+                *unknown = hasControlChars(name)
+                               ? juce::String::fromUTF8(
+                                     "<tên chứa ký tự điều khiển>")
+                               : (name.length() > 64
+                                      // Vong N: khong cat giua cap
+                                      // surrogate astral thanh ky tu le
+                                      // trong loi UI/log.
+                                      ? name.substring(
+                                            0, (name[63] >= 0xd800
+                                                && name[63] <= 0xdbff)
+                                                   ? 63 : 64) + "..."
+                                      : name);
             return false;
         }
     }
     return true;
+}
+// Ky tu dieu khien theo byte UTF-8: duyet juce_wchar tren Windows
+// cat codepoint astral thanh 16-bit, U+10001 thanh 0x0001 bi tu
+// choi oan, con byte UTF-8 cua ky tu that luon >= 0x80.
+bool hasControlChars(const juce::String& text) {
+    const auto utf8 = text.toUTF8();
+    const auto* p = (const unsigned char*) utf8.getAddress();
+    const size_t n = utf8.sizeInBytes() - 1;
+    for (size_t i = 0; i < n; ++i) {
+        const auto c = p[i];
+        if (c < 0x20 || c == 0x7f) return true;
+        // C1 U+0080..U+009F ma hoa C2 80..9F: byte >= 0x80 nen kiem
+        // C0 o tren khong thay, hien thi/log van la ky tu dieu khien.
+        if (c == 0xc2 && i + 1 < n
+            && ((p[i + 1] >= 0x80 && p[i + 1] <= 0x9f)
+                || p[i + 1] == 0xad)) // C1 + U+00AD soft hyphen
+            return true;
+        if (c == 0xd8 && i + 1 < n && p[i + 1] == 0x9c)
+            return true; // U+061C arabic letter mark
+        if (c == 0xe1 && i + 2 < n && p[i + 1] == 0xa0
+            && p[i + 2] == 0x8e)
+            return true; // U+180E mongolian vowel separator
+        // Bidi override/isolate U+202A..202E, U+2066..2069, tach
+        // dong/doan U+2028/U+2029, zero-width U+200B..200F +
+        // word-joiner U+2060 va BOM U+FEFF giua chuoi: dao thu tu
+        // hien thi hoac lam hai ten/id trong khac nhau ma mat
+        // thuong khong phan biet duoc, gia mao UI/trung ten o.
+        if (c == 0xe2 && i + 2 < n && p[i + 1] == 0x80
+            && ((p[i + 2] >= 0x8b && p[i + 2] <= 0x8f)
+                || (p[i + 2] >= 0xa8 && p[i + 2] <= 0xae)))
+            return true;
+        if (c == 0xe2 && i + 2 < n && p[i + 1] == 0x81
+            && (p[i + 2] == 0xa0
+                || (p[i + 2] >= 0xa6 && p[i + 2] <= 0xaf)))
+            return true; // U+2060 + U+2066..U+206F
+        if (c == 0xef && i + 2 < n && p[i + 1] == 0xbb && p[i + 2] == 0xbf)
+            return true; // BOM U+FEFF
+        if (c == 0xef && i + 2 < n && p[i + 1] == 0xbf
+            && p[i + 2] >= 0xb9 && p[i + 2] <= 0xbb)
+            return true; // U+FFF9..U+FFFB annotation
+        // Vong N: format vo hinh mien Main M/AudioTypes N con sot +
+        // variation selector (Menu N): ten/id chi khac nhau o ky tu
+        // nay mat thuong khong phan biet, gia mao/trung ten o.
+        if (c == 0xcc && i + 1 < n && p[i + 1] == 0x8f)
+            return true; // U+034F combining grapheme joiner
+        if (c == 0xe1 && i + 2 < n && p[i + 1] == 0x9e
+            && (p[i + 2] == 0xb4 || p[i + 2] == 0xb5))
+            return true; // U+17B4/U+17B5 khmer inherent
+        if (c == 0xe2 && i + 2 < n && p[i + 1] == 0xa0 && p[i + 2] == 0x80)
+            return true; // U+2800 braille blank
+        if (c == 0xe3 && i + 2 < n && p[i + 1] == 0x85 && p[i + 2] == 0xa4)
+            return true; // U+3164 hangul filler
+        if (c == 0xef && i + 2 < n && p[i + 1] == 0xbe && p[i + 2] == 0xa0)
+            return true; // U+FFA0 halfwidth hangul filler
+        if (c == 0xef && i + 2 < n && p[i + 1] == 0xb8
+            && p[i + 2] >= 0x80 && p[i + 2] <= 0x8f)
+            return true; // U+FE00..U+FE0F variation selector
+        if (c == 0xf0 && i + 3 < n && p[i + 1] == 0x9b && p[i + 2] == 0xb2
+            && p[i + 3] >= 0xa0 && p[i + 3] <= 0xa3)
+            return true; // U+1BCA0..U+1BCA3 shorthand format
+        if (c == 0xf0 && i + 3 < n && p[i + 1] == 0x9d && p[i + 2] == 0x85
+            && p[i + 3] >= 0xb3 && p[i + 3] <= 0xba)
+            return true; // U+1D173..U+1D17A musical begin/end
+        if (c == 0xf3 && i + 3 < n && p[i + 1] == 0xa0 && p[i + 2] == 0x80
+            && (p[i + 3] == 0x81 || p[i + 3] >= 0xa0))
+            return true; // U+E0001 + U+E0020..U+E007F tag
+        if (c == 0xf3 && i + 3 < n && p[i + 1] == 0xa0
+            && p[i + 2] >= 0x81 && p[i + 2] <= 0x83)
+            return true; // U+E0040..U+E00FF tag (phan con lai)
+        if (c == 0xf3 && i + 3 < n && p[i + 1] == 0xa0
+            && p[i + 2] >= 0x84 && p[i + 2] <= 0x87)
+            return true; // U+E0100..U+E01EF variation selector
+    }
+    return false;
+}
+// Khoang trang Unicode (NBSP/ogham/en-em/thin/narrow/medium/
+// ideographic) trim() JUCE khong chac cat het: ten o toan khoang
+// trang nay hien rong ma chon/luu duoc, va trung mat thuong voi
+// ten dung dau cach thuong. Chuan hoa ve dau cach thuong de kiem
+// rong/trung ten, khong doi ten that da luu.
+juce::String normalizedSlotName(const juce::String& text) {
+    auto out = text;
+    for (auto cp : {0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003,
+                    0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009,
+                    0x200a, 0x202f, 0x205f, 0x3000})
+        out = out.replaceCharacter((juce::juce_wchar) cp, ' ');
+    return out.trim();
 }
 bool hasField(const juce::var& g, const juce::String& k) {
     auto* dyn = g.getDynamicObject();
@@ -232,8 +1102,12 @@ bool validateSlotEntry(const juce::var& s, int i, juce::String* error) {
         return fail(slotLabel + juce::String::fromUTF8(" có trường lạ ")
                     + unknown);
     auto name = s.getProperty("name", juce::var());
-    if (!name.isString() || name.toString().trim().isEmpty()
-        || name.toString().length() > 64)
+    // Tran tho truoc trim nhu saveSlot: ten trong file hong dai hang
+    // MB khong trim/quet toan chuoi moi lan load.
+    if (!name.isString() || name.toString().length() > 1024
+        || normalizedSlotName(name.toString()).isEmpty()
+        || normalizedSlotName(name.toString()).length() > 64
+        || hasControlChars(name.toString()))
         return fail(slotLabel + juce::String::fromUTF8(" thiếu tên hợp lệ"));
     auto snap = s.getProperty("snapshot", juce::var());
     if (!snap.isObject() || snap.getDynamicObject() == nullptr)
@@ -275,7 +1149,10 @@ bool validateSlotEntry(const juce::var& s, int i, juce::String* error) {
     };
     auto strF = [](const juce::var& g, const juce::String& k, int maxLen = 256) {
         auto v = g.getProperty(k, juce::var());
-        return v.isString() && v.toString().length() <= maxLen;
+        if (!v.isString() || v.toString().length() > maxLen) return false;
+        // Ky tu dieu khien/NUL/newline trong ten/id/duong dan lam
+        // hong UI/log va co the chen dong gia: tu choi ro.
+        return !hasControlChars(v.toString());
     };
     // Truong capture dang luu nhung ban cu co the chua co: co mat thi
     // phai dung kieu/mien, vang mat thi Main dung mac dinh nhu truoc.
@@ -539,22 +1416,93 @@ bool rootStructureOk(const juce::var& root, juce::String* error) {
 // dau file (Out-File -Encoding UTF8 cua PS5.1 ghi BOM) bo khoi khoa
 // dau tien, khong thi khoa dau tien khong bao gio khop.
 std::map<juce::String, juce::String> legacyCfgKv(const juce::String& text) {
+    // Chi giu khoa importLegacyCfgV0630 that su doc: cfg 1 MiB
+    // chua hang chuc nghin khoa la khong phinh map/giu chuoi rac,
+    // khoa la von bi bo qua o duoi.
+    auto knownKey = [](const juce::String& key) {
+        for (auto* k : {"Driver", "AsioClsid", "AsioDriver",
+                        "InWasapiId", "OutWasapiId", "In", "Out",
+                        "Friendly", "InWasapi", "OutWasapi", "Cal"})
+            if (key == k) return true;
+        for (int c = 1; c <= 8; ++c)
+            if (key == "In" + juce::String(c) + "Cal") return true;
+        return false;
+    };
     std::map<juce::String, juce::String> kv;
     for (auto line : juce::StringArray::fromLines(text)) {
         const int eq = line.indexOfChar('=');
         if (eq <= 0) continue;
-        auto key = line.substring(0, eq).trim();
-        if (key.isNotEmpty() && key[0] == (juce::juce_wchar) 0xfeff)
-            key = key.substring(1).trim();
-        if (key.isNotEmpty())
-            kv[key] = line.substring(eq + 1).trim();
+        // Cat bien trim bang chi so, khong sao chep/trim dong khong
+        // lo: khoa da biet dai toi da 11 ky tu, gia tri dung duoc
+        // toi da 256 (id/friendly) nen tran luu 1024 la du; gia tri
+        // da trim dai hon thi luu dau hieu hong de parse/usable tu
+        // choi, khong cat thanh gia tri khac dung duoc im lang.
+        int keyBegin = 0, keyEnd = eq;
+        while (keyBegin < keyEnd
+               && juce::CharacterFunctions::isWhitespace(line[keyBegin]))
+            ++keyBegin;
+        if (keyBegin < keyEnd
+            && line[keyBegin] == (juce::juce_wchar) 0xfeff)
+            ++keyBegin;
+        while (keyBegin < keyEnd
+               && juce::CharacterFunctions::isWhitespace(line[keyBegin]))
+            ++keyBegin;
+        while (keyEnd > keyBegin
+               && juce::CharacterFunctions::isWhitespace(line[keyEnd - 1]))
+            --keyEnd;
+        if (keyEnd - keyBegin <= 0 || keyEnd - keyBegin > 32) continue;
+        const auto key = line.substring(keyBegin, keyEnd);
+        if (!knownKey(key)) continue;
+        int valBegin = eq + 1, valEnd = line.length();
+        while (valBegin < valEnd
+               && juce::CharacterFunctions::isWhitespace(line[valBegin]))
+            ++valBegin;
+        while (valEnd > valBegin
+               && juce::CharacterFunctions::isWhitespace(line[valEnd - 1]))
+            --valEnd;
+        kv[key] = valEnd - valBegin > 1024
+                      ? juce::String::charToString((juce::juce_wchar) 1)
+                      : line.substring(valBegin, valEnd);
     }
     return kv;
 }
 // Parse so tron chuoi nhu SettingsStore::legacyParseNum: "--1",
 // "1abc", "1.2.3", "NaN", "Infinity" bi tu choi, khong lay tien to.
 bool legacyCfgParseNum(const juce::String& text, double& value) {
-    const auto t = text.trim().replace(",", ".");
+    // Tran tho/da trim truoc replace/quet: so Cal that ngan, chuoi
+    // khong lo bi tu choi giu nguyen value cho nguoi goi.
+    if (text.length() > 1024) return false;
+    // Vong N: so dan tu tai lieu/web dung dau tru U+2212/gach noi
+    // U+2010..U+2015, NBSP va format vo hinh nhu Stage5/Capture N:
+    // chuan hoa ASCII/bo format truoc parse, ky tu la van bi chan
+    // o vong quet duoi.
+    auto cleaned = text;
+    for (auto cp : {0x2212, 0x2010, 0x2011, 0x2012, 0x2013, 0x2014,
+                    0x2015})
+        cleaned = cleaned.replaceCharacter((juce::juce_wchar) cp, '-');
+    cleaned = normalizedSlotName(cleaned);
+    const auto trimmed = cleaned.trim();
+    if (trimmed.length() > 64) return false;
+    auto t = trimmed.replace(",", ".");
+    // Bo format vo hinh/VS con sot khoi so (hasControlChars chan o
+    // ten/id, o so thi bo qua nhu Stage5 N): quet codepoint BMP.
+    {
+        juce::String kept;
+        for (int k = 0; k < t.length(); ++k) {
+            const auto ch = t[k];
+            if (ch == 0x00ad || ch == 0x034f || ch == 0x061c
+                || ch == 0x17b4 || ch == 0x17b5 || ch == 0x180e
+                || (ch >= 0x200b && ch <= 0x200f)
+                || (ch >= 0x202a && ch <= 0x202e)
+                || ch == 0x2060 || (ch >= 0x2066 && ch <= 0x206f)
+                || ch == 0x2800 || ch == 0x3164 || ch == 0xfeff
+                || (ch >= 0xfe00 && ch <= 0xfe0f) || ch == 0xffa0
+                || (ch >= 0xfff9 && ch <= 0xfffb))
+                continue;
+            kept += juce::String::charToString(ch);
+        }
+        t = kept;
+    }
     if (t.isEmpty()) return false;
     int i = 0;
     if (t[i] == '+' || t[i] == '-') ++i;
@@ -589,10 +1537,11 @@ bool legacyCfgParseNum(const juce::String& text, double& value) {
 bool legacyCfgUsable(const std::map<juce::String, juce::String>& kv,
                      const char* key, juce::String& out) {
     auto it = kv.find(key);
-    if (it == kv.end()) return false;
+    if (it == kv.end() || it->second.length() > 1024) return false;
     out = it->second.trim();
-    return out.isNotEmpty() && !out.startsWithChar('(')
-           && out.length() <= 256;
+    return normalizedSlotName(out).isNotEmpty()
+           && !out.startsWithChar('(')
+           && out.length() <= 256 && !hasControlChars(out);
 }
 } // namespace
 
@@ -604,7 +1553,10 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         auto s = (*slots.getArray())[(size_t)i];
         if (s.isVoid() || s.isUndefined()) continue;
         if (!validateSlotEntry(s, i, error)) return false;
-        const auto nm = s.getProperty("name", "").toString().trim();
+        // Vong N: trung ten so tren ban chuan hoa khoang trang
+        // Unicode, "Dan cuoi" NBSP khong gia mao ten dau cach thuong.
+        const auto nm = normalizedSlotName(
+            s.getProperty("name", "").toString());
         for (auto& seen : names)
             if (seen.equalsIgnoreCase(nm)) {
                 if (error)
@@ -621,6 +1573,12 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
                                                const juce::String& cfgText,
                                                juce::var& outSnapshot,
                                                juce::String* error) {
+    if (cfgText.length() > 1024 * 1024) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "File cfg cũ quá 1 MiB, không nhập");
+        return false;
+    }
     // Snapshot nen phai hop le nguyen ven truoc khi de legacy len:
     // validate dung validateSlotEntry nhu mot o that, khong nap nua
     // voi len nen hong roi bao da nhap xong.
@@ -686,7 +1644,12 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
         juce::String asioId;
         if (legacyCfgUsable(kv, "AsioClsid", asioId)
             || legacyCfgUsable(kv, "AsioDriver", asioId)) {
-            if (!asioId.startsWith("asio:")) asioId = "asio:" + asioId;
+            // Tien to hoa/thuong tuy y trong cfg cu ("ASIO:{...}"):
+            // chuan hoa ve "asio:" thay vi chong thanh "asio:ASIO:...".
+            if (asioId.startsWithIgnoreCase("asio:"))
+                asioId = "asio:" + asioId.substring(5);
+            else
+                asioId = "asio:" + asioId;
             if (asioId.length() <= 256) {
                 inId = outId = asioId;
                 haveIn = haveOut = true;
@@ -724,6 +1687,7 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
         || (backend == 1 && legacyCfgUsable(kv, "In", friendly)))
         dev->setProperty("friendlyIn", friendly);
     if ((backend == 4 && legacyCfgUsable(kv, "AsioDriver", friendly))
+        || (backend == 4 && legacyCfgUsable(kv, "Friendly", friendly))
         || ((backend == 2 || backend == 3)
             && legacyCfgUsable(kv, "OutWasapi", friendly))
         || (backend == 1 && legacyCfgUsable(kv, "Out", friendly)))
@@ -741,7 +1705,9 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
     }
     for (int c = 0; c < 8; ++c) {
         auto it = kv.find("In" + juce::String(c + 1) + "Cal");
-        if (it == kv.end()) continue;
+        // Khoa co mat nhung gia tri rong = chua khai, giu nen/Cal
+        // chung nhu Cal rong; chi gia tri co noi dung ma hong moi ve 0.
+        if (it == kv.end() || it->second.trim().isEmpty()) continue;
         double v = 0;
         dev->setProperty("calOffsetCh" + juce::String(c),
                          legacyCfgParseNum(it->second, v)
@@ -771,14 +1737,48 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
 ConfigSnapshotStore::Document ConfigSnapshotStore::load() const {
     Document doc;
     doc.exists = file_.existsAsFile();
+    if (pathExistsNonRegular(effectiveDestFile(file_))) {
+        doc.exists = true;
+        doc.corrupt = true;
+        doc.error = juce::String::fromUTF8(
+            "configs.json không phải file thường, không nạp được");
+        doc.root = emptyRoot();
+        return doc;
+    }
+    if (file_.isDirectory()) {
+        doc.exists = true;
+        doc.corrupt = true;
+        doc.error = juce::String::fromUTF8(
+            "configs.json đang là thư mục, không nạp được");
+        doc.root = emptyRoot();
+        return doc;
+    }
     if (!doc.exists) { doc.root = emptyRoot(); return doc; }
-    const auto text = file_.loadFileAsString();
-    if (text.isEmpty()) {
+    juce::String text;
+    if (!readConfigText(file_, text) || text.isEmpty()) {
+        // File vua bi xoa giua kiem tra ton tai va doc: coi nhu chua
+        // co file, khong bao corrupt oan.
+        if (!file_.existsAsFile() && !file_.isDirectory()) {
+            doc.exists = false;
+            doc.root = emptyRoot();
+            return doc;
+        }
         doc.corrupt = true;
         doc.error = file_.getSize() == 0
             ? juce::String::fromUTF8("configs.json rỗng")
-            : juce::String::fromUTF8(
-                  "Không đọc được configs.json (quyền/khóa file)");
+            : file_.getSize() > maxConfigBytes
+                  ? juce::String::fromUTF8(
+                        "configs.json quá 4 MiB, không nạp")
+                  : juce::String::fromUTF8(
+                        "Không đọc được configs.json (quyền/khóa/mã hóa file)");
+        doc.root = emptyRoot();
+        return doc;
+    }
+    if (!jsonTextShapeOk(text)) {
+        doc.corrupt = true;
+        doc.error = juce::String::fromUTF8(
+            "configs.json không phải một object JSON nguyên vẹn "
+            "(lồng quá sâu hoặc thừa dữ liệu sau object)");
         doc.root = emptyRoot();
         return doc;
     }
@@ -858,14 +1858,44 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         if (error) *error = juce::String::fromUTF8("Ô cấu hình ngoài 1..9");
         return false;
     }
-    const auto trimmedName = name.trim();
-    if (trimmedName.length() > 64) {
+    // Chan do dai tho truoc trim/quet: ten o that toi da 64 ky tu,
+    // chuoi khong lo chi ton bo nho/quet validate oan.
+    if (name.length() > 1024) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "Tên ô cấu hình quá dài, không cắt im lặng");
+        return false;
+    }
+    const auto trimmedName = normalizedSlotName(name).isEmpty()
+                                 ? juce::String()
+                                 : name.trim();
+    if (normalizedSlotName(name).length() > 64) {
         if (error)
             *error = juce::String::fromUTF8(
                 "Tên ô cấu hình quá 64 ký tự, không cắt im lặng");
         return false;
     }
-    auto doc = load();
+    // Ghi vao dich symlink neu co: thay nguyen tu tren duong dan
+    // link se pha link, dich link giu ban cu. Khoa/tmp/.bak/corrupt
+    // deu canh dich that.
+    const auto destFile = effectiveDestFile(file_);
+    ConfigFileLock lock(destFile);
+    if (!lock.locked()) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "configs.json đang được tiến trình khác giữ, chưa lưu");
+        return false;
+    }
+    pruneStaleTmp(destFile);
+    if (destFile.isDirectory() || pathExistsNonRegular(destFile)) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "configs.json không phải file thường, không ghi đè");
+        return false;
+    }
+    // Vong M: nap dung dich da khoa/giai link, link bi doi giua
+    // luc giai va nap khong lam luu dua tren document cua file khac.
+    auto doc = ConfigSnapshotStore(destFile).load();
     auto root = doc.root;
     auto* entry = new juce::DynamicObject();
     entry->setProperty("name", trimmedName.isEmpty()
@@ -878,7 +1908,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // Validate ca root moi (gom trung ten voi 8 o con lai) truoc khi
     // cham file: snapshot sai thi file cu giu nguyen.
     if (!validate(root, error)) return false;
-    auto parent = file_.getParentDirectory();
+    auto parent = destFile.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory()) {
         if (error)
             *error = juce::String::fromUTF8("Không tạo được thư mục configs.json");
@@ -886,15 +1916,35 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     }
     // File cu hong (ke ca hong mot o da cuu): sao luu goc truoc khi ghi
     // de, khong ghi de ban corrupt cu khac noi dung, copy loi thi dung.
-    if (doc.corrupt && file_.existsAsFile()) {
-        auto backup = file_.getSiblingFile("configs.corrupt.json");
-        if (backup.existsAsFile()
-            && backup.loadFileAsString() != file_.loadFileAsString())
-            backup = file_.getSiblingFile(
-                "configs.corrupt-"
+    if (doc.corrupt && destFile.existsAsFile()) {
+        auto backup = destFile.getSiblingFile(corruptSiblingName(destFile));
+        // So nguyen byte (tran sao chep 64 MiB), khong so text 4 MiB:
+        // ban hong khong giai ma duoc/qua 4 MiB giong het ban sao cu
+        // khong sinh them file corrupt-<thoi gian> moi lan luu.
+        juce::MemoryBlock backupBytes, currentBytes;
+        const bool sameBackup = !sameEffectivePath(backup, destFile)
+            && backup.existsAsFile()
+            && readFileBytesCapped(backup, 64 * 1024 * 1024, backupBytes)
+            && readFileBytesCapped(destFile, 64 * 1024 * 1024, currentBytes)
+            && backupBytes == currentBytes;
+        bool backedUp = sameBackup;
+        if (!backedUp && !backup.existsAsFile())
+            backedUp = atomicCopyDurable(destFile, backup);
+        // Ban sao chinh khac noi dung: ghi ban timestamped khong ghi
+        // de (noReplace), trung ten thi doi ten khac, khong de mat
+        // ban corrupt truoc do cung mili-giay/ngau nhien.
+        for (int attempt = 0; attempt < 8 && !backedUp; ++attempt) {
+            backup = destFile.getSiblingFile(
+                truncatedFileName(destFile.getFileNameWithoutExtension(),
+                                  190)
+                + ".corrupt-"
                 + juce::String(juce::Time::currentTimeMillis()) + "-"
                 + juce::String(juce::Random().nextInt(1000000000)) + ".json");
-        if (!atomicCopyDurable(file_, backup)) {
+            if (backup.exists()) continue;
+            backedUp = atomicCopyDurable(destFile, backup, true);
+            if (!backedUp && !backup.exists()) break; // loi that, khong thu mu
+        }
+        if (!backedUp) {
             if (error)
                 *error = juce::String::fromUTF8(
                     "Không sao lưu được configs.json hỏng, không ghi đè");
@@ -903,16 +1953,31 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     }
     // Tmp duy nhat theo thoi gian+ngau nhien: hai instance/luu dong
     // thoi khong tranh mot ten configs.tmp.json co dinh.
-    auto tmp = uniqueSiblingTmp(file_, "tmp");
+    juce::File tmp;
     const auto written = juce::JSON::toString(root);
-    // Ghi tam + FlushFileBuffers truoc khi thay: mat dien sau khi
-    // thay khong de lai configs.json nua voi/trong.
-    if (!writeTextDurable(tmp, written)) {
-        tmp.deleteFile();
+    if ((long long) written.toUTF8().sizeInBytes() - 1 > maxConfigBytes) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "configs.json sau khi lưu quá 4 MiB, không ghi");
+        return false;
+    }
+    // Ghi tam CREATE_NEW + FlushFileBuffers truoc khi thay: mat dien
+    // sau khi thay khong de lai configs.json nua voi/trong, tam trung
+    // ten instance khac thi doi ten khac khong ghi de tam cua nhau.
+    bool tmpWritten = false;
+    for (int attempt = 0; attempt < 8 && !tmpWritten; ++attempt) {
+        tmp = uniqueSiblingTmp(destFile, "tmp");
+        const auto result = writeTextDurable(tmp, written, true);
+        tmpWritten = result == WriteResult::ok;
+        if (result == WriteResult::failed) break;
+    }
+    if (!tmpWritten) {
         if (error) *error = juce::String::fromUTF8("Không ghi được file tạm configs");
         return false;
     }
-    if (!validate(juce::JSON::parse(tmp.loadFileAsString()), error)) {
+    juce::String tmpText;
+    if (!readConfigText(tmp, tmpText)
+        || !validate(juce::JSON::parse(tmpText), error)) {
         tmp.deleteFile();
         return false;
     }
@@ -922,12 +1987,34 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // (chua co file dich/.bak) va lan luu tao .bak dau tien: ban cu
     // chi kiem haveBak TRUOC khi copy nen .bak vua tao khong duoc
     // dung de khoi phuc, file moi hong o lai tren dia.
-    auto bak = file_.getSiblingFile(file_.getFileName() + ".bak");
-    const bool hadDest = file_.existsAsFile();
-    const auto priorText = hadDest ? file_.loadFileAsString() : juce::String();
-    bool bakReady = bak.existsAsFile();
-    if (hadDest && !doc.corrupt) {
-        if (!atomicCopyDurable(file_, bak)) {
+    auto bak = destFile.getSiblingFile(bakSiblingName(destFile));
+    const bool hadDest = destFile.existsAsFile();
+    // Byte goc truoc khi ghi de rollback dung nguyen byte ke ca khi
+    // ban cu hong/khong giai ma duoc (priorText rong): rollback bang
+    // text rong se xoa mat ban hong goc. Qua tran sao chep thi
+    // priorBytesOk=false va rollback khong ghi de mu.
+    juce::MemoryBlock priorBytes;
+    const bool priorBytesOk = !hadDest
+        || readFileBytesCapped(destFile, 64 * 1024 * 1024, priorBytes);
+    const bool bakAliasDest = sameEffectivePath(bak, destFile);
+    bool bakReady = bak.existsAsFile() && !bakAliasDest;
+    if (bakAliasDest && !doc.corrupt) {
+        {
+            // Ke ca chua co dich: .bak link hong tro ve dich ma
+            // luu lan dau xong se thanh alias ban moi, lan sau
+            // moi bi chan thi da mat duong sao luu.
+            // .bak la symlink tro ve chinh dich: cap nhat .bak
+            // chi la alias ban moi, ban tot truoc mat ma van bao
+            // da sao luu. Dung ro, dich giu nguyen.
+            tmp.deleteFile();
+            if (error)
+                *error = juce::String::fromUTF8(
+                    "configs.json.bak đang trỏ về chính configs.json, "
+                    "không lưu để tránh mất bản sao lưu");
+            return false;
+        }
+    } else if (hadDest && !doc.corrupt) {
+        if (!atomicCopyDurable(destFile, bak)) {
             tmp.deleteFile();
             if (error)
                 *error = juce::String::fromUTF8("Không sao lưu được configs.json.bak");
@@ -940,21 +2027,40 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // tot), chua co file dich thi xoa file moi ghi do dang.
     auto rollback = [&]() -> bool {
         if (!hadDest)
-            return !file_.existsAsFile() || file_.deleteFile();
-        if (!doc.corrupt && bakReady && atomicCopyDurable(bak, file_)
-            && file_.loadFileAsString() == priorText)
-            return true;
-        // Khoi phuc qua tam + thay nguyen tu, khong ghi de truc tiep
-        // len dich dang can cuu.
-        auto restoreTmp = uniqueSiblingTmp(file_, "restore");
-        const bool restored = writeTextDurable(restoreTmp, priorText)
-                              && replaceFileDurable(restoreTmp, file_);
-        if (!restored) restoreTmp.deleteFile();
-        if (restored && file_.loadFileAsString() == priorText)
-            return true;
-        return bakReady && atomicCopyDurable(bak, file_);
+            return !destFile.existsAsFile() || destFile.deleteFile();
+        juce::MemoryBlock currentBytes;
+        if (priorBytesOk
+            && readFileBytesCapped(destFile, 64 * 1024 * 1024, currentBytes)
+            && currentBytes == priorBytes)
+            return true; // thay file that bai, dich chua bi dung toi
+        if (priorBytesOk) {
+            bool restored = false;
+            for (int attempt = 0; attempt < 8 && !restored; ++attempt) {
+                auto restoreTmp = uniqueSiblingTmp(destFile, "restore");
+                const auto result = writeBytesDurable(
+                    restoreTmp, priorBytes.getData(), priorBytes.getSize(),
+                    true);
+                if (result == WriteResult::exists) continue;
+                restored = result == WriteResult::ok
+                           && replaceFileDurable(restoreTmp, destFile);
+                if (!restored && result == WriteResult::ok)
+                    restoreTmp.deleteFile();
+                break;
+            }
+            juce::MemoryBlock restoredBytes;
+            if (restored
+                && readFileBytesCapped(destFile, 64 * 1024 * 1024, restoredBytes)
+                && restoredBytes == priorBytes) {
+                flushParentDirectory(destFile);
+                return true;
+            }
+        }
+        // Khong doc duoc byte goc (qua tran/khoa): chi khoi phuc tu
+        // .bak khi ban cu tot; ban cu hong thi giu nguyen tren dia
+        // thay vi ghi text rong/ban tot cu de len.
+        return !doc.corrupt && bakReady && atomicCopyDurable(bak, destFile);
     };
-    if (!replaceFileDurable(tmp, file_)) {
+    if (!replaceFileDurable(tmp, destFile)) {
         tmp.deleteFile();
         const bool rolledBack = rollback();
         if (error)
@@ -967,10 +2073,11 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // Read-back sau move: noi dung dich phai dung byte da ghi va
     // validate lai duoc; sai thi rollback ve trang thai truoc khi
     // ghi, ke ca khi chua tung co .bak/file dich.
-    flushParentDirectory(file_);
-    const auto readBack = file_.loadFileAsString();
+    flushParentDirectory(destFile);
+    juce::String readBack;
+    const bool readOk = readConfigText(destFile, readBack);
     juce::String readError;
-    if (readBack != written
+    if (!readOk || readBack != written
         || !validate(juce::JSON::parse(readBack), &readError)) {
         const bool restored = rollback();
         if (error)
@@ -1384,6 +2491,94 @@ bool configSnapshotSelfTest(juce::String& log) {
                          sampleSnapshot("umc204hd-in", 1), &error)
               && dir.getChildFile("configs.corrupt.json").loadFileAsString() == "{hong"
               && !store.load().corrupt);
+    {   // Vong H: ten/emoji astral khong bi cat 16-bit, ten dieu
+        // khien bi tu choi, ban hong khong giai ma giong het khong
+        // sinh corrupt timestamped, tmp corrupt cu duoc don.
+        auto emojiSnap = sampleSnapshot("emoji-in", 0);
+        emojiSnap.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic \xf0\x9f\x98\x80"));
+        check(juce::String::fromUTF8("emoji astral trong snapshot round-trip nguyên vẹn"),
+              store.saveSlot(4, juce::String::fromUTF8("Dan \xf0\x9f\x98\x80"),
+                             emojiSnap, &error)
+                  && ConfigSnapshotStore::slotSnapshot(store.load().root, 4)
+                             .getProperty("device", juce::var())
+                             .getProperty("friendlyIn", "").toString()
+                         == juce::String::fromUTF8("Mic \xf0\x9f\x98\x80"));
+        check(juce::String::fromUTF8("tên ô chứa ký tự điều khiển bị từ chối"),
+              !store.saveSlot(5, juce::String("X\x01Y"),
+                              sampleSnapshot("x", 0), &error));
+        const unsigned char badBytes[] = { '{', 0xff, 0xfe, 'h' };
+        store.file().replaceWithData(badBytes, sizeof(badBytes));
+        const int corruptBefore = dir.findChildFiles(
+            juce::File::findFiles, false, "configs.corrupt*.json").size();
+        bool firstSave = store.saveSlot(0, "SauHong1",
+                                        sampleSnapshot("h1-in", 0), &error);
+        store.file().replaceWithData(badBytes, sizeof(badBytes));
+        bool secondSave = store.saveSlot(0, "SauHong2",
+                                         sampleSnapshot("h2-in", 0), &error);
+        check(juce::String::fromUTF8("bản hỏng không giải mã giống hệt không sinh corrupt mới"),
+              firstSave && secondSave
+                  && dir.findChildFiles(juce::File::findFiles, false,
+                                        "configs.corrupt*.json").size()
+                         <= corruptBefore + 1);
+        auto staleTmp = dir.getChildFile("configs.corrupt.json.copy-cu.tmp");
+        staleTmp.replaceWithText("cu");
+        staleTmp.setLastModificationTime(
+            juce::Time::getCurrentTime() - juce::RelativeTime::days(2));
+        auto freshTmp = dir.getChildFile("configs.corrupt.json.copy-moi.tmp");
+        freshTmp.replaceWithText("moi");
+        check(juce::String::fromUTF8("dọn tmp corrupt mồ côi quá 1 ngày, giữ tmp mới"),
+              store.saveSlot(1, "DonTmp", sampleSnapshot("dt-in", 1), &error)
+                  && !staleTmp.existsAsFile() && freshTmp.existsAsFile());
+        freshTmp.deleteFile();
+        check(juce::String::fromUTF8("configs là thư mục báo corrupt rõ"),
+              ConfigSnapshotStore(dir).load().corrupt);
+    }
+    {   // Vong I: JSON thua du lieu/long sau, C1/bidi, legacy ASIO
+        // tien to hoa + InNCal rong, luu qua symlink khong pha link.
+        store.file().replaceWithText(
+            juce::JSON::toString(ConfigSnapshotStore::emptyRoot()) + " rac");
+        check(juce::String::fromUTF8("JSON thừa dữ liệu sau object báo corrupt"),
+              store.load().corrupt);
+        store.file().replaceWithText(
+            "{\"a\":" + juce::String::repeatedString("[", 200));
+        check(juce::String::fromUTF8("JSON lồng quá sâu báo corrupt không tràn stack"),
+              store.load().corrupt);
+        check(juce::String::fromUTF8("tên ô chứa bidi override bị từ chối"),
+              !store.saveSlot(5, juce::String::fromUTF8("X\xe2\x80\xaeY"),
+                              sampleSnapshot("x", 0), &error));
+        auto c1 = sampleSnapshot("x", 0);
+        c1.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic\xc2\x85Gia"));
+        check(juce::String::fromUTF8("chuỗi C1 trong snapshot bị từ chối"),
+              !store.saveSlot(5, "C1", c1, &error));
+        juce::var outAsioHoa;
+        check(juce::String::fromUTF8("legacy ASIO: tiền tố hoa chuẩn hóa, In2Cal rỗng giữ Cal chung"),
+              ConfigSnapshotStore::importLegacyCfgV0630(
+                  sampleSnapshot("base-in", 1),
+                  "Driver=ASIO\nAsioClsid=ASIO:{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}\n"
+                  "Cal=4\nIn2Cal=\n",
+                  outAsioHoa, &error)
+                  && outAsioHoa.getProperty("device", juce::var())
+                             .getProperty("inputId", "").toString()
+                         == "asio:{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}"
+                  && (double) outAsioHoa.getProperty("device", juce::var())
+                                      .getProperty("calOffsetCh1", 0.0) == 4.0);
+        auto linkTarget = dir.getChildFile("dich-link.json");
+        auto linkFile = dir.getChildFile("link-configs.json");
+        if (linkFile.createSymbolicLink(linkTarget, true)) {
+            ConfigSnapshotStore linkStore(linkFile);
+            check(juce::String::fromUTF8("lưu qua symlink ghi vào đích, link còn nguyên"),
+                  linkStore.saveSlot(0, "QuaLink",
+                                     sampleSnapshot("link-in", 0), &error)
+                      && linkFile.isSymbolicLink()
+                      && linkTarget.existsAsFile()
+                      && ConfigSnapshotStore::slotName(linkStore.load().root, 0)
+                             == "QuaLink");
+        }
+    }
     {   // Di tru thu muc cu MakeNoise -> Make Noise + luu ben vung.
         auto migRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
                            .getChildFile("MakeNoiseConfigSelfTestMig-"
@@ -1441,7 +2636,313 @@ bool configSnapshotSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("thư mục mặc định chuẩn Make Noise"),
               ConfigSnapshotStore::defaultFile().getParentDirectory()
                       .getFileName() == "Make Noise");
+        // Vong F: .bak/corrupt cu duoc mang theo khi dich chua co,
+        // ke ca configs.json moi da co; ban phu dich co san khong de.
+        legacyDir.getChildFile("configs.json.bak").replaceWithText("bak-cu");
+        legacyDir.getChildFile("configs.corrupt.json").replaceWithText("corrupt-cu");
+        newDir.getChildFile("configs.json.bak").deleteFile();
+        newDir.getChildFile("configs.corrupt.json").deleteFile();
+        check(juce::String::fromUTF8("di trú mang theo .bak/corrupt cũ"),
+              ConfigSnapshotStore::migrateLegacyConfigsFile(destFile, legacyFile, &error)
+                  && newDir.getChildFile("configs.json.bak").loadFileAsString() == "bak-cu"
+                  && newDir.getChildFile("configs.corrupt.json").loadFileAsString() == "corrupt-cu");
+        // UTF-16LE BOM (Notepad/PowerShell 5.1) doc duoc, file qua
+        // tran 4 MiB bao corrupt ro, chuoi dieu khien bi tu choi.
+        {
+            juce::MemoryOutputStream mos;
+            mos.writeByte((char) 0xff); mos.writeByte((char) 0xfe);
+            for (auto c : juce::JSON::toString(ConfigSnapshotStore::emptyRoot())) {
+                mos.writeByte((char) (c & 0xff));
+                mos.writeByte((char) ((c >> 8) & 0xff));
+            }
+            destFile.replaceWithData(mos.getData(), mos.getDataSize());
+            check(juce::String::fromUTF8("configs UTF-16LE BOM nạp được"),
+                  !ConfigSnapshotStore(destFile).load().corrupt);
+            destFile.replaceWithText(juce::String::repeatedString(" ", 4 * 1024 * 1024 + 1));
+            auto tooBig = ConfigSnapshotStore(destFile).load();
+            check(juce::String::fromUTF8("configs quá 4 MiB báo corrupt rõ"),
+                  tooBig.corrupt && tooBig.error.contains(juce::String::fromUTF8("quá 4 MiB")));
+            auto ctrl = sampleSnapshot("ctrl-in", 0);
+            ctrl.getProperty("device", juce::var()).getDynamicObject()
+                ->setProperty("friendlyIn", "Mic\nGia");
+            check(juce::String::fromUTF8("chuỗi điều khiển trong snapshot bị từ chối"),
+                  !ConfigSnapshotStore(destFile).saveSlot(0, "Ctrl", ctrl, &error));
+        }
+        // Vong G: UTF-16 surrogate le va UTF-8 hong bao corrupt ro,
+        // khong thay ky tu im lang; ban phu cu van duoc mang khi
+        // file chinh cu da mat.
+        {
+            juce::MemoryOutputStream mos;
+            mos.writeByte((char) 0xff); mos.writeByte((char) 0xfe);
+            mos.writeByte((char) 0x00); mos.writeByte((char) 0xd8);
+            destFile.replaceWithData(mos.getData(), mos.getDataSize());
+            check(juce::String::fromUTF8("UTF-16 surrogate lẻ báo corrupt"),
+                  ConfigSnapshotStore(destFile).load().corrupt);
+            const unsigned char badUtf8[] = { '{', 0xc0, 0x80, '}' };
+            destFile.replaceWithData(badUtf8, sizeof(badUtf8));
+            check(juce::String::fromUTF8("UTF-8 overlong báo corrupt"),
+                  ConfigSnapshotStore(destFile).load().corrupt);
+            legacyFile.deleteFile();
+            newDir.getChildFile("configs.json.bak").deleteFile();
+            check(juce::String::fromUTF8("mất file chính cũ vẫn mang .bak cũ"),
+                  !ConfigSnapshotStore::migrateLegacyConfigsFile(
+                       migRoot.getChildFile("Moi2").getChildFile("configs.json"),
+                       legacyFile, &error)
+                      && migRoot.getChildFile("Moi2")
+                             .getChildFile("configs.json.bak")
+                             .loadFileAsString() == "bak-cu");
+        }
+        // Vong J: corrupt timestamped duoc mang theo, canh bao ban
+        // phu tich luy ca hai ban loi.
+        {
+            legacyDir.getChildFile("configs.corrupt-123-456.json")
+                .replaceWithText("corrupt-timestamped");
+            check(juce::String::fromUTF8("di trú mang theo corrupt timestamped cũ"),
+                  !ConfigSnapshotStore::migrateLegacyConfigsFile(
+                       migRoot.getChildFile("Moi3").getChildFile("configs.json"),
+                       legacyFile, &error)
+                      && migRoot.getChildFile("Moi3")
+                             .getChildFile("configs.corrupt-123-456.json")
+                             .loadFileAsString() == "corrupt-timestamped");
+            legacyDir.getChildFile("configs.json.bak").deleteFile();
+            legacyDir.getChildFile("configs.json.bak").createDirectory();
+            legacyDir.getChildFile("configs.corrupt.json").deleteFile();
+            legacyDir.getChildFile("configs.corrupt.json").createDirectory();
+            newDir.getChildFile("configs.json.bak").deleteFile();
+            newDir.getChildFile("configs.corrupt.json").deleteFile();
+            const bool migOk = ConfigSnapshotStore::migrateLegacyConfigsFile(
+                destFile, legacyFile, &error);
+            check(juce::String::fromUTF8("cảnh báo bản phụ tích lũy cả .bak và corrupt"),
+                  migOk && error.contains("configs.json.bak")
+                      && error.contains("configs.corrupt.json"));
+        }
         migRoot.deleteRecursively();
+    }
+    {   // Vong J: .bak symlink ghi vao dich link, thu muc cha symlink
+        // ghi vao thu muc that, ten file dai tmp/.bak khong vuot tran.
+        auto bakTarget = dir.getChildFile("bak-dich.json");
+        auto bakLink = dir.getChildFile("configs.json.bak");
+        // Dua dich ve ban tot truoc: ban hong thi .bak co y khong
+        // cap nhat de giu ban tot cuoi cung.
+        store.saveSlot(2, "TruocBakLink", sampleSnapshot("bak-in", 1),
+                       &error);
+        bakLink.deleteFile();
+        if (bakLink.createSymbolicLink(bakTarget, true)) {
+            const auto beforeBak = store.file().loadFileAsString();
+            check(juce::String::fromUTF8(".bak symlink ghi vào đích, link còn nguyên"),
+                  store.saveSlot(3, "BakLink", sampleSnapshot("bak-in2", 1),
+                                 &error)
+                      && bakLink.isSymbolicLink()
+                      && bakTarget.loadFileAsString() == beforeBak);
+        }
+        auto realDir = dir.getChildFile("thu-muc-that");
+        realDir.createDirectory();
+        auto linkDir = dir.getChildFile("thu-muc-link");
+        if (linkDir.createSymbolicLink(realDir, true)) {
+            ConfigSnapshotStore dirLinkStore(
+                linkDir.getChildFile("configs.json"));
+            check(juce::String::fromUTF8("lưu qua thư mục symlink vào thư mục thật"),
+                  dirLinkStore.saveSlot(0, "QuaThuMucLink",
+                                        sampleSnapshot("dirlink-in", 0),
+                                        &error)
+                      && linkDir.isSymbolicLink()
+                      && realDir.getChildFile("configs.json").existsAsFile());
+        }
+#if !defined(_WIN32)
+        auto longStore = ConfigSnapshotStore(dir.getChildFile(
+            juce::String::repeatedString("a", 220) + ".json"));
+        check(juce::String::fromUTF8("tên file dài lưu được, tmp/.bak không vượt trần"),
+              longStore.saveSlot(0, "TenDai", sampleSnapshot("long-in", 0),
+                                 &error)
+                  && longStore.saveSlot(1, "TenDai2",
+                                        sampleSnapshot("long-in2", 1),
+                                        &error)
+                  && !longStore.load().corrupt
+                  && dir.findChildFiles(juce::File::findFiles, false,
+                                        "*.tmp").isEmpty());
+        auto fifoFile = dir.getChildFile("fifo-configs.json");
+        if (::mkfifo(fifoFile.getFullPathName().toUTF8().getAddress(),
+                     0600) == 0) {
+            ConfigSnapshotStore fifoStore(fifoFile);
+            check(juce::String::fromUTF8("configs là FIFO báo corrupt, không ghi đè"),
+                  fifoStore.load().corrupt
+                      && !fifoStore.saveSlot(0, "Fifo",
+                                             sampleSnapshot("fifo-in", 0),
+                                             &error)
+                      && fifoFile.exists());
+        }
+#endif
+    }
+    {   // Vong K: zero-width bi tu choi, ten tho khong lo bi chan,
+        // .bak alias dich dung luu, corrupt alias dich sinh ban
+        // timestamped doc lap, symlink to tien xa, ten dai 250.
+        auto zw = sampleSnapshot("zw-in", 0);
+        zw.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic\xe2\x80\x8bGia"));
+        check(juce::String::fromUTF8("zero-width trong friendlyIn bị từ chối"),
+              !store.saveSlot(4, "ZeroWidth", zw, &error));
+        check(juce::String::fromUTF8("tên ô thô khổng lồ bị chặn trước trim"),
+              !store.saveSlot(4,
+                              juce::String::repeatedString(" ", 2000) + "x",
+                              sampleSnapshot("x", 0), &error));
+        auto bakAlias = dir.getChildFile("configs.json.bak");
+        bakAlias.deleteFile();
+        if (bakAlias.createSymbolicLink(store.file(), true)) {
+            const auto beforeAlias = store.file().loadFileAsString();
+            check(juce::String::fromUTF8(".bak trỏ về chính đích thì dừng lưu, đích nguyên"),
+                  !store.saveSlot(4, "BakAlias",
+                                  sampleSnapshot("alias-in", 0), &error)
+                      && store.file().loadFileAsString() == beforeAlias);
+            bakAlias.deleteFile();
+        }
+        auto corruptAlias = dir.getChildFile("configs.corrupt.json");
+        store.file().replaceWithText("hong-alias-k");
+        corruptAlias.deleteFile();
+        if (corruptAlias.createSymbolicLink(store.file(), true)) {
+            bool savedAlias = store.saveSlot(0, "SauHongAlias",
+                                             sampleSnapshot("alias2-in", 0),
+                                             &error);
+            bool stamped = false;
+            for (auto f : dir.findChildFiles(juce::File::findFiles, false,
+                                             "configs.corrupt-*.json"))
+                stamped = stamped
+                          || f.loadFileAsString() == "hong-alias-k";
+            check(juce::String::fromUTF8("corrupt trỏ về đích vẫn sao bản hỏng timestamped"),
+                  savedAlias && stamped && !store.load().corrupt);
+            corruptAlias.deleteFile();
+        }
+        auto realSub = dir.getChildFile("to-tien-that").getChildFile("sub");
+        realSub.createDirectory();
+        auto linkAncestor = dir.getChildFile("to-tien-link");
+        if (linkAncestor.createSymbolicLink(
+                dir.getChildFile("to-tien-that"), true)) {
+            ConfigSnapshotStore ancestorStore(
+                linkAncestor.getChildFile("sub")
+                    .getChildFile("configs.json"));
+            check(juce::String::fromUTF8("lưu qua symlink thư mục tổ tiên vào đích thật"),
+                  ancestorStore.saveSlot(0, "ToTien",
+                                         sampleSnapshot("ancestor-in", 0),
+                                         &error)
+                      && linkAncestor.isSymbolicLink()
+                      && realSub.getChildFile("configs.json").existsAsFile()
+                      && realSub.getChildFile("configs.json.lock")
+                             .existsAsFile());
+        }
+#if !defined(_WIN32)
+        auto long250 = ConfigSnapshotStore(dir.getChildFile(
+            juce::String::repeatedString("b", 245) + ".json"));
+        check(juce::String::fromUTF8("tên file 250 byte lưu được, .lock không vượt trần"),
+              long250.saveSlot(0, "Ten250", sampleSnapshot("long250-in", 0),
+                               &error)
+                  && long250.saveSlot(1, "Ten250b",
+                                      sampleSnapshot("long250-in2", 1),
+                                      &error)
+                  && !long250.load().corrupt);
+#endif
+    }
+    {   // Vong L: .bak hardlink ve dich dung luu, duong .. cung
+        // dich, truong la khong lo loi ngan, cfg legacy gia tri
+        // khong lo bi tu choi giu nen.
+        auto bakHard = dir.getChildFile("configs.json.bak");
+        bakHard.deleteFile();
+#if defined(_WIN32)
+        const bool hardMade = CreateHardLinkW(
+            bakHard.getFullPathName().toWideCharPointer(),
+            store.file().getFullPathName().toWideCharPointer(),
+            nullptr) != FALSE;
+#else
+        const bool hardMade = ::link(
+            store.file().getFullPathName().toUTF8().getAddress(),
+            bakHard.getFullPathName().toUTF8().getAddress()) == 0;
+#endif
+        if (hardMade) {
+            const auto beforeHard = store.file().loadFileAsString();
+            check(juce::String::fromUTF8(".bak hardlink về chính đích thì dừng lưu, đích nguyên"),
+                  !store.saveSlot(4, "BakHard",
+                                  sampleSnapshot("hard-in", 0), &error)
+                      && store.file().loadFileAsString() == beforeHard);
+            bakHard.deleteFile();
+        }
+        auto subDir = dir.getChildFile("sub-dotdot");
+        subDir.createDirectory();
+        ConfigSnapshotStore dotDotStore(
+            subDir.getChildFile("..").getChildFile("configs.json"));
+        check(juce::String::fromUTF8("lưu qua đường .. vào cùng configs.json"),
+              dotDotStore.saveSlot(5, "DotDot",
+                                   sampleSnapshot("dotdot-in", 1), &error)
+                  && ConfigSnapshotStore::slotName(store.load().root, 5)
+                         == "DotDot");
+        auto hugeRoot = ConfigSnapshotStore::emptyRoot();
+        hugeRoot.getDynamicObject()->setProperty(
+            juce::String::repeatedString("x", 5000), 1);
+        juce::String hugeError;
+        check(juce::String::fromUTF8("trường lạ khổng lồ lỗi báo ngắn"),
+              !ConfigSnapshotStore::validate(hugeRoot, &hugeError)
+                  && hugeError.length() < 200);
+        juce::var legacyOut;
+        const auto cfgHuge = juce::String("Driver=ASIO\nCal=")
+            + juce::String::repeatedString("9", 5000)
+            + "\nIn1Cal=3\n";
+        check(juce::String::fromUTF8("cfg legacy Cal khổng lồ bị từ chối, In1Cal vẫn áp"),
+              ConfigSnapshotStore::importLegacyCfgV0630(
+                  sampleSnapshot("legacy-huge", 0), cfgHuge, legacyOut,
+                  &error)
+                  && (double) legacyOut.getProperty("device", juce::var())
+                             .getProperty("calOffsetCh0", -999.0) == 1.5
+                  && (double) legacyOut.getProperty("device", juce::var())
+                             .getProperty("calOffsetCh1", -999.0) == 3.0);
+    }
+    {   // Vong M: format vo hinh con sot bi tu choi, chuoi symlink
+        // dai hon tran 8 cu van ghi vao dich that.
+        auto fmt = sampleSnapshot("fmt-in", 0);
+        fmt.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic\xc2\xadGia"));
+        check(juce::String::fromUTF8("soft hyphen trong friendlyIn bị từ chối"),
+              !store.saveSlot(4, "FormatAn", fmt, &error));
+        auto chainReal = dir.getChildFile("chain-that.json");
+        chainReal.replaceWithText("{}");
+        auto chainHead = chainReal;
+        bool chainMade = true;
+        for (int i = 0; i < 12; ++i) {
+            auto link = dir.getChildFile("chain-" + juce::String(i)
+                                         + ".json");
+            if (!link.createSymbolicLink(chainHead, true)) {
+                chainMade = false;
+                break;
+            }
+            chainHead = link;
+        }
+        if (chainMade) {
+            ConfigSnapshotStore chainStore(chainHead);
+            check(juce::String::fromUTF8("chuỗi symlink 12 nấc lưu vào đích thật"),
+                  chainStore.saveSlot(0, "ChuoiLink",
+                                      sampleSnapshot("chain-in", 0),
+                                      &error)
+                      && chainHead.isSymbolicLink()
+                      && !ConfigSnapshotStore(chainReal).load().corrupt);
+        }
+    }
+    {   // Vong N: VS/format mien moi bi tu choi, ten trung khoang
+        // trang Unicode bi chan, so legacy dau tru Unicode parse dung.
+        auto vs = sampleSnapshot("vs-in", 0);
+        vs.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic\xef\xb8\x8fGia"));
+        check(juce::String::fromUTF8("variation selector trong friendlyIn bị từ chối"),
+              !store.saveSlot(4, "VsAn", vs, &error));
+        check(juce::String::fromUTF8("tên ô trùng khoảng trắng Unicode bị từ chối"),
+              !store.saveSlot(4, juce::String::fromUTF8("Dàn\xc2\xa0cưới"),
+                              sampleSnapshot("dup-in", 0), &error));
+        juce::var legacyN;
+        check(juce::String::fromUTF8("cfg legacy Cal dấu trừ Unicode áp đúng"),
+              ConfigSnapshotStore::importLegacyCfgV0630(
+                  sampleSnapshot("legacy-n", 0),
+                  juce::String::fromUTF8("In1Cal=\xe2\x88\x922,5\n"),
+                  legacyN, &error)
+                  && (double) legacyN.getProperty("device", juce::var())
+                             .getProperty("calOffsetCh0", 999.0) == -2.5);
     }
     dir.deleteRecursively();
     log += allOk ? "SELFTEST PASS config-snapshot\n" : "SELFTEST FAIL config-snapshot\n";

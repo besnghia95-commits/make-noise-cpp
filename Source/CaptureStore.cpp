@@ -14,9 +14,12 @@
 #include <cstdlib>
 #include <limits>
 #include <atomic>
+#include <cstring>
+#include <memory>
 #if !defined(_WIN32)
  #include <fcntl.h>
  #include <sys/file.h>
+ #include <sys/stat.h>
  #include <unistd.h>
 #endif
 
@@ -29,11 +32,76 @@ static double delayOrNan(double v) {
     return validDelayMs(v) ? v
         : std::numeric_limits<double>::quiet_NaN();
 }
+// Khoang trang Unicode (vong O, cung mien WASAPI/WinMM N):
+// ten/stamp chuan hoa thanh trang thuong, so dan tu Excel/
+// tai lieu khong bi bo chi vi dem bang NBSP/ideographic.
+static bool isUnicodeSpaceChar(unsigned int c) {
+    return c == 0x00A0 || c == 0x1680
+        || (c >= 0x2000 && c <= 0x200A)
+        || c == 0x202F || c == 0x205F || c == 0x3000;
+}
+// Format vo hinh: zero-width/word-joiner + bidi + BOM + soft
+// hyphen/Arabic letter mark/Mongolian vowel separator/format
+// cu/interlinear annotation + Main M (combining grapheme
+// joiner, Khmer inherent, Braille blank, Hangul filler,
+// halfwidth filler, shorthand/musical, tag) + vong N/O
+// (variation selector, Hangul choseong/jungseong filler,
+// object replacement, noncharacter FDD0-FDEF + xFFFE/xFFFF
+// moi mat phang, tag chua gan toi U+E00FF) - cung chuan
+// AudioTypes O/WASAPI N/WinMM N/Menu N/Config N.
+static bool isInvisibleFormatChar(unsigned int c) {
+    return (c >= 0x200B && c <= 0x200F) || c == 0x2060
+        || (c >= 0x202A && c <= 0x202E)
+        || (c >= 0x2066 && c <= 0x206F) || c == 0xFEFF
+        || c == 0x00AD || c == 0x061C || c == 0x180E
+        || (c >= 0xFFF9 && c <= 0xFFFB)
+        || c == 0x034F || c == 0x17B4 || c == 0x17B5
+        || c == 0x2800 || c == 0x3164 || c == 0xFFA0
+        || (c >= 0x1BCA0 && c <= 0x1BCA3)
+        || (c >= 0x1D173 && c <= 0x1D17A)
+        || c == 0xE0001 || (c >= 0xE0020 && c <= 0xE00FF)
+        || (c >= 0xFE00 && c <= 0xFE0F)
+        || (c >= 0xE0100 && c <= 0xE01EF)
+        || c == 0x115F || c == 0x1160 || c == 0xFFFC
+        || (c >= 0xFDD0 && c <= 0xFDEF)
+        || (c & 0xFFFEu) == 0xFFFEu;
+}
+// Ky tu dieu khien C0/DEL + C1 + tach dong/doan + format vo
+// hinh: ten/stamp chua cac ky tu nay doi thanh khoang trang,
+// file chua tho thi decode chan (tru BOM dau file UTF-8) -
+// ten chua ky tu vo hinh khong gia mao ten khac.
+static bool isBadTextChar(unsigned int c) {
+    return c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)
+        || c == 0x2028 || c == 0x2029
+        || isInvisibleFormatChar(c);
+}
+// Chuan hoa so dan tu Excel/tai lieu/web: dau tru Unicode
+// U+2212/gach noi U+2010-U+2015 thanh '-', khoang trang
+// Unicode thanh trang thuong, format vo hinh bo di. Ky tu
+// dieu khien that (tab/newline giua so) giu nguyen de chan,
+// khong gop "1\t2" thanh 12.
+static juce::String normalizeNumberText(const juce::String& text) {
+    juce::String norm;
+    for (auto c : text) {
+        const unsigned int u = (unsigned int) c;
+        if (u == 0x2212 || (u >= 0x2010 && u <= 0x2015)) norm += '-';
+        else if (isUnicodeSpaceChar(u)) norm += ' ';
+        else if (isInvisibleFormatChar(u)) continue;
+        else norm += juce::String::charToString(c);
+    }
+    return norm;
+}
 // Số thập phân chặt: toàn chuỗi phải là một số ("1.2.3", "1abc", "e5"
 // bị từ chối thay vì getDoubleValue cắt cụt thành số giả).
 static bool strictNumber(const juce::String& text, double& value) {
-    const auto s = text.trim();
-    if (s.isEmpty() || !s.containsOnly("0123456789+-.eE")) return false;
+    // Truong so khong lo (file ngoai/settings hong): tu choi truoc
+    // khi trim/quet/copy toan chuoi, giu value de caller giu muc
+    // an toan (kieu parse muc Stage5 L). So that dai nhat vai chuc
+    // ky tu ke ca so mu.
+    if (text.length() > 1024) return false;
+    const auto s = normalizeNumberText(text).trim();
+    if (s.isEmpty() || s.length() > 64
+        || !s.containsOnly("0123456789+-.eE")) return false;
     const std::string utf8 = s.toStdString();
     char* end = nullptr;
     errno = 0;
@@ -55,16 +123,6 @@ static double wrapPhase(double phase) {
     if (w <= 0.0) w += 360.0;
     return w - 180.0;
 }
-static int clampVarCount(const juce::var& v, int lo, int hi, int fallback) {
-    if (v.isVoid() || v.isString() || v.isBool() || v.isObject()
-        || v.isArray())
-        return fallback;
-    const double d = (double)v;
-    if (!std::isfinite(d)) return fallback;
-    if (d <= (double)lo) return lo;
-    if (d >= (double)hi) return hi;
-    return (int)d;
-}
 
 
 namespace {
@@ -72,13 +130,20 @@ namespace {
 // CreateFileW(CREATE_NEW: khong ghi de file tam cua tien trinh khac)
 // + WriteFile lap + FlushFileBuffers (fsync that). Chi goi tren file
 // tam duy nhat roi thay nguyen tu sang dich.
-bool writeBytesDurableNew(const juce::File& file, const void* data,
-                          size_t bytes) {
+// Phan biet trung ten tam (thu ten khac) voi loi dia/quyen (dung
+// ngay, khong thu mu 8 lan che loi that nhu vong H).
+enum class WriteNewResult { ok, exists, failed };
+WriteNewResult writeBytesDurableNew(const juce::File& file,
+                                    const void* data, size_t bytes) {
 #if defined(_WIN32)
     HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
                            GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        return err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS
+            ? WriteNewResult::exists : WriteNewResult::failed;
+    }
     const auto* p = static_cast<const unsigned char*>(data);
     size_t left = bytes;
     bool ok = true;
@@ -90,19 +155,34 @@ bool writeBytesDurableNew(const juce::File& file, const void* data,
     }
     if (ok) ok = FlushFileBuffers(h) != FALSE;
     ok = (CloseHandle(h) != FALSE) && ok;
-    if (!ok) file.deleteFile();
-    return ok;
+    if (!ok) file.deleteFile(); // chi xoa tam do dang cua minh
+    return ok ? WriteNewResult::ok : WriteNewResult::failed;
 #else
-    if (file.exists()) return false;
-    juce::MemoryBlock block(data, bytes);
-    if (!file.replaceWithData(block.getData(), block.getSize())) {
-        file.deleteFile();
-        return false;
+    // POSIX cung CREATE_NEW that: O_EXCL khong ghi de tam cua tien
+    // trinh khac, ghi lap + fsync truoc khi dong (truoc day
+    // replaceWithData vua co khe race exists() vua khong fsync).
+    const auto pathUtf8 = file.getFullPathName().toUTF8();
+    const int fd = ::open(pathUtf8.getAddress(),
+                          O_CREAT | O_EXCL | O_WRONLY, 0600);
+    if (fd < 0)
+        return errno == EEXIST ? WriteNewResult::exists
+                               : WriteNewResult::failed;
+    const auto* p = static_cast<const unsigned char*>(data);
+    size_t left = bytes;
+    bool ok = true;
+    while (ok && left > 0) {
+        const ssize_t done = ::write(fd, p, left);
+        if (done <= 0) { if (done < 0 && errno == EINTR) continue; ok = false; }
+        else { p += (size_t)done; left -= (size_t)done; }
     }
-    return true;
+    if (ok) ok = ::fsync(fd) == 0;
+    ok = (::close(fd) == 0) && ok;
+    if (!ok) file.deleteFile(); // chi xoa tam do dang cua minh
+    return ok ? WriteNewResult::ok : WriteNewResult::failed;
 #endif
 }
-bool writeTextDurableNew(const juce::File& file, const juce::String& text) {
+WriteNewResult writeTextDurableNew(const juce::File& file,
+                                   const juce::String& text) {
     const auto utf8 = text.toUTF8();
     return writeBytesDurableNew(file, utf8.getAddress(),
                                 utf8.sizeInBytes() - 1);
@@ -127,8 +207,11 @@ bool replaceFileDurable(const juce::File& tmp, const juce::File& dest) {
     }
     return false;
 #else
-    // moveFileTo cua JUCE ghi de dich; tam cung thu muc nen la rename.
-    return tmp.moveFileTo(dest);
+    // rename(2) cung thu muc: nguyen tu, ghi de dich, khong khe
+    // copy+delete cua moveFileTo khi rename loi.
+    const auto tmpUtf8 = tmp.getFullPathName().toUTF8();
+    const auto destUtf8 = dest.getFullPathName().toUTF8();
+    return ::rename(tmpUtf8.getAddress(), destUtf8.getAddress()) == 0;
 #endif
 }
 void flushParentDirectory(const juce::File& file) {
@@ -142,36 +225,294 @@ void flushParentDirectory(const juce::File& file) {
         CloseHandle(h);
     }
 #else
-    juce::ignoreUnused(file);
+    const auto dirUtf8 = file.getParentDirectory()
+                             .getFullPathName().toUTF8();
+    const int fd = ::open(dirUtf8.getAddress(), O_RDONLY);
+    if (fd >= 0) { ::fsync(fd); ::close(fd); } // best-effort
 #endif
 }
 juce::File uniqueSiblingTmp(const juce::File& dest, const char* tag) {
     static std::atomic<unsigned int> counter {0};
+    // Ten dich gan tran 255 byte: cat ten tam, khong de CREATE_NEW
+    // loi ten qua dai mai mai.
+    auto base = dest.getFileName();
+    // Cat theo byte UTF-8 (ten 80 ky tu tieng Viet co the >200
+    // byte, cong hau to vuot tran 255 byte cua he thong file).
+    while (base.toUTF8().sizeInBytes() - 1 > 80)
+        base = base.dropLastCharacters(1);
     return dest.getSiblingFile(
-        dest.getFileName() + "." + tag + "-"
+        base + "." + tag + "-"
         + juce::String(juce::Time::currentTimeMillis()) + "-"
         + juce::String(juce::Random::getSystemRandom().nextInt()) + "-"
-        + juce::String((int) counter.fetch_add(1))
+        + juce::String::toHexString((long long) counter.fetch_add(1))
         + ".tmp");
+}
+// Ten .bak canh dich: dich gan tran 255 byte thi cat goc theo
+// byte de +.bak van vua, save/load dung chung mot ham de khong
+// lech cho tim ban sao luu.
+juce::File bakSiblingFile(const juce::File& dest) {
+    auto name = dest.getFileName();
+    while (name.toUTF8().sizeInBytes() - 1 > 251)
+        name = name.dropLastCharacters(1);
+    return dest.getSiblingFile(name + ".bak");
+}
+// Ten .lock canh dich: dich gan tran 255 byte thi cat goc theo
+// byte de +.lock van vua (truoc day dich >250 byte khoa POSIX
+// mo loi mai mai); ten <=250 byte giu nguyen khoa cu.
+juce::File lockSiblingFile(const juce::File& dest) {
+    auto name = dest.getFileName();
+    while (name.toUTF8().sizeInBytes() - 1 > 250)
+        name = name.dropLastCharacters(1);
+    return dest.getSiblingFile(name + ".lock");
+}
+// Khoa duong dan chuan hoa tu vung (kieu Config L): bo '.'/dau
+// phan cach trung, giai '..' bang tu vung (giu UNC/goc o dia) -
+// dir/sub/../phien.szs va dir/phien.szs cung khoa mutex Windows
+// va cung alias khi so .bak/dich, khong hai instance chen nhau
+// chi vi duong dan viet khac nhau. Chi la khoa so sanh, khong
+// viet lai duong dan ghi (symlink/.. that van theo he thong file).
+juce::String normalizedPathKey(const juce::File& file) {
+    const auto p = file.getFullPathName().replaceCharacter('\\', '/');
+    const bool absolute = p.startsWithChar('/');
+    const bool unc = p.startsWith("//");
+    // Vong N kieu Config M: C:phien.szs (drive-relative, theo
+    // thu muc hien tai cua o C:) khac C:/phien.szs, khoa giu
+    // dau rieng; '..' khong vuot server+share UNC/o dia.
+    const bool drive = p.length() >= 2 && p[1] == ':';
+    const bool driveRooted = drive && p.length() >= 3 && p[2] == '/';
+    const bool driveRelative = drive && !driveRooted;
+    const size_t rootParts = unc ? 2 : (drive ? 1 : 0);
+    const bool rooted = absolute || driveRooted;
+    std::vector<juce::String> parts;
+    for (auto part : juce::StringArray::fromTokens(p, "/", "")) {
+        if (part.isEmpty() || part == ".") continue;
+#if defined(_WIN32)
+        // Win32 bo dau cham/trang cuoi moi thanh phan:
+        // phien.szs. va phien.szs cung mot file, khoa phai cung.
+        if (part != ".." && !(parts.empty() && drive))
+            while (part.length() > 1
+                   && (part.endsWithChar('.') || part.endsWithChar(' ')))
+                part = part.dropLastCharacters(1);
+#endif
+        if (part == "..") {
+            if (parts.size() > rootParts && parts.back() != "..")
+                parts.pop_back();
+            else if (!rooted)
+                parts.push_back(part);
+            continue;
+        }
+        parts.push_back(part);
+    }
+    juce::String key;
+    for (size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) key += "/";
+        key += parts[i];
+    }
+    if (unc) key = "//" + key;
+    else if (absolute) key = "/" + key;
+    else if (driveRelative && !parts.empty()) {
+        // Giu C:./... de khac C:/... sau khi ghep.
+        juce::String rest;
+        for (size_t i = 1; i < parts.size(); ++i) {
+            if (i > 1) rest += "/";
+            rest += parts[i];
+        }
+        key = parts[0] + "/./" + rest;
+    }
+#if defined(_WIN32)
+    key = key.replaceCharacter('/', '\\').toLowerCase();
+#endif
+    return key;
+}
+// Hai duong dan cung mot file that (hardlink): .bak hardlink toi
+// dich khong phai ban sao doc lap - thay dich nguyen tu pha
+// hardlink va .bak giu ban cu tuong la sao luu, phai chan ro.
+// POSIX so dev+ino, Windows so volume+file index.
+bool sameFileIdentity(const juce::File& a, const juce::File& b) {
+#if defined(_WIN32)
+    auto identityOf = [](const juce::File& f, unsigned long long& vol,
+                         unsigned long long& index) {
+        HANDLE h = CreateFileW(f.getFullPathName().toWideCharPointer(),
+                               0, FILE_SHARE_READ | FILE_SHARE_WRITE
+                                   | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info {};
+        const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+        CloseHandle(h);
+        if (!ok) return false;
+        vol = info.dwVolumeSerialNumber;
+        index = ((unsigned long long) info.nFileIndexHigh << 32)
+            | info.nFileIndexLow;
+        return true;
+    };
+    unsigned long long volA = 0, idxA = 0, volB = 0, idxB = 0;
+    // File index 0 (he thong file khong cap index that) khong
+    // duoc coi la cung file: hai file khac nhau cung index 0
+    // se bi chan luu oan nhu .bak hardlink.
+    return identityOf(a, volA, idxA) && identityOf(b, volB, idxB)
+        && idxA != 0 && volA == volB && idxA == idxB;
+#else
+    struct stat sa {}, sb {};
+    return ::stat(a.getFullPathName().toUTF8().getAddress(), &sa) == 0
+        && ::stat(b.getFullPathName().toUTF8().getAddress(), &sb) == 0
+        && sa.st_ino != 0
+        && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+// Dich ton tai nhung khong phai file thuong (FIFO/thiet bi/
+// reparse chua giai): thay nguyen tu se thay ca node do bang
+// file thuong im lang, phai tu choi ro (kieu Config J).
+bool pathExistsNonRegular(const juce::File& file) {
+#if defined(_WIN32)
+    const DWORD attrs = GetFileAttributesW(
+        file.getFullPathName().toWideCharPointer());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+    return (attrs & (FILE_ATTRIBUTE_DEVICE
+                     | FILE_ATTRIBUTE_REPARSE_POINT)) != 0;
+#else
+    struct stat st {};
+    if (::stat(file.getFullPathName().toUTF8().getAddress(), &st) != 0)
+        return false;
+    return !S_ISREG(st.st_mode) && !S_ISDIR(st.st_mode);
+#endif
+}
+// Doc tung doan toi da cap byte: file phinh len giua luc kiem
+// getSize() va doc cung khong nap het vao RAM (OOM file ngoai).
+bool readFileBytesCapped(const juce::File& file, long long cap,
+                         juce::MemoryBlock& bytes) {
+    bytes.reset();
+    if (cap < 0) return false;
+#if !defined(_WIN32)
+    // Mo fd O_NONBLOCK + fstat tren chinh fd do: stat roi mo lai
+    // qua stream co khe doi file thanh FIFO giua hai buoc lam treo
+    // cho writer; chi doc file thuong, symlink toi file thuong
+    // van qua duoc.
+    const auto pathUtf8 = file.getFullPathName().toUTF8();
+    const int fd = ::open(pathUtf8.getAddress(), O_RDONLY | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat st {};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)
+        || st.st_size < 0 || (long long) st.st_size > cap) {
+        ::close(fd);
+        return false;
+    }
+    const long long initialSize = (long long) st.st_size;
+    unsigned char chunk[65536];
+    bool ok = true;
+    while (ok) {
+        const ssize_t done = ::read(fd, chunk, sizeof(chunk));
+        if (done < 0) { if (errno == EINTR) continue; ok = false; }
+        else if (done == 0) break;
+        else {
+            if ((long long) bytes.getSize() + done > cap) ok = false;
+            else bytes.append(chunk, (size_t) done);
+        }
+    }
+    ::close(fd);
+    // File bi cat ngan/phinh giua luc kiem size va doc: ban doc
+    // khong con la mot snapshot nhat quan, bao loi thay vi nap
+    // phien cut ngam (parse van co the thanh cong thieu trace).
+    return ok && (long long) bytes.getSize() == initialSize;
+#else
+    const long long initialSize = file.getSize();
+    if (initialSize < 0 || initialSize > cap) return false;
+    auto stream = file.createInputStream();
+    if (stream == nullptr || stream->failedToOpen()) return false;
+    unsigned char chunk[65536];
+    while (!stream->isExhausted()) {
+        const int done = stream->read(chunk, (int) sizeof(chunk));
+        if (done < 0) return false;
+        if (done == 0) break;
+        if ((long long) bytes.getSize() + done > cap) return false;
+        bytes.append(chunk, (size_t) done);
+    }
+    return (long long) bytes.getSize() == initialSize;
+#endif
 }
 bool fileBytesEqual(const juce::File& file, const juce::MemoryBlock& want) {
     juce::MemoryBlock back;
-    return file.loadFileAsData(back) && back == want;
+    return readFileBytesCapped(file, (long long) want.getSize(), back)
+        && back == want;
+}
+// Dich ghi that khi file la symlink (kieu Config I): thay nguyen
+// tu tren duong dan link pha link + dich giu ban cu; ghi vao dich
+// link thi link con nguyen, link hong cung tao duoc file dich.
+juce::File effectiveDestFile(const juce::File& file) {
+    // Giai chuoi symlink cua chinh file va moi to tien (link ->
+    // link -> dich, thu muc link -> thu muc that, kieu Config K):
+    // khoa/tmp/.bak canh dich that, hai duong dan qua link khac
+    // nhau toi cung dich chung khoa.
+    auto result = file;
+    // Chuoi link dai hon 8 (link -> link -> ... -> dich) truoc
+    // day dung giua chung roi thay nguyen tu pha link o buoc 9;
+    // tran 40 + nho duong da qua chan vong lap that.
+    std::vector<juce::String> visited;
+    for (int hop = 0; hop < 40; ++hop) {
+        const auto here = normalizedPathKey(result);
+        bool seen = false;
+        for (const auto& v : visited) seen = seen || v == here;
+        if (seen) break; // vong lap link: giu duong hien tai
+        visited.push_back(here);
+        if (result.isSymbolicLink()) {
+            const auto target = result.getLinkedTarget();
+            if (target.getFullPathName().isEmpty()
+                || target == result)
+                break;
+            result = target;
+            continue;
+        }
+        // To tien xa la symlink (linkDir/sub/phien.szs, kieu
+        // Config K): chi giai cha truc tiep thi khoa/tmp/.bak
+        // nam canh duong link, hai duong qua link khac nhau toi
+        // cung dich khac khoa chen nhau duoc.
+        std::vector<juce::String> suffix;
+        auto ancestor = result.getParentDirectory();
+        suffix.push_back(result.getFileName());
+        bool resolved = false;
+        while (ancestor.getFullPathName().isNotEmpty()
+               && ancestor.getParentDirectory() != ancestor) {
+            if (ancestor.isSymbolicLink()) {
+                const auto target = ancestor.getLinkedTarget();
+                if (target.getFullPathName().isEmpty()
+                    || target == ancestor)
+                    break;
+                auto rebuilt = target;
+                for (auto it = suffix.rbegin(); it != suffix.rend(); ++it)
+                    rebuilt = rebuilt.getChildFile(*it);
+                result = rebuilt;
+                resolved = true;
+                break;
+            }
+            suffix.push_back(ancestor.getFileName());
+            ancestor = ancestor.getParentDirectory();
+        }
+        if (!resolved) break;
+    }
+    return result;
 }
 // Sao chep nguyen byte src->dest an toan (.bak): tam duy nhat + flush
 // + thay nguyen tu + doc lai so byte; loi thi dest cu giu nguyen,
 // khong copyFileTo ghi de truc tiep lam .bak do dang.
-bool atomicCopyDurable(const juce::File& src, const juce::File& dest) {
+bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn) {
+    const auto src = effectiveDestFile(srcIn);
+    const auto dest = effectiveDestFile(destIn);
+    if (dest.isDirectory() || pathExistsNonRegular(dest)) return false;
+    if (normalizedPathKey(src) == normalizedPathKey(dest)
+        || sameFileIdentity(src, dest))
+        return dest.existsAsFile(); // hardlink: khong thay pha link
     // Tran truoc khi doc het vao RAM: file dich/.bak qua 64 MB khong
     // sao luu duoc thi giu nguyen ca hai, khong OOM.
-    if (src.getSize() < 0 || src.getSize() > 64 * 1024 * 1024)
-        return false;
     juce::MemoryBlock bytes;
-    if (!src.loadFileAsData(bytes)) return false;
+    if (!readFileBytesCapped(src, 64LL * 1024 * 1024, bytes)) return false;
     for (int attempt = 0; attempt < 8; ++attempt) {
         auto tmp = uniqueSiblingTmp(dest, "copy");
-        if (!writeBytesDurableNew(tmp, bytes.getData(), bytes.getSize()))
-            continue; // trung ten tam: thu ten khac
+        const auto wr = writeBytesDurableNew(tmp, bytes.getData(),
+                                             bytes.getSize());
+        if (wr == WriteNewResult::exists) continue; // trung ten tam
+        if (wr != WriteNewResult::ok) return false; // loi dia: dung
         if (!replaceFileDurable(tmp, dest)) { tmp.deleteFile(); return false; }
         flushParentDirectory(dest);
         return fileBytesEqual(dest, bytes);
@@ -187,14 +528,20 @@ class CaptureFileLock {
 public:
     explicit CaptureFileLock(const juce::File& dest) {
 #if defined(_WIN32)
-        const auto path = dest.getFullPathName().toLowerCase();
+        const auto path = normalizedPathKey(dest);
         unsigned long long hash = 1469598103934665603ull;
+        unsigned long long hash2 = 1469598103934665603ull;
         for (auto c : path) {
             hash ^= (unsigned long long) (unsigned int) c;
             hash *= 1099511628211ull;
         }
+        for (int i = path.length() - 1; i >= 0; --i) {
+            hash2 ^= (unsigned long long) (unsigned int) path[i];
+            hash2 *= 1099511628211ull;
+        }
         const auto name = "Local\\MakeNoiseCapture-"
-                          + juce::String::toHexString((long long) hash);
+            + juce::String::toHexString((long long) hash) + "-"
+            + juce::String::toHexString((long long) hash2);
         handle_ = CreateMutexW(nullptr, FALSE, name.toWideCharPointer());
         if (handle_ != nullptr) {
             const DWORD wait = WaitForSingleObject(handle_, 5000);
@@ -203,9 +550,16 @@ public:
 #else
         auto parent = dest.getParentDirectory();
         if (!parent.isDirectory()) parent.createDirectory();
-        const auto lockPath = dest.getFullPathName() + ".lock";
-        const auto lockUtf8 = lockPath.toUTF8();
-        fd_ = ::open(lockUtf8.getAddress(), O_CREAT | O_RDWR, 0600);
+        const auto lockUtf8 = lockSiblingFile(dest)
+                                  .getFullPathName().toUTF8();
+        fd_ = ::open(lockUtf8.getAddress(),
+                         O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+        if (fd_ >= 0) {
+            struct stat lockSt {};
+            if (::fstat(fd_, &lockSt) != 0 || !S_ISREG(lockSt.st_mode)) {
+                ::close(fd_); fd_ = -1; // .lock la FIFO/thiet bi: khong flock
+            }
+        }
         if (fd_ >= 0) {
             for (int i = 0; i < 250 && !locked_; ++i) {
                 locked_ = ::flock(fd_, LOCK_EX | LOCK_NB) == 0;
@@ -244,6 +598,34 @@ bool numericVar(const juce::var& v, double& out) {
 juce::String cappedText(const juce::String& s, int maxChars) {
     return s.length() > maxChars ? s.substring(0, maxChars) : s;
 }
+// Ten/stamp chua ky tu dieu khien (gan thang/import/settings) doi
+// thanh khoang trang + gom trang + trim + cat tran: UI/settings/
+// file ghi ra khong mang NUL/newline gia, dau ;/, trong ten giu
+// nguyen o tang nay (serialize tu lam sach theo dinh dang).
+juce::String cleanControlText(const juce::String& s, int maxChars) {
+    juce::String out;
+    bool lastSpace = true;
+    int scanned = 0;
+    for (auto c : s) {
+        // Ten khong lo toan khoang trang/ky tu xau: chi quet
+        // 8192 ky tu dau (kieu Menu L), khong quet hang MB tren
+        // UI; chu that sau tran coi nhu khong co.
+        if (++scanned > 8192) break;
+        if (isBadTextChar((unsigned int)c)
+            || isUnicodeSpaceChar((unsigned int)c) || c == ' ') {
+            if (!lastSpace) out += ' ';
+            lastSpace = true;
+        } else {
+            out += juce::String::charToString(c);
+            lastSpace = false;
+        }
+        // Ten khong lo tu import/settings: du tran thi dung, phan
+        // dau maxChars khong doi boi ky tu sau (da gom trang,
+        // khong trang dan dau).
+        if (out.length() > maxChars) break;
+    }
+    return cappedText(out.trim(), maxChars);
+}
 } // namespace
 
 juce::Colour CaptureStore::captureColour(int colourIndex) {
@@ -277,6 +659,35 @@ void CaptureStore::syncParallel() {
     histKind.resize(history.size()); histColour.resize(history.size());
     histOffset.resize(history.size()); histDelayMs.resize(history.size());
     histStamp.resize(history.size());
+    // Du lieu gan thang vao cac mang song song (khong qua
+    // addToHistory/readFrom) cung phai ve mien hop le: kind la,
+    // mau ngoai bang, offset NaN/qua tran, delay ngoai -100..100,
+    // ten/stamp dieu khien khong duoc song den serialize/UI.
+    for (size_t i = 0; i < history.size(); ++i) {
+        if (histKind[i] != kindSpectrum && histKind[i] != kindTF)
+            histKind[i] = kindTF;
+        histColour[i] = ((histColour[i] % numColours) + numColours)
+                        % numColours;
+        histOffset[i] = std::isfinite(histOffset[i])
+            ? juce::jlimit(-60.0, 60.0, histOffset[i]) : 0.0;
+        histDelayMs[i] = delayOrNan(histDelayMs[i]);
+        histMeta[i] = cleanControlText(histMeta[i], 256);
+        histStamp[i] = cleanControlText(histStamp[i], 64);
+    }
+    // Tran 32 la bat bien: du lieu gan thang vao history qua 32 thi
+    // day trace cu nhat (nhu addToHistory), khong de serialize/
+    // writeTo am tham cat trace moi o cuoi.
+    if ((int)history.size() > maxHistory) {
+        const int excess = (int)history.size() - maxHistory;
+        history.erase(history.begin(), history.begin() + excess);
+        histMeta.erase(histMeta.begin(), histMeta.begin() + excess);
+        histVisible.erase(histVisible.begin(), histVisible.begin() + excess);
+        histKind.erase(histKind.begin(), histKind.begin() + excess);
+        histColour.erase(histColour.begin(), histColour.begin() + excess);
+        histOffset.erase(histOffset.begin(), histOffset.begin() + excess);
+        histDelayMs.erase(histDelayMs.begin(), histDelayMs.begin() + excess);
+        histStamp.erase(histStamp.begin(), histStamp.begin() + excess);
+    }
 }
 int CaptureStore::kindAt(int index) const {
     return (index >= 0 && index < (int)histKind.size()
@@ -361,13 +772,13 @@ bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& fram
             if (used[c] < used[colourIndex]) colourIndex = c;
     }
     history.push_back(frame); // ban sao sau: dong bang, live doi khong anh huong
-    histMeta.push_back(cappedText(frameMeta, 256));
+    histMeta.push_back(cleanControlText(frameMeta, 256));
     histVisible.push_back(true);
     histKind.push_back(kind);
     histColour.push_back(((colourIndex % numColours) + numColours) % numColours);
     histOffset.push_back(0.0);
     histDelayMs.push_back(delayOrNan(delayMs));
-    histStamp.push_back(cappedText(stamp, 64));
+    histStamp.push_back(cleanControlText(stamp, 64));
     while ((int)history.size() > maxHistory) eraseHistory(0);
     return true;
 }
@@ -426,14 +837,36 @@ juce::String CaptureStore::joinCsv(const std::vector<double>& values, int decima
 
 std::vector<double> CaptureStore::splitCsv(const juce::String& text) {
     std::vector<double> out;
-    for (auto& t : juce::StringArray::fromTokens(text, ",", ""))
-        if (t.isNotEmpty())
-            { if (out.size() > 65536) break; // tran + 1 de frameFrom bat lech
-              double v = std::numeric_limits<double>::quiet_NaN();
-              // Token hong/"inf"/so tran -> NaN, khong thanh 0/so cat cut.
-              if (!t.trim().equalsIgnoreCase("nan"))
-                  strictNumber(t, v);
-              out.push_back(v); }
+    // Settings hong chuoi hang MB: tu choi truoc khi fromTokens
+    // sao chep toan bo; tra tran+1 NaN de frameFrom bat qua
+    // 65536 diem va dem skipped, khong nap cat ngam thanh trace.
+    if (text.length() > 4 * 1024 * 1024) {
+        out.assign(65537, std::numeric_limits<double>::quiet_NaN());
+        return out;
+    }
+    // Chuoi hang trieu dau phay: dem truoc, qua tran thi tra
+    // tran+1 NaN ngay thay vi fromTokens dung hang trieu token
+    // roi moi break o 65537 (vong N).
+    int commas = 0;
+    for (auto c : text) if (c == ',' && ++commas > 65536) {
+        out.assign(65537, std::numeric_limits<double>::quiet_NaN());
+        return out;
+    }
+    auto tokens = juce::StringArray::fromTokens(text, ",", "");
+    // Token rong giua chuoi la khoang trong NaN giu dung vi tri
+    // diem (truoc day bo qua lam lech Mag/Hz/Phase/Coh voi nhau);
+    // chi token rong cuoi do dau phay ket thuc moi bo.
+    if (!tokens.isEmpty() && tokens[tokens.size() - 1].isEmpty())
+        tokens.remove(tokens.size() - 1);
+    for (auto& t : tokens) {
+        if (out.size() > 65536) break; // tran + 1 de frameFrom bat lech
+        double v = std::numeric_limits<double>::quiet_NaN();
+        // Token hong/"inf"/so tran -> NaN, khong thanh 0/so cat cut.
+        if (t.trim().isNotEmpty()
+            && !t.trim().equalsIgnoreCase("nan"))
+            strictNumber(t, v);
+        out.push_back(v);
+    }
     return out;
 }
 
@@ -442,6 +875,8 @@ static bool parseStrict(const juce::String& text, std::vector<double>& out) {
     if (text.length() > 4 * 1024 * 1024) return false; // 65536 so dai nhat
     if (text.isEmpty()) return true;
     if (!text.endsWithChar(',')) return false;
+    int commas = 0;
+    for (auto c : text) if (c == ',' && ++commas > 65536) return false;
     auto tokens = juce::StringArray::fromTokens(text, ",", "");
     // Chuỗi kết thúc bằng dấu phẩy cho token rỗng cuối; bỏ token đó.
     if (!tokens.isEmpty() && tokens[tokens.size() - 1].isEmpty()) tokens.remove(tokens.size() - 1);
@@ -497,38 +932,63 @@ bool CaptureStore::validateFrameStrings(const juce::String& mag, const juce::Str
 }
 
 void CaptureStore::writeTo(juce::DynamicObject& obj) const {
+    // Frame lech mang/qua 65536 diem ghi chuoi rong (nap lai bo
+    // qua co dem skipped) thay vi ghi ca mang khong lo roi nap
+    // lai thanh trace cat ngam hop le.
+    auto frameStringsOk = [](const TFFrame& fr) {
+        return fr.centerHz.size() <= 65536
+            && fr.magDb.size() == fr.centerHz.size()
+            && fr.phaseDeg.size() == fr.centerHz.size()
+            && fr.coherence.size() == fr.centerHz.size();
+    };
     for (int i = 0; i < 4; ++i) {
+        const bool ok = frameStringsOk(perEngine[i]);
         obj.setProperty("captureMeta" + juce::String(i),
-                        meta[i].substring(0, 256));
-        obj.setProperty("captureMag" + juce::String(i), joinCsv(perEngine[i].magDb, 2));
-        obj.setProperty("captureHz" + juce::String(i), joinCsv(perEngine[i].centerHz, 2));
-        obj.setProperty("capturePhase" + juce::String(i), joinCsv(perEngine[i].phaseDeg, 1));
-        obj.setProperty("captureCoh" + juce::String(i), joinCsv(perEngine[i].coherence, 3));
+                        cleanControlText(meta[i], 256));
+        obj.setProperty("captureMag" + juce::String(i),
+                        ok ? joinCsv(perEngine[i].magDb, 2) : juce::String());
+        obj.setProperty("captureHz" + juce::String(i),
+                        ok ? joinCsv(perEngine[i].centerHz, 9) : juce::String());
+        obj.setProperty("capturePhase" + juce::String(i),
+                        ok ? joinCsv(perEngine[i].phaseDeg, 1) : juce::String());
+        obj.setProperty("captureCoh" + juce::String(i),
+                        ok ? joinCsv(perEngine[i].coherence, 3) : juce::String());
     }
+    // Qua 32 (gan thang chua syncParallel): ghi 32 trace MOI nhat
+    // nhu syncParallel day cu nhat, khong cat trace moi o cuoi.
     const int written = juce::jmin((int)history.size(), maxHistory);
+    const int first = (int)history.size() - written;
     obj.setProperty("sessionTraces", written);
     obj.setProperty("captureHistorySize", written);
-    for (size_t h = 0; h < history.size() && h < (size_t)maxHistory; ++h) {
-        obj.setProperty("histMag" + juce::String((int)h), joinCsv(history[h].magDb, 2));
-        obj.setProperty("histHz" + juce::String((int)h), joinCsv(history[h].centerHz, 2));
-        obj.setProperty("histPhase" + juce::String((int)h), joinCsv(history[h].phaseDeg, 1));
-        obj.setProperty("histCoh" + juce::String((int)h), joinCsv(history[h].coherence, 3));
-        obj.setProperty("histMeta" + juce::String((int)h),
-                        h < histMeta.size() ? histMeta[h].substring(0, 256)
-                                            : juce::String());
-        obj.setProperty("histVisible" + juce::String((int)h),
+    for (int w = 0; w < written; ++w) {
+        const size_t h = (size_t)(first + w);
+        const bool ok = frameStringsOk(history[h]);
+        obj.setProperty("histMag" + juce::String(w),
+                        ok ? joinCsv(history[h].magDb, 2) : juce::String());
+        obj.setProperty("histHz" + juce::String(w),
+                        ok ? joinCsv(history[h].centerHz, 9) : juce::String());
+        obj.setProperty("histPhase" + juce::String(w),
+                        ok ? joinCsv(history[h].phaseDeg, 1) : juce::String());
+        obj.setProperty("histCoh" + juce::String(w),
+                        ok ? joinCsv(history[h].coherence, 3) : juce::String());
+        obj.setProperty("histMeta" + juce::String(w),
+                        h < histMeta.size()
+                            ? cleanControlText(histMeta[h], 256)
+                            : juce::String());
+        obj.setProperty("histVisible" + juce::String(w),
                         h < histVisible.size() ? histVisible[h] : true);
-        obj.setProperty("histKind" + juce::String((int)h), kindAt((int)h));
-        obj.setProperty("histColour" + juce::String((int)h), colourAt((int)h));
+        obj.setProperty("histKind" + juce::String(w), kindAt((int)h));
+        obj.setProperty("histColour" + juce::String(w), colourAt((int)h));
         { const double off = offsetAt((int)h);
-          obj.setProperty("histOffset" + juce::String((int)h),
+          obj.setProperty("histOffset" + juce::String(w),
                           std::isfinite(off) ? juce::jlimit(-60.0, 60.0, off) : 0.0); }
-        obj.setProperty("histDelayMs" + juce::String((int)h),
+        obj.setProperty("histDelayMs" + juce::String(w),
                         h < histDelayMs.size() && validDelayMs(histDelayMs[h])
                             ? juce::var(histDelayMs[h]) : juce::var());
-        obj.setProperty("histStamp" + juce::String((int)h),
-                        h < histStamp.size() ? histStamp[h].substring(0, 64)
-                                             : juce::String());
+        obj.setProperty("histStamp" + juce::String(w),
+                        h < histStamp.size()
+                            ? cleanControlText(histStamp[h], 64)
+                            : juce::String());
     }
 }
 
@@ -536,10 +996,16 @@ static TFFrame frameFrom(const juce::var& root, const juce::String& magKey,
                          const juce::String& hzKey, const juce::String& phaseKey,
                          const juce::String& cohKey) {
     TFFrame fr;
-    fr.magDb = CaptureStore::splitCsv(root.getProperty(magKey, "").toString());
-    fr.centerHz = CaptureStore::splitCsv(root.getProperty(hzKey, "").toString());
-    fr.phaseDeg = CaptureStore::splitCsv(root.getProperty(phaseKey, "").toString());
-    fr.coherence = CaptureStore::splitCsv(root.getProperty(cohKey, "").toString());
+    // So/bool/object khong thanh chuoi CSV gia qua toString().
+    auto csvOf = [&](const juce::String& key) {
+        const auto v = root.getProperty(key, juce::var());
+        return v.isString() ? CaptureStore::splitCsv(v.toString())
+                            : std::vector<double>();
+    };
+    fr.magDb = csvOf(magKey);
+    fr.centerHz = csvOf(hzKey);
+    fr.phaseDeg = csvOf(phaseKey);
+    fr.coherence = csvOf(cohKey);
     bool anyMag = false, hzOk = !fr.centerHz.empty();
     const double nan = std::numeric_limits<double>::quiet_NaN();
     for (size_t i = 0; i < fr.centerHz.size(); ++i) {
@@ -561,7 +1027,8 @@ static TFFrame frameFrom(const juce::var& root, const juce::String& magKey,
         }
         if (i < fr.magDb.size() && std::isfinite(fr.magDb[i])) anyMag = true;
     }
-    fr.valid = hzOk && anyMag && fr.centerHz.size() == fr.magDb.size()
+    fr.valid = hzOk && anyMag && fr.centerHz.size() <= 65536
+            && fr.centerHz.size() == fr.magDb.size()
             && fr.phaseDeg.size() == fr.magDb.size() && fr.coherence.size() == fr.magDb.size();
     return fr;
 }
@@ -570,7 +1037,12 @@ void CaptureStore::readFrom(const juce::var& root) {
     clearAll();
     lastReadSkipped = 0;
     for (int i = 0; i < 4; ++i) {
-        meta[i] = root.getProperty("captureMeta" + juce::String(i), "").toString();
+        const auto metaVar = root.getProperty(
+            "captureMeta" + juce::String(i), juce::var());
+        // So/bool/object khong thanh ten gia qua toString().
+        meta[i] = metaVar.isString()
+            ? cleanControlText(metaVar.toString(), 256) : juce::String();
+        if (!metaVar.isVoid() && !metaVar.isString()) ++lastReadSkipped;
         perEngine[i] = frameFrom(root, "captureMag" + juce::String(i), "captureHz" + juce::String(i),
                                  "capturePhase" + juce::String(i), "captureCoh" + juce::String(i));
         hasCapture = hasCapture || perEngine[i].valid;
@@ -579,17 +1051,31 @@ void CaptureStore::readFrom(const juce::var& root) {
     }
     // captureHistorySize mat/hong thi dung sessionTraces cung ghi luc
     // writeTo, khong mat het trace vi mot truong.
-    const auto sizeVar = root.getProperty("captureHistorySize", juce::var());
-    const int n = clampVarCount(sizeVar.isVoid()
-            ? root.getProperty("sessionTraces", 0) : sizeVar,
-        0, maxHistory, 0);
+    // So dem phai nguyen 0..32: phan so/am/tran la hong, dung
+    // sessionTraces du phong (truoc day clamp/cat phan so im lang,
+    // 1e20 thanh 32 doc ca trace rac phia sau).
+    auto validCount = [](const juce::var& v, int& out) {
+        double d = 0.0;
+        if (!numericVar(v, d) || d != std::floor(d)
+            || d < 0.0 || d > (double)maxHistory)
+            return false;
+        out = (int)d;
+        return true;
+    };
+    int n = 0;
+    if (!validCount(root.getProperty("captureHistorySize", juce::var()), n)
+        && !validCount(root.getProperty("sessionTraces", juce::var()), n))
+        n = 0;
     for (int h = 0; h < n; ++h) {
         auto fr = frameFrom(root, "histMag" + juce::String(h), "histHz" + juce::String(h),
                             "histPhase" + juce::String(h), "histCoh" + juce::String(h));
         if (!fr.valid) { ++lastReadSkipped; continue; }
         history.push_back(fr);
-        histMeta.push_back(cappedText(
-            root.getProperty("histMeta" + juce::String(h), "").toString(), 256));
+        { const auto mv = root.getProperty(
+              "histMeta" + juce::String(h), juce::var());
+          histMeta.push_back(mv.isString()
+              ? cleanControlText(mv.toString(), 256) : juce::String());
+          if (!mv.isVoid() && !mv.isString()) ++lastReadSkipped; }
         { const auto visVar = root.getProperty("histVisible" + juce::String(h), true);
           bool vis = true;
           if (visVar.isBool()) vis = (bool)visVar;
@@ -601,16 +1087,31 @@ void CaptureStore::readFrom(const juce::var& root) {
                      || visVar.isArray()) {
               ++lastReadSkipped;
           } else {
-              vis = clampVarCount(visVar, 0, 1, 1) != 0;
+              double visNum = 1.0;
+              if (numericVar(visVar, visNum)
+                  && (visNum == 0.0 || visNum == 1.0))
+                  vis = visNum == 1.0;
+              else ++lastReadSkipped; // 0.5/2 khong doan true/false
           }
           histVisible.push_back(vis); }
         // Settings cu chua co loai/mau/offset: mac dinh TF (capture cu deu TF).
-        histKind.push_back(clampVarCount(
-            root.getProperty("histKind" + juce::String(h), kindTF),
-            kindSpectrum, kindTF, kindTF) == kindSpectrum ? kindSpectrum : kindTF);
-        histColour.push_back(clampVarCount(
-            root.getProperty("histColour" + juce::String(h), h % numColours),
-            0, numColours - 1, h % numColours));
+        { double kindNum = kindTF;
+          const auto kindVar = root.getProperty(
+              "histKind" + juce::String(h), kindTF);
+          if (!numericVar(kindVar, kindNum)
+              || (kindNum != (double)kindSpectrum && kindNum != (double)kindTF)) {
+              kindNum = kindTF; ++lastReadSkipped;
+          }
+          histKind.push_back((int)kindNum); }
+        { double colourNum = h % numColours;
+          const auto colourVar = root.getProperty(
+              "histColour" + juce::String(h), h % numColours);
+          if (!numericVar(colourVar, colourNum)
+              || colourNum != std::floor(colourNum)
+              || colourNum < 0 || colourNum >= numColours) {
+              colourNum = h % numColours; ++lastReadSkipped;
+          }
+          histColour.push_back((int)colourNum); }
         // Chuoi/bool hong khong thanh offset/delay 0 gia.
         double off = 0.0;
         if (!numericVar(root.getProperty("histOffset" + juce::String(h), 0.0), off))
@@ -622,8 +1123,11 @@ void CaptureStore::readFrom(const juce::var& root) {
             { delayVal = std::numeric_limits<double>::quiet_NaN();
               ++lastReadSkipped; }
         histDelayMs.push_back(delayOrNan(delayVal));
-        histStamp.push_back(cappedText(
-            root.getProperty("histStamp" + juce::String(h), "").toString(), 64));
+        { const auto sv = root.getProperty(
+              "histStamp" + juce::String(h), juce::var());
+          histStamp.push_back(sv.isString()
+              ? cleanControlText(sv.toString(), 64) : juce::String());
+          if (!sv.isVoid() && !sv.isString()) ++lastReadSkipped; }
     }
     syncParallel();
 }
@@ -634,45 +1138,115 @@ static juce::String szsNumber(double value, int decimals) {
     return juce::String(value, decimals).replaceCharacter('.', ',');
 }
 
+// Hz ghi 2 thap phan nhu v0630, nhung hai diem sat nhau hon
+// 0,005 Hz (Sweep min) se trung nhau khi lam tron roi nap lai
+// bi bo diem: tang thap phan toi 6 chi o diem can de giu tang
+// dan, so van doc duoc bang parseSzsNumber/Excel.
+static juce::String szsHz(double hz, double nextHz,
+                          double& prevWrittenHz) {
+    // prevWrittenHz la gia tri DA LAM TRON da ghi, khong phai Hz
+    // goc, va gia tri ghi phai nho hon Hz ke tiep: 100,009 ghi
+    // tron 100,01 thi 100,010 cung thanh 100,01 trung nhau nap
+    // lai bi bo diem (probe chan luu oan). Tang thap phan toi 9
+    // de diem sat hon 1e-6 van phan biet duoc.
+    for (int dec = 2; dec <= 9; ++dec) {
+        const double scale = std::pow(10.0, dec);
+        const double rounded = std::round(hz * scale) / scale;
+        if ((rounded > prevWrittenHz && rounded < nextHz)
+            || dec == 9) {
+            prevWrittenHz = rounded;
+            return juce::String(hz, dec).replaceCharacter('.', ',');
+        }
+    }
+    return juce::String(hz, 9).replaceCharacter('.', ',');
+}
 static bool parseSzsNumber(const juce::String& text, double& value) {
-    return strictNumber(text.trim().replaceCharacter(',', '.'), value);
+    if (text.length() > 1024) return false; // truong so khong lo
+    const auto norm = normalizeNumberText(text).trim();
+    // Nhom nghin vi-VN tu Excel (vong O): 1.000,5 / 1.000.000,25
+    // va 1.000.000 (nhieu cham, khong phay) - chi nhan khi nhom
+    // dung chuan (nhom dau 1-3 so, cac nhom sau dung 3 so),
+    // khong doan so nghin kieu 1,000 (o .szs/CSV ';' do la
+    // thap phan 1,000 nhu cu) hay 1.000 mot cham (thap phan).
+    if (norm.containsChar('.')) {
+        juce::String body = norm;
+        juce::String sign;
+        if (body.startsWithChar('+') || body.startsWithChar('-')) {
+            sign = body.substring(0, 1);
+            body = body.substring(1);
+        }
+        int commaAt = -1;
+        for (int i = 0; i < body.length(); ++i)
+            if (body[i] == ',') { commaAt = i; break; }
+        const auto intPart = commaAt >= 0 ? body.substring(0, commaAt)
+                                          : body;
+        const auto fracPart = commaAt >= 0
+            ? body.substring(commaAt + 1) : juce::String();
+        if (intPart.containsChar('.')
+            && (commaAt < 0 || fracPart.containsOnly("0123456789"))
+            && !fracPart.isEmpty() == (commaAt >= 0)) {
+            auto groups = juce::StringArray::fromTokens(intPart, ".", "");
+            bool grouped = groups.size() >= 2
+                && (commaAt >= 0 || groups.size() >= 3);
+            for (int g = 0; grouped && g < groups.size(); ++g) {
+                const auto& grp = groups[g];
+                grouped = grp.containsOnly("0123456789")
+                    && (g == 0 ? (grp.length() >= 1 && grp.length() <= 3)
+                               : grp.length() == 3);
+            }
+            if (grouped) {
+                juce::String plain = sign;
+                for (auto& grp : groups) plain += grp;
+                if (commaAt >= 0) plain += "." + fracPart;
+                return strictNumber(plain, value);
+            }
+        }
+    }
+    return strictNumber(norm.replaceCharacter(',', '.'), value);
 }
 
-static juce::String cleanSzsField(juce::String s, bool commaToo) {
-    // Ky tu dieu khien/NUL trong ten lam file nap lai bi chan nhi
-    // phan: doi thanh khoang trang ngay luc ghi.
-    juce::String cleaned;
-    for (auto c : s)
-        cleaned += (c < 0x20 || c == 0x7F) ? juce::String(" ")
-                                            : juce::String::charToString(c);
-    s = cleaned.replaceCharacter(';', ' ');
-    if (commaToo) s = s.replaceCharacter(',', ' ');
+static juce::String cleanSzsField(const juce::String& s, bool commaToo,
+                                  int maxChars) {
+    // Ky tu dieu khien/NUL/vo hinh trong ten lam file nap lai bi
+    // chan nhi phan: doi thanh khoang trang ngay luc ghi, mot
+    // luot duy nhat + dung khi du tran (ten khong lo khong quet/
+    // dung chuoi trung gian toan bo).
     juce::String out;
     bool lastSpace = true;
+    int scanned = 0;
     for (auto c : s) {
-        if (c == ' ') {
+        if (++scanned > 8192) break; // ten khong lo: xem cleanControlText
+        if (isBadTextChar((unsigned int)c)
+            || isUnicodeSpaceChar((unsigned int)c)
+            || c == ' ' || c == ';' || (commaToo && c == ',')) {
             if (!lastSpace) out += ' ';
             lastSpace = true;
         } else {
-            out += c;
+            out += juce::String::charToString(c);
             lastSpace = false;
         }
+        if (out.length() > maxChars) break;
     }
-    return out.trim();
+    return cappedText(out.trim(), maxChars);
 }
 
 juce::String CaptureStore::serializeSessionSzs() const {
     juce::String out =
         "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp\r\n";
-    for (size_t h = 0; h < history.size() && h < (size_t)maxHistory; ++h) {
+    const size_t first = history.size() > (size_t)maxHistory
+        ? history.size() - (size_t)maxHistory : 0;
+    for (size_t h = first; h < history.size(); ++h) {
         const auto& fr = history[h];
         const size_t n = juce::jmin(fr.centerHz.size(), fr.magDb.size());
         if (n < 1) continue;
         juce::String name = h < histMeta.size() ? histMeta[h] : juce::String();
+        name = cleanSzsField(name, true, 256);
+        // Ten chi toan dau ;/,/dieu khien sach thanh rong: ve ten
+        // mac dinh thay vi hang " #n" nap lai thanh ten "#n" gia.
         if (name.isEmpty()) name = kindLabel(kindAt((int)h)) + " Capture";
-        name = cappedText(cleanSzsField(name, true), 256);
         juce::String stamp = h < histStamp.size() ? histStamp[h] : juce::String();
-        stamp = cappedText(cleanSzsField(stamp, false), 64);
+        stamp = cleanSzsField(stamp, false, 64);
+        double prevWrittenHz = 0.0;
         const double offset = offsetAt((int)h);
         const bool visible = h >= histVisible.size() || histVisible[h];
         const bool extra = (std::isfinite(offset) && offset != 0.0) || !visible;
@@ -685,9 +1259,15 @@ juce::String CaptureStore::serializeSessionSzs() const {
             const bool hasCoh = isTf && i < fr.coherence.size()
                 && std::isfinite(fr.coherence[i])
                 && fr.coherence[i] >= 0.0 && fr.coherence[i] <= 1.0;
-            out += name + " #" + juce::String((int)h + 1) + ";"
-                + szsNumber(fr.centerHz[i], 2) + ";"
-                + szsNumber(fr.magDb[i], 2) + ";"
+            out += name + " #" + juce::String((int)(h - first) + 1) + ";"
+                + szsHz(fr.centerHz[i],
+                        i + 1 < n && std::isfinite(fr.centerHz[i + 1])
+                            ? fr.centerHz[i + 1]
+                            : std::numeric_limits<double>::infinity(),
+                        prevWrittenHz) + ";"
+                + (std::isfinite(fr.magDb[i]) && fr.magDb[i] >= -200.0
+                       && fr.magDb[i] <= 50.0
+                       ? szsNumber(fr.magDb[i], 2) : juce::String()) + ";"
                 + juce::String(colourAt((int)h)) + ";"
                 + (hasPhase ? szsNumber(wrapPhase(fr.phaseDeg[i]), 2)
                             : juce::String()) + ";"
@@ -722,9 +1302,20 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         juce::String stamp;
         double offset = 0.0;
         bool visible = true;
-        bool extraSeen = false;
+        bool offsetSeen = false;
+        bool visibleSeen = false;
+        bool extraCounted = false;
         bool colourSeen = false;
         bool tfSeen = false;
+        // Truong metadata hong dem skipped mot lan/trace/truong,
+        // khong phinh theo so diem (5000 dong cung mot loi).
+        bool colourBadCounted = false;
+        bool tfBadCounted = false;
+        bool delayBadCounted = false;
+        bool offsetBadCounted = false;
+        bool visibleBadCounted = false;
+        bool phaseBadCounted = false;
+        bool cohBadCounted = false;
     };
     std::vector<Group> groups;
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -746,8 +1337,9 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
     for (const auto& line : juce::StringArray::fromLines(body)) {
         if (line.trim().isEmpty()) continue;
         if (line.trim().startsWith("Trace;FrequencyHz;")) {
+            if (sawHeader || sawDataLine) ++skippedLines; // header lap/lech cho
             sawHeader = true;
-            continue; // header khong tinh skipped
+            continue;
         }
         sawDataLine = true;
         auto parts = juce::StringArray::fromTokens(line, ";", "");
@@ -770,24 +1362,30 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
             groups.push_back(Group());
             group = &groups.back();
             group->key = key;
-            group->name = key;
+            group->name = cleanControlText(key, 256);
             const int hash = key.lastIndexOf(" #");
             if (hash > 0
                 && key.substring(hash + 2).containsOnly("0123456789"))
-                group->name = key.substring(0, hash).trim();
+                group->name = cleanControlText(
+                    key.substring(0, hash).trim(), 256);
+            if (group->name.isEmpty()) group->name = "Capture";
             group->colour = (int)groups.size() - 1;
         }
         // Mau/Delay/Offset dong dau hong thi thu dong sau, khong khoa
         // ca trace vao gia tri mac dinh vi mot dong loi.
         if (!group->colourSeen && parts.size() >= 4
             && parts[3].trim().isNotEmpty()) {
+            // Mau la chi so nguyen 0..7: "1.0"/"1e1"/"8" khong
+            // doan modulo thanh mau khac, thu dong sau.
+            const auto ct = parts[3].trim();
             int colour = 0;
-            if (strictInt(parts[3], colour)) {
-                group->colour = ((colour % numColours) + numColours)
-                                % numColours;
+            if (ct.containsOnly("0123456789") && strictInt(ct, colour)
+                && colour >= 0 && colour < numColours) {
+                group->colour = colour;
                 group->colourSeen = true;
-            } else
-                ++skippedFields;
+            } else if (!group->colourBadCounted) {
+                ++skippedFields; group->colourBadCounted = true;
+            }
         }
         if ((!group->frame.centerHz.empty()
              && hz <= group->frame.centerHz.back())
@@ -801,22 +1399,39 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
             if (parseSzsNumber(parts[4], phase)) {
                 phase = wrapPhase(phase);
                 group->hasPhase = true;
-            } else { phase = nan; ++skippedFields; }
+            } else {
+                phase = nan;
+                if (!group->phaseBadCounted) {
+                    ++skippedFields; group->phaseBadCounted = true;
+                }
+            }
         }
         if (parts.size() >= 6 && parts[5].trim().isNotEmpty()) {
             double pct = nan;
             if (parseSzsNumber(parts[5], pct) && pct >= 0.0 && pct <= 100.0)
                 coh = pct / 100.0;
-            else ++skippedFields;
+            else if (!group->cohBadCounted) {
+                ++skippedFields; group->cohBadCounted = true;
+            }
         }
         group->frame.phaseDeg.push_back(phase);
         group->frame.coherence.push_back(coh);
         if (parts.size() >= 7) {
             group->hasTfColumn = true;
             const auto tfText = parts[6].trim();
-            if (tfText == "1") { group->tf = true; group->tfSeen = true; }
-            else if (tfText == "0" || tfText.isEmpty()) group->tfSeen = true;
-            else if (!group->tfSeen) ++skippedFields;
+            // TfMag tuong minh dau tien thang: 0 roi 1 (hay nguoc
+            // lai) la file mau thuan, dem skipped giu loai dau;
+            // trong khong khoa, dong sau tuong minh van nhan.
+            if (tfText == "1" || tfText == "0") {
+                const bool rowTf = tfText == "1";
+                if (!group->tfSeen) {
+                    group->tf = rowTf; group->tfSeen = true;
+                } else if (group->tf != rowTf && !group->tfBadCounted) {
+                    ++skippedFields; group->tfBadCounted = true;
+                }
+            } else if (tfText.isNotEmpty() && !group->tfBadCounted) {
+                ++skippedFields; group->tfBadCounted = true;
+            }
         }
         // Delay/Stamp doc lap: Delay khong Stamp van giu, dem loi 1 lan/trace.
         if (!group->delaySeen && parts.size() >= 8
@@ -825,27 +1440,38 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
             if (parseSzsNumber(parts[7], metaDelay) && validDelayMs(metaDelay)) {
                 group->delayMs = metaDelay;
                 group->delaySeen = true;
-            } else
-                ++skippedDelay; // Delay ngoai -100..100 ms -> NaN, thu dong sau
+            } else if (!group->delayBadCounted) {
+                ++skippedDelay; group->delayBadCounted = true;
+            } // Delay ngoai -100..100 ms -> NaN, thu dong sau
         }
         if (group->stamp.isEmpty() && parts.size() >= 9
             && parts[8].trim().isNotEmpty())
-            group->stamp = parts[8].trim();
-        if (!group->extraSeen && parts.size() >= 10) {
+            group->stamp = cleanControlText(parts[8].trim(), 64);
+        // Offset/Visible doc lap tung truong: dong dau trong/hong
+        // khong khoa truong con lai hay dong sau (truoc day mot
+        // extraSeen chung khoa ca hai).
+        if (!group->offsetSeen && parts.size() >= 10
+            && parts[9].trim().isNotEmpty()) {
             double off = 0.0;
-            bool extraOk = parts[9].trim().isEmpty()
-                || parseSzsNumber(parts[9], off);
-            if (extraOk) {
-                group->extraSeen = true;
-                if (parts[9].trim().isNotEmpty())
-                    group->offset = juce::jlimit(-60.0, 60.0, off);
-            } else ++skippedFields;
-            if (extraOk && parts.size() >= 11) {
-                const auto vis = parts[10].trim();
-                if (vis == "0") group->visible = false;
-                else if (vis.isNotEmpty() && vis != "1") ++skippedFields;
+            if (parseSzsNumber(parts[9], off)) {
+                group->offset = juce::jlimit(-60.0, 60.0, off);
+                group->offsetSeen = true;
+            } else if (!group->offsetBadCounted) {
+                ++skippedFields; group->offsetBadCounted = true;
             }
-            if (extraOk && parts.size() > 11) ++skippedFields;
+        }
+        if (!group->visibleSeen && parts.size() >= 11
+            && parts[10].trim().isNotEmpty()) {
+            const auto vis = parts[10].trim();
+            if (vis == "0" || vis == "1") {
+                group->visible = vis == "1";
+                group->visibleSeen = true;
+            } else if (!group->visibleBadCounted) {
+                ++skippedFields; group->visibleBadCounted = true;
+            }
+        }
+        if (!group->extraCounted && parts.size() > 11) {
+            ++skippedFields; group->extraCounted = true;
         }
     }
 
@@ -868,7 +1494,12 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         histDelayMs.clear(); histStamp.clear();
         hasCapture = false;
         syncParallel();
-        if (error != nullptr) *error = juce::String();
+        if (error != nullptr)
+            *error = skippedLines > 0
+                ? juce::String::fromUTF8("Đã bỏ qua ")
+                      + juce::String(skippedLines)
+                      + juce::String::fromUTF8(" dòng hỏng")
+                : juce::String();
         return true;
     }
     if (valid.empty()) {
@@ -922,53 +1553,182 @@ bool CaptureStore::saveSessionSzsAtomic(const juce::File& file,
         if (error != nullptr) *error = why;
         return false;
     };
-    if (file == juce::File() || file.isDirectory())
+    if (file == juce::File()
+        || (file.isDirectory() && !file.isSymbolicLink()))
         return fail(juce::String::fromUTF8("Đường dẫn Phiên không hợp lệ"));
-    const juce::String snapshot = serializeSessionSzs();
-    // Validate snapshot truoc khi dung dich/.bak: serialize ra phai
-    // nap lai du so trace (phien rong = header), lech thi giu file cu.
-    {
-        CaptureStore probe; juce::String probeErr;
-        const int want = juce::jmin((int)history.size(), maxHistory);
-        if (!probe.parseSessionSzs(snapshot, &probeErr)
-            || (int)probe.history.size() != want)
+    const juce::File dest = effectiveDestFile(file);
+    if (dest == juce::File() || dest.isDirectory()
+        || pathExistsNonRegular(dest))
+        return fail(juce::String::fromUTF8("Đường dẫn Phiên không hợp lệ"));
+    // Validate cau truc truoc khi dung dich/.bak: Hz hong/khong tang
+    // dan/lech mang se bi serialize bo dong am tham mat diem; chan
+    // han, giu file cu. Mag ngoai dai ghi o trong (giu diem).
+    if ((int)history.size() > maxHistory)
+        return fail(juce::String::fromUTF8(
+            "Dữ liệu Phiên quá 32 trace - giữ file cũ"));
+    for (size_t h = 0; h < history.size(); ++h) {
+        const auto& fr = history[h];
+        bool anyMag = false;
+        bool structureOk = !fr.centerHz.empty()
+            && fr.centerHz.size() <= 65536
+            && fr.magDb.size() == fr.centerHz.size()
+            && fr.phaseDeg.size() == fr.centerHz.size()
+            && fr.coherence.size() == fr.centerHz.size()
+            && std::isfinite(offsetAt((int)h));
+        for (size_t i = 0; structureOk && i < fr.centerHz.size(); ++i) {
+            structureOk = std::isfinite(fr.centerHz[i])
+                && fr.centerHz[i] > 0.0 && fr.centerHz[i] <= 100000.0
+                && (i == 0 || fr.centerHz[i] > fr.centerHz[i - 1]);
+            anyMag = anyMag || (std::isfinite(fr.magDb[i])
+                && fr.magDb[i] >= -200.0 && fr.magDb[i] <= 50.0);
+        }
+        if (!structureOk || !anyMag)
             return fail(juce::String::fromUTF8(
                 "Dữ liệu Phiên không tự kiểm tra được - giữ file cũ"));
     }
-    auto parent = file.getParentDirectory();
+    // Uoc luong duoi kich thuoc snapshot truoc khi serialize:
+    // 32 trace x 65536 diem ten 256 ky tu lap moi dong cho
+    // snapshot hang tram MB + probe parse ban nua truoc khi
+    // tran 64 MB kip chan. Uoc luong duoi (ten/stamp sach +
+    // 16 byte so/dau phan cach toi thieu moi dong) vuot tran
+    // thi chac chan snapshot vuot tran, chan giu file cu.
+    {
+        long long lowerBytes = 128;
+        for (size_t h = 0; h < history.size(); ++h) {
+            juce::String name = h < histMeta.size()
+                ? cleanSzsField(histMeta[h], true, 256) : juce::String();
+            if (name.isEmpty())
+                name = kindLabel(kindAt((int)h)) + " Capture";
+            const juce::String stamp = h < histStamp.size()
+                ? cleanSzsField(histStamp[h], false, 64) : juce::String();
+            lowerBytes += (long long)history[h].centerHz.size()
+                * ((long long)name.toUTF8().sizeInBytes() - 1
+                   + (long long)stamp.toUTF8().sizeInBytes() - 1 + 16);
+            if (lowerBytes > 64LL * 1024 * 1024) break;
+        }
+        if (lowerBytes > 64LL * 1024 * 1024)
+            return fail(juce::String::fromUTF8(
+                "Phiên quá lớn (>64 MB) - giữ file cũ"));
+    }
+    const juce::String snapshot = serializeSessionSzs();
+    if (snapshot.toUTF8().sizeInBytes() - 1 > 64u * 1024 * 1024)
+        return fail(juce::String::fromUTF8(
+            "Phiên quá lớn (>64 MB) - giữ file cũ"));
+    // Serialize ra phai nap lai du trace/diem/loai/mau/offset/an/
+    // Delay (phien rong = header), lech thi giu file cu.
+    {
+        CaptureStore probe; juce::String probeErr;
+        bool probeOk = probe.parseSessionSzs(snapshot, &probeErr)
+            && probe.history.size() == history.size();
+        for (size_t h = 0; probeOk && h < history.size(); ++h) {
+            const bool visible = h >= histVisible.size() || histVisible[h];
+            const double delay = h < histDelayMs.size()
+                ? histDelayMs[h]
+                : std::numeric_limits<double>::quiet_NaN();
+            // So ca ten/stamp/Mag/Hz/Phase/Coh (trong sai so lam
+            // tron dinh dang): serialize lam sach/tron mat du lieu
+            // thi chan luu giu file cu, khong bao thanh cong gia.
+            juce::String wantName = h < histMeta.size()
+                ? cleanSzsField(histMeta[h], true, 256)
+                : juce::String();
+            if (wantName.isEmpty())
+                wantName = kindLabel(kindAt((int)h)) + " Capture";
+            const juce::String wantStamp = h < histStamp.size()
+                ? cleanSzsField(histStamp[h], false, 64)
+                : juce::String();
+            probeOk = probe.history[h].centerHz.size()
+                          == history[h].centerHz.size()
+                && probe.kindAt((int)h) == kindAt((int)h)
+                && probe.colourAt((int)h) == colourAt((int)h)
+                && probe.histVisible[h] == visible
+                && probe.histMeta[h] == wantName
+                && probe.histStamp[h] == wantStamp
+                && std::abs(probe.offsetAt((int)h)
+                            - juce::jlimit(-60.0, 60.0, offsetAt((int)h)))
+                       < 0.01
+                && (validDelayMs(delay)
+                        ? std::abs(probe.histDelayMs[h] - delay) < 0.01
+                        : std::isnan(probe.histDelayMs[h]));
+            for (size_t i = 0; probeOk
+                     && i < history[h].centerHz.size(); ++i) {
+                const auto& want = history[h];
+                const auto& got = probe.history[h];
+                auto nearOrBothNan = [](double a, double b, double tol) {
+                    return (std::isnan(a) && std::isnan(b))
+                        || (std::isfinite(a) && std::isfinite(b)
+                            && std::abs(a - b) <= tol);
+                };
+                const bool isTf = kindAt((int)h) == kindTF;
+                const double wantMag = std::isfinite(want.magDb[i])
+                        && want.magDb[i] >= -200.0 && want.magDb[i] <= 50.0
+                    ? want.magDb[i]
+                    : std::numeric_limits<double>::quiet_NaN();
+                const double wantPhase = isTf
+                        && std::isfinite(want.phaseDeg[i])
+                    ? wrapPhase(want.phaseDeg[i])
+                    : std::numeric_limits<double>::quiet_NaN();
+                const double wantCoh = isTf
+                        && std::isfinite(want.coherence[i])
+                        && want.coherence[i] >= 0.0
+                        && want.coherence[i] <= 1.0
+                    ? want.coherence[i]
+                    : std::numeric_limits<double>::quiet_NaN();
+                probeOk = std::abs(got.centerHz[i] - want.centerHz[i])
+                              <= 0.01
+                    && nearOrBothNan(got.magDb[i], wantMag, 0.01)
+                    && nearOrBothNan(got.phaseDeg[i], wantPhase, 0.01)
+                    && nearOrBothNan(got.coherence[i], wantCoh, 0.002);
+            }
+        }
+        if (!probeOk)
+            return fail(juce::String::fromUTF8(
+                "Dữ liệu Phiên không tự kiểm tra được - giữ file cũ"));
+    }
+    auto parent = dest.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory())
         return fail(juce::String::fromUTF8(
             "Không tạo được thư mục lưu Phiên - giữ file cũ"));
-    CaptureFileLock lock(file);
+    CaptureFileLock lock(dest);
     if (!lock.locked())
         return fail(juce::String::fromUTF8(
             "File Phiên đang được instance khác lưu - giữ file cũ"));
     const auto utf8 = snapshot.toUTF8();
     juce::MemoryBlock want(utf8.getAddress(), utf8.sizeInBytes() - 1);
-    auto bak = file.getSiblingFile(file.getFileName() + ".bak");
+    auto bak = effectiveDestFile(bakSiblingFile(dest));
+    if (normalizedPathKey(bak) == normalizedPathKey(dest)
+        || sameFileIdentity(bak, dest)
+        || bak.isDirectory() || pathExistsNonRegular(bak))
+        return fail(juce::String::fromUTF8(
+            "Bản sao lưu .bak trùng đích/không hợp lệ - chưa ghi đè"));
     try {
         // .bak nguyen tu + doc lai so byte truoc khi thay dich.
-        if (file.existsAsFile() && !atomicCopyDurable(file, bak))
+        if (dest.existsAsFile() && !atomicCopyDurable(dest, bak))
             return fail(juce::String::fromUTF8(
                 "Không sao lưu được Phiên cũ (.bak) - chưa ghi đè"));
         for (int attempt = 0; attempt < 8; ++attempt) {
-            auto tmp = uniqueSiblingTmp(file, "tmp");
-            if (!writeTextDurableNew(tmp, snapshot))
-                continue; // trung ten tam/khong ghi duoc: thu ten khac
+            auto tmp = uniqueSiblingTmp(dest, "tmp");
+            const auto wr = writeTextDurableNew(tmp, snapshot);
+            if (wr == WriteNewResult::exists) continue; // trung ten tam
+            if (wr != WriteNewResult::ok)
+                return fail(juce::String::fromUTF8(
+                    "Không ghi được file tạm Phiên - giữ file cũ"));
             if (!fileBytesEqual(tmp, want)) {
                 tmp.deleteFile();
                 return fail(juce::String::fromUTF8(
                     "Đọc lại file tạm Phiên lệch - giữ file cũ"));
             }
-            if (!replaceFileDurable(tmp, file)) {
+            if (!replaceFileDurable(tmp, dest)) {
                 tmp.deleteFile();
                 return fail(juce::String::fromUTF8(
                     "Không thay được file Phiên (đang bị khóa?) - giữ file cũ"));
             }
-            flushParentDirectory(file);
-            if (!fileBytesEqual(file, want)) {
-                // Dich da thay nhung doc lai lech: khoi phuc .bak neu co.
-                if (bak.existsAsFile()) atomicCopyDurable(bak, file);
+            flushParentDirectory(dest);
+            if (!fileBytesEqual(dest, want)) {
+                // Dich da thay nhung doc lai lech: khoi phuc .bak;
+                // luu lan dau khong .bak thi xoa dich lech, khong
+                // de file hong nhu ban luu thanh cong.
+                if (bak.existsAsFile()) atomicCopyDurable(bak, dest);
+                else dest.deleteFile();
                 return fail(juce::String::fromUTF8(
                     "Đọc lại Phiên sau khi lưu lệch - đã cố khôi phục .bak"));
             }
@@ -1000,13 +1760,20 @@ static bool decodeSessionBytes(const juce::MemoryBlock& bytes,
         text.clear();
         for (size_t i = 2; i + 1 < n; i += 2) {
             const unsigned int unit = unitAt(i);
-            if (unit == 0) return false;
+            if (unit == 0
+                || (isBadTextChar(unit) && unit != '\t'
+                    && unit != '\r' && unit != '\n'))
+                return false;
             if (unit >= 0xD800 && unit <= 0xDBFF) {
                 if (i + 3 >= n) return false;
                 const unsigned int low = unitAt(i + 2);
                 if (low < 0xDC00 || low > 0xDFFF) return false;
                 const auto cp = (juce::juce_wchar)(
                     0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00));
+                // Cap surrogate ghep thanh format vo hinh tren
+                // U+FFFF (tag/shorthand/musical, vong N) cung
+                // chan nhu UTF-8, khong chi kiem tung unit.
+                if (isBadTextChar((unsigned int) cp)) return false;
                 text += juce::String::charToString(cp);
                 i += 2;
             } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
@@ -1021,7 +1788,9 @@ static bool decodeSessionBytes(const juce::MemoryBlock& bytes,
     // fromUTF8 thay ky tu hong thanh dau ? roi nap ten sai im lang.
     for (size_t i = 0; i < n;) {
         const unsigned char c = p[i];
-        if (c == 0) return false;
+        if (c == 0 || c == 0x7F
+            || (c < 0x20 && c != '\t' && c != '\r' && c != '\n'))
+            return false;
         if (c < 0x80) { ++i; continue; }
         size_t len = 0;
         unsigned int cp = 0, minCp = 0;
@@ -1035,7 +1804,8 @@ static bool decodeSessionBytes(const juce::MemoryBlock& bytes,
             cp = (cp << 6) | (p[i + k] & 0x3F);
         }
         if (cp < minCp || cp > 0x10FFFF
-            || (cp >= 0xD800 && cp <= 0xDFFF))
+            || (cp >= 0xD800 && cp <= 0xDFFF)
+            || (isBadTextChar(cp) && !(cp == 0xFEFF && i == 0)))
             return false;
         i += len;
     }
@@ -1046,12 +1816,32 @@ static bool decodeSessionBytes(const juce::MemoryBlock& bytes,
 
 bool CaptureStore::loadSessionSzsFile(const juce::File& file,
                                       juce::String* error) {
-    auto bak = file.getSiblingFile(file.getFileName() + ".bak");
-    if (!file.existsAsFile()) {
+    const juce::File dest = effectiveDestFile(file);
+    if (dest.isDirectory() || pathExistsNonRegular(dest)) {
+        if (error != nullptr)
+            *error = juce::String::fromUTF8(
+                "Đường dẫn Phiên là thư mục/không phải file - giữ nguyên Data Bar");
+        return false;
+    }
+    // .bak canh dich that (save ghi o do), khong phai canh duong
+    // dan link o thu muc khac.
+    auto bak = effectiveDestFile(bakSiblingFile(dest));
+    // File dich da la .bak thi khong leo thang .bak.bak (ban sao
+    // cua ban sao khong phai phien nguoi dung chon mo).
+    const auto lowerName = file.getFileName().toLowerCase();
+    const auto lowerDestName = dest.getFileName().toLowerCase();
+    // Mo link.szs tro toi dich .bak thieu: dich that la .bak thi
+    // cung khong leo thang .bak.bak nhu mo thang file .bak.
+    const bool isBakFile = (lowerName.length() >= 4
+        && lowerName.substring(lowerName.length() - 4) == ".bak")
+        || (lowerDestName.length() >= 4
+            && lowerDestName.substring(lowerDestName.length() - 4)
+                   == ".bak");
+    if (!dest.existsAsFile()) {
         // Mat file chinh (crash giua lan luu kieu cu): khoi phuc .bak
         // neu nap duoc, bao ro la ban sao luu; khong co thi bao thieu.
-        if (bak.existsAsFile()) {
-            juce::String bakErr;
+        juce::String bakErr;
+        if (!isBakFile && bak.existsAsFile()) {
             if (loadSessionSzsFile(bak, &bakErr)) {
                 if (error != nullptr)
                     *error = juce::String::fromUTF8(
@@ -1063,27 +1853,24 @@ bool CaptureStore::loadSessionSzsFile(const juce::File& file,
                 return true;
             }
         }
-        if (error != nullptr)
+        if (error != nullptr) {
             *error = juce::String::fromUTF8("Không thấy file Phiên: ")
                 + file.getFullPathName();
+            if (!isBakFile && bak.existsAsFile() && bakErr.isNotEmpty())
+                *error += juce::String::fromUTF8(" (.bak cũng hỏng: ")
+                    + bakErr + ")";
+        }
         return false;
     }
-    // Tran truoc khi doc het vao RAM (file ngoai co the rat lon).
-    if (file.getSize() < 0 || file.getSize() > 64 * 1024 * 1024) {
-        if (error != nullptr)
-            *error = juce::String::fromUTF8("File Phiên quá lớn (>64 MB)");
-        return false;
-    }
+    // Doc tung doan co tran 64 MB: file phinh giua luc kiem size
+    // va doc cung khong nap het vao RAM.
     juce::MemoryBlock bytes;
-    if (!file.loadFileAsData(bytes)) {
+    if (!readFileBytesCapped(dest, 64LL * 1024 * 1024, bytes)) {
         if (error != nullptr)
-            *error = juce::String::fromUTF8("Không đọc được file Phiên: ")
-                + file.getFullPathName();
-        return false;
-    }
-    if (bytes.getSize() > 64 * 1024 * 1024) {
-        if (error != nullptr)
-            *error = juce::String::fromUTF8("File Phiên quá lớn (>64 MB)");
+            *error = dest.getSize() > 64LL * 1024 * 1024
+                ? juce::String::fromUTF8("File Phiên quá lớn (>64 MB)")
+                : juce::String::fromUTF8("Không đọc được file Phiên: ")
+                      + file.getFullPathName();
         return false;
     }
     juce::String text;
@@ -1100,7 +1887,7 @@ bool CaptureStore::loadSessionSzsFile(const juce::File& file,
     }
     if (error != nullptr) {
         *error = err;
-        if (bak.existsAsFile())
+        if (!isBakFile && bak.existsAsFile())
             *error += juce::String::fromUTF8(
                 " (còn bản .bak cạnh file, chưa tự nạp để tránh mất dấu lỗi)");
     }
@@ -1181,15 +1968,38 @@ juce::String CaptureStore::serializeTraceCsv(int index) const {
     const auto& fr = history[(size_t)index];
     juce::String name = index < (int)histMeta.size()
                             ? histMeta[(size_t)index] : juce::String();
-    name = cleanSzsField(name, false);
+    name = cleanSzsField(name, false, 256);
+    if (name.isEmpty()) name = kindLabel(kindAt(index)) + " Capture";
     juce::String out = "# " + name + "\nHz,Magnitude_dB,Phase_deg,Coherence\n";
     const size_t n = juce::jmin(fr.centerHz.size(), fr.magDb.size());
+    double prevWrittenHz = 0.0;
     for (size_t i = 0; i < n; ++i) {
         if (!std::isfinite(fr.centerHz[i]) || fr.centerHz[i] <= 0) continue;
         auto num = [](double v, int dec) {
             return std::isfinite(v) ? juce::String(v, dec) : juce::String();
         };
-        out += num(fr.centerHz[i], 3) + "," + num(fr.magDb[i], 3) + ","
+        // Hz sat nhau tang thap phan toi 9; so voi gia tri DA LAM
+        // TRON da ghi (khong phai Hz goc) de khong ghi trung nhau.
+        int hzDec = 3;
+        double roundedHz = 0.0;
+        while (true) {
+            const double scale = std::pow(10.0, hzDec);
+            roundedHz = std::round(fr.centerHz[i] * scale) / scale;
+            const double nextHz = i + 1 < n
+                    && std::isfinite(fr.centerHz[i + 1])
+                ? fr.centerHz[i + 1]
+                : std::numeric_limits<double>::infinity();
+            if ((roundedHz > prevWrittenHz && roundedHz < nextHz)
+                || hzDec >= 9)
+                break;
+            ++hzDec;
+        }
+        prevWrittenHz = roundedHz;
+        out += num(fr.centerHz[i], hzDec) + ","
+            + num(std::isfinite(fr.magDb[i]) && fr.magDb[i] >= -200.0
+                      && fr.magDb[i] <= 50.0
+                      ? fr.magDb[i]
+                      : std::numeric_limits<double>::quiet_NaN(), 3) + ","
             + num(i < fr.phaseDeg.size() ? wrapPhase(fr.phaseDeg[i])
                                          : std::numeric_limits<double>::quiet_NaN(), 2)
             + ","
@@ -1200,6 +2010,99 @@ juce::String CaptureStore::serializeTraceCsv(int index) const {
             + "\n";
     }
     return out;
+}
+
+// Tach dong CSV ton trong ngoac kep Excel (vong N): truong
+// "100,5";"-3,5" (thap phan phay trong ngoac) hoac ten/so chua
+// dau phan cach khong bi cat doi; "" trong ngoac la mot dau
+// ngoac that. Truong khong ngoac giu nguyen nhu fromTokens.
+static juce::StringArray splitCsvLine(const juce::String& line,
+                                      juce::juce_wchar sep) {
+    // Gom codepoint mot luot: line[j] cua JUCE quet lai tu dau
+    // moi lan, dong hong dai se thanh O(n^2).
+    std::vector<juce::juce_wchar> ch;
+    ch.reserve((size_t) juce::jmax(0, line.length()));
+    for (auto c : line) ch.push_back(c);
+    juce::StringArray parts;
+    const int n = (int) ch.size();
+    int i = 0;
+    while (true) {
+        juce::String field;
+        int j = i;
+        while (j < n && (ch[(size_t)j] == ' ' || ch[(size_t)j] == '\t'
+                         || isUnicodeSpaceChar((unsigned int)ch[(size_t)j])))
+            ++j;
+        if (j < n && ch[(size_t)j] == '"') {
+            ++j;
+            bool closed = false;
+            while (j < n) {
+                if (ch[(size_t)j] == '"') {
+                    if (j + 1 < n && ch[(size_t)j + 1] == '"') {
+                        field += '"'; j += 2;
+                    } else { closed = true; ++j; break; }
+                } else {
+                    field += juce::String::charToString(ch[(size_t)j]);
+                    ++j;
+                }
+            }
+            // Ngoac chua dong/trang thua sau ngoac: giu phan con
+            // lai nguyen van de num() chan, khong nuot im lang.
+            while (j < n && ch[(size_t)j] != sep) {
+                if (ch[(size_t)j] != ' ' && ch[(size_t)j] != '\t'
+                    && !isUnicodeSpaceChar((unsigned int)ch[(size_t)j]))
+                    field += juce::String::charToString(ch[(size_t)j]);
+                ++j;
+            }
+            if (!closed) field = line.substring(i, j);
+        } else {
+            while (j < n && ch[(size_t)j] != sep) {
+                field += juce::String::charToString(ch[(size_t)j]);
+                ++j;
+            }
+        }
+        parts.add(field);
+        if (j >= n) break;
+        i = j + 1;
+        if (i > n) break;
+        if (i == n) { parts.add(juce::String()); break; }
+    }
+    return parts;
+}
+
+// ';' chi la dau phan cach Excel khi nam ngoai ngoac kep
+// (vong O): CSV dau phay co truong ghi chu "note;still" truoc
+// day bi nhan nham thanh CSV ';' roi bo ca dong. Ngoac kep
+// chi mo o dau truong (sau dau phan cach/dem trang), "" trong
+// ngoac la ngoac thoat, ngoac giua truong thuong khong mo.
+static bool hasUnquotedSemicolon(const juce::String& line) {
+    std::vector<juce::juce_wchar> ch;
+    ch.reserve((size_t) juce::jmax(0, line.length()));
+    for (auto c : line) ch.push_back(c);
+    bool inQuotes = false;
+    bool fieldStart = true;
+    for (size_t i = 0; i < ch.size(); ++i) {
+        const auto c = ch[i];
+        const unsigned int u = (unsigned int) c;
+        if (inQuotes) {
+            if (c == '"') {
+                if (i + 1 < ch.size() && ch[i + 1] == '"')
+                    ++i; // "" thoat: van trong ngoac
+                else
+                    inQuotes = false;
+            }
+            continue;
+        }
+        if (fieldStart && (c == ' ' || c == '\t'
+                           || isUnicodeSpaceChar(u)))
+            continue;
+        if (fieldStart && c == '"') {
+            inQuotes = true; fieldStart = false;
+            continue;
+        }
+        if (c == ';') return true;
+        fieldStart = (c == ',');
+    }
+    return false;
 }
 
 bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
@@ -1218,37 +2121,101 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
     std::vector<Block> blocks;
     int skipped = 0;
     bool overflowBlock = false; // khoi >32: bo ca du lieu, khong gop khoi cuoi
+    bool extraFieldCounted = false;
+    bool phaseBadCounted = false; // dem mot lan/khoi/truong nhu .szs
+    bool cohBadCounted = false;
     const double nan = std::numeric_limits<double>::quiet_NaN();
     juce::String body = text;
     if (body.startsWithChar((juce::juce_wchar)0xFEFF)) body = body.substring(1);
     for (const auto& raw : juce::StringArray::fromLines(body)) {
-        const auto line = raw.trim();
+        // Dem trang Unicode/format vo hinh dau dong (vong O):
+        // trim() chi cat trang ASCII, dong "# ten"/header/so
+        // dem ideographic/NBSP truoc day khong nhan dien duoc.
+        int leadSkip = 0;
+        for (auto c : raw) {
+            const unsigned int u = (unsigned int) c;
+            if (c != ' ' && c != '\t' && !isUnicodeSpaceChar(u)
+                && !isInvisibleFormatChar(u))
+                break;
+            if (++leadSkip > 8192) break; // tran quet dem
+        }
+        const auto line = raw.substring(leadSkip).trim();
         if (line.isEmpty()) continue;
         if (line.startsWith("#")) {
+            juce::String csvName = line.substring(1).trim();
+            if (csvName.length() >= 2 && csvName.startsWithChar('"')
+                && csvName.endsWithChar('"'))
+                csvName = csvName.substring(1, csvName.length() - 1)
+                              .replace("\"\"", "\"");
+            // Header cot truoc "# ten" tao khoi rong chua ten: dung
+            // lai khoi do, khong dem thanh mot trace rong thua.
+            if (!blocks.empty() && blocks.back().frame.centerHz.empty()
+                && blocks.back().name.isEmpty() && !overflowBlock) {
+                blocks.back().name = cleanSzsField(csvName, false, 256);
+                continue;
+            }
             if ((int)blocks.size() >= maxHistory) {
                 overflowBlock = true; ++skipped; continue;
             }
-            overflowBlock = false;
+            overflowBlock = false; extraFieldCounted = false;
+            phaseBadCounted = false; cohBadCounted = false;
             blocks.push_back(Block());
-            blocks.back().name = cappedText(
-                cleanSzsField(line.substring(1).trim(), false), 256);
+            blocks.back().name = cleanSzsField(csvName, false, 256);
             continue;
         }
-        if (line.startsWithIgnoreCase("Hz,")
-            || line.startsWithIgnoreCase("Hz;")) {
-            if (blocks.empty() && !overflowBlock) blocks.push_back(Block());
+        // Header Excel co the boc ngoac kep tung cot
+        // ("Hz","Magnitude_dB",...) va dem trang Unicode/format
+        // (vong O): quet toi da 8192 ky tu dau, bo ngoac kep/
+        // trang/format, chi can 3 ky tu that dau (hz, / hz;) -
+        // dong du lieu hong hang MB khong sao chep ca dong, dem
+        // qua 512 ky tu van nhan dien duoc.
+        juce::String bareHeader;
+        int headerScanned = 0;
+        for (auto c : line) {
+            if (bareHeader.length() >= 3) break;
+            if (++headerScanned > 8192) break;
+            const unsigned int u = (unsigned int) c;
+            if (c == '"' || c == ' ' || c == '\t'
+                || isUnicodeSpaceChar(u) || isInvisibleFormatChar(u))
+                continue;
+            const auto lower = (c >= 'A' && c <= 'Z')
+                ? (juce::juce_wchar)(c - 'A' + 'a') : c;
+            bareHeader += juce::String::charToString(lower);
+        }
+        const bool isCsvHeader = bareHeader.startsWith("hz,")
+            || bareHeader.startsWith("hz;");
+        if (isCsvHeader) {
+            // Header sau du lieu = khoi moi khong ten (export All
+            // CSV nhieu bang), khong gop du lieu khoi sau vao khoi
+            // truoc; header lap trong khoi rong thi bo qua.
+            if (!overflowBlock
+                && (blocks.empty()
+                    || !blocks.back().frame.centerHz.empty())) {
+                if ((int)blocks.size() >= maxHistory) {
+                    overflowBlock = true; ++skipped;
+                } else {
+                    blocks.push_back(Block());
+                    extraFieldCounted = false;
+                    phaseBadCounted = false; cohBadCounted = false;
+                }
+            }
             continue;
         }
         if (overflowBlock) { ++skipped; continue; }
         // CSV Excel vi-VN dung ';' + thap phan phay; CSV Main dung
         // ',' + thap phan cham. Nhan ca hai theo dau phan cach dong.
-        const bool semicolon = line.containsChar(';');
-        auto parts = juce::StringArray::fromTokens(
-            line, semicolon ? ";" : ",", "");
+        const bool semicolon = hasUnquotedSemicolon(line);
+        auto parts = splitCsvLine(line, semicolon ? ';' : ',');
         auto num = [&](const juce::String& t, double& v) {
-            return semicolon ? parseSzsNumber(t, v) : strictNumber(t, v);
+            juce::String u = t.trim();
+            if (u.length() >= 2 && u.startsWithChar('"')
+                && u.endsWithChar('"'))
+                u = u.substring(1, u.length() - 1).trim();
+            return semicolon ? parseSzsNumber(u, v) : strictNumber(u, v);
         };
-        if (parts.size() > 4) ++skipped; // truong la khong nuot im lang
+        if (parts.size() > 4 && !extraFieldCounted) {
+            ++skipped; extraFieldCounted = true;
+        } // truong la dem mot lan/khoi, khong phinh theo dong
         double hz = 0.0, db = nan, phase = nan, coh = nan;
         if (parts.size() < 2 || !num(parts[0], hz)
             || hz <= 0.0 || hz > 100000.0
@@ -1258,12 +2225,15 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
         }
         if (parts.size() >= 3 && parts[2].trim().isNotEmpty()) {
             if (num(parts[2], phase)) phase = wrapPhase(phase);
-            else { phase = nan; ++skipped; }
+            else {
+                phase = nan;
+                if (!phaseBadCounted) { ++skipped; phaseBadCounted = true; }
+            }
         }
         if (parts.size() >= 4 && parts[3].trim().isNotEmpty()) {
             double c = nan;
             if (num(parts[3], c) && c >= 0.0 && c <= 1.0) coh = c;
-            else ++skipped;
+            else if (!cohBadCounted) { ++skipped; cohBadCounted = true; }
         }
         if (blocks.empty()) blocks.push_back(Block());
         auto& fr = blocks.back().frame;
@@ -1285,7 +2255,7 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
                                kind))
             ++added;
         else
-            skipped += (int)block.frame.centerHz.size();
+            skipped += juce::jmax(1, (int)block.frame.centerHz.size());
     }
     if (added == 0) {
         if (error != nullptr)
@@ -1594,6 +2564,7 @@ bool captureKindSelfTest(juce::String& log) {
     {
         auto* so = new juce::DynamicObject();
         so->setProperty("captureHistorySize", 1e20);
+        so->setProperty("sessionTraces", 2);
         so->setProperty("histMag0", "-3,0,");
         so->setProperty("histHz0", "100,1000,");
         so->setProperty("histPhase0", "0,0,");
@@ -1737,7 +2708,7 @@ bool captureKindSelfTest(juce::String& log) {
         CaptureStore meta; juce::String metaErr;
         const juce::String metaText =
             "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp;OffsetDb;Visible\r\n"
-            "Meta #1;100,00;-3,00;x;45,00;90,0;0;999;;hong;1\r\n"
+            "Meta #1;100,00;-3,00;x;45,00;90,0;0;999;;hong;\r\n"
             "Meta #1;1000,00;0,00;3;0,00;99,0;0;7,25;;2,50;0\r\n";
         check(juce::String::fromUTF8(".szs metadata dòng đầu hỏng thử dòng sau, TfMag 0 là Spectrum"),
               meta.parseSessionSzs(metaText, &metaErr)
@@ -1789,6 +2760,571 @@ bool captureKindSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("UTF-16 ghép surrogate, surrogate lẻ bị chặn giữ Data Bar"),
               emojiOk && loneRejected);
         dir.deleteRecursively();
+    }
+
+    // Vong H: metadata doc lap, TfMag mau thuan, CSV header/khoi,
+    // settings fallback/phan so, save chan Hz hong giu file cu,
+    // Mag ngoai dai ghi o trong giu diem, tran 32 day cu nhat.
+    {
+        CaptureStore metaH; juce::String metaHErr;
+        const juce::String metaHText =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp;OffsetDb;Visible\r\n"
+            "MetaH #1;100,00;-3,00;2;45,00;90,0;0;;;;1\r\n"
+            "MetaH #1;1000,00;0,00;2;0,00;99,0;1;;;2,50;0\r\n";
+        check(juce::String::fromUTF8(".szs Offset/Visible dòng sau, TfMag 0 rồi 1 giữ Spectrum"),
+              metaH.parseSessionSzs(metaHText, &metaHErr)
+              && metaH.history.size() == 1
+              && metaH.kindAt(0) == CaptureStore::kindSpectrum
+              && metaH.offsetAt(0) == 2.5 && metaH.histVisible[0]
+              && metaHErr.isNotEmpty());
+        CaptureStore csvH; juce::String csvHErr;
+        check(juce::String::fromUTF8("CSV header trước # tên một khối, header sau dữ liệu tách khối"),
+              csvH.parseTraceCsv(
+                  "Hz,Magnitude_dB,Phase_deg,Coherence\n# Mot\n"
+                  "100,-3,0,0.9\nHz,Magnitude_dB,Phase_deg,Coherence\n"
+                  "200,-3,0,0.9\n",
+                  CaptureStore::kindTF, &csvHErr)
+              && csvH.history.size() == 2
+              && csvH.histMeta[0] == "Mot"
+              && csvH.history[0].centerHz[0] == 100.0
+              && csvH.history[1].centerHz[0] == 200.0);
+        auto* ho = new juce::DynamicObject();
+        ho->setProperty("captureHistorySize", "hong");
+        ho->setProperty("sessionTraces", 1);
+        ho->setProperty("histMag0", "-3,0,");
+        ho->setProperty("histHz0", "100,1000,");
+        ho->setProperty("histPhase0", "0,0,");
+        ho->setProperty("histCoh0", "0.9,0.9,");
+        ho->setProperty("histKind0", 0.5);
+        ho->setProperty("histColour0", 2.5);
+        ho->setProperty("histVisible0", 0.5);
+        CaptureStore hst; hst.readFrom(juce::var(ho));
+        check(juce::String::fromUTF8("Settings historySize hỏng dùng sessionTraces, kind/màu/visible phân số không đoán"),
+              hst.history.size() == 1
+              && hst.kindAt(0) == CaptureStore::kindTF
+              && hst.colourAt(0) == 0 && hst.histVisible[0]
+              && hst.lastReadSkipped >= 3);
+        CaptureStore badHz = cap;
+        badHz.history[0].centerHz = {1000.0, 100.0, 10000.0};
+        auto dirH = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-h-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        auto fileH = dirH.getChildFile("phien.szs");
+        juce::String hErr;
+        const bool goodSaved = cap.saveSessionSzsAtomic(fileH, &hErr);
+        const bool badRejected = !badHz.saveSessionSzsAtomic(fileH, &hErr);
+        CaptureStore keptH;
+        check(juce::String::fromUTF8("Lưu Phiên Hz không tăng dần bị chặn, file cũ giữ nguyên"),
+              goodSaved && badRejected
+              && keptH.loadSessionSzsFile(fileH, &hErr)
+              && keptH.history.size() == cap.history.size());
+        dirH.deleteRecursively();
+        CaptureStore magOut; TFFrame mf;
+        mf.centerHz = {100.0, 1000.0}; mf.magDb = {60.0, -3.0};
+        mf.phaseDeg = {0.0, 0.0}; mf.coherence = {0.9, 0.9};
+        mf.valid = true;
+        magOut.history.push_back(mf); magOut.syncParallel();
+        CaptureStore magBack; juce::String magErr;
+        check(juce::String::fromUTF8("Mag ngoài dải ghi ô trống .szs/CSV giữ điểm"),
+              magBack.parseSessionSzs(magOut.serializeSessionSzs(), &magErr)
+              && magBack.history.size() == 1
+              && magBack.history[0].centerHz.size() == 2
+              && std::isnan(magBack.history[0].magDb[0])
+              && !magOut.serializeTraceCsv(0).contains("60.000"));
+        CaptureStore manyH;
+        for (int i = 0; i < 33; ++i) {
+            TFFrame f; f.centerHz = {100.0}; f.magDb = {-3.0};
+            f.phaseDeg = {0.0}; f.coherence = {0.9}; f.valid = true;
+            manyH.history.push_back(f);
+            manyH.histMeta.push_back("T" + juce::String(i));
+        }
+        manyH.syncParallel();
+        check(juce::String::fromUTF8("syncParallel quá 32 đẩy trace cũ nhất"),
+              manyH.history.size() == 32 && manyH.histMeta[0] == "T1"
+              && manyH.histMeta.back() == "T32");
+    }
+    // Vong I: ten sach rong ve mac dinh, Hz sat nhau giu diem,
+    // mau chat, syncParallel sanitize, settings dem phan so/meta
+    // so, splitCsv token rong giu vi tri, CSV header cach/quote,
+    // .bak khong leo .bak.bak.
+    {
+        CaptureStore nameI; TFFrame nf;
+        nf.centerHz = {100.0, 100.001, 100.004, 1000.0};
+        nf.magDb = {-3.0, -3.0, -3.0, -3.0};
+        nf.phaseDeg = {0.0, 0.0, 0.0, 0.0};
+        nf.coherence = {0.9, 0.9, 0.9, 0.9}; nf.valid = true;
+        nameI.addToHistory(nf, ";;;,,,", CaptureStore::kindTF);
+        CaptureStore nameBack; juce::String nameErr;
+        check(juce::String::fromUTF8("Tên toàn dấu phân cách về mặc định, Hz sát nhau .szs giữ đủ điểm"),
+              nameBack.parseSessionSzs(nameI.serializeSessionSzs(), &nameErr)
+              && nameBack.history.size() == 1
+              && nameBack.history[0].centerHz.size() == 4
+              && nameBack.histMeta[0] == "[TF] Capture");
+        CaptureStore colourI; juce::String colourErr;
+        const juce::String colourText =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\n"
+            "Mau #1;100,00;-3,00;1.0;45,00;90,0;1\r\n"
+            "Mau #1;1000,00;0,00;8;0,00;99,0;1\r\n"
+            "Mau #1;10000,00;0,00;3;0,00;99,0;1\r\n";
+        check(juce::String::fromUTF8(".szs màu 1.0/8 không đoán modulo, dòng sau hợp lệ thắng"),
+              colourI.parseSessionSzs(colourText, &colourErr)
+              && colourI.history.size() == 1 && colourI.colourAt(0) == 3
+              && colourErr.contains("1"));
+        CaptureStore syncI; syncI.history.push_back(nf);
+        syncI.histKind.push_back(7); syncI.histColour.push_back(99);
+        syncI.histOffset.push_back(inf); syncI.histDelayMs.push_back(999.0);
+        juce::String ctrlMeta = "A";
+        ctrlMeta += juce::String::charToString((juce::juce_wchar)2);
+        ctrlMeta += "B";
+        syncI.histMeta.push_back(ctrlMeta);
+        syncI.syncParallel();
+        check(juce::String::fromUTF8("syncParallel sanitize kind/màu/offset/delay/tên gắn thẳng"),
+              syncI.kindAt(0) == CaptureStore::kindTF
+              && syncI.colourAt(0) == 3 && syncI.offsetAt(0) == 0.0
+              && std::isnan(syncI.histDelayMs[0])
+              && syncI.histMeta[0] == "A B");
+        auto* io = new juce::DynamicObject();
+        io->setProperty("captureHistorySize", 1.5);
+        io->setProperty("sessionTraces", 1);
+        io->setProperty("histMag0", "-3,,0,");
+        io->setProperty("histHz0", "100,1000,10000,");
+        io->setProperty("histPhase0", "0,0,0,");
+        io->setProperty("histCoh0", "0.9,0.9,0.9,");
+        io->setProperty("histMeta0", 12345);
+        CaptureStore ist; ist.readFrom(juce::var(io));
+        check(juce::String::fromUTF8("Settings đếm phân số dùng dự phòng, meta số không thành tên, token rỗng giữ vị trí"),
+              ist.history.size() == 1
+              && ist.history[0].magDb.size() == 3
+              && std::isnan(ist.history[0].magDb[1])
+              && ist.histMeta[0].isEmpty()
+              && ist.lastReadSkipped >= 1);
+        CaptureStore csvI; juce::String csvIErr;
+        check(juce::String::fromUTF8("CSV header có cách + số/tên trong ngoặc kép nạp được"),
+              csvI.parseTraceCsv(
+                  "# \"Ten CSV\"\nHz , Magnitude_dB , Phase_deg , Coherence\n"
+                  "\"100\",\"-3\",\"45\",\"0.9\"\n"
+                  "1000,0,0,0.99\n",
+                  CaptureStore::kindTF, &csvIErr)
+              && csvI.history.size() == 1
+              && csvI.histMeta[0] == "Ten CSV"
+              && csvI.history[0].magDb[0] == -3.0);
+        auto dirI = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-i-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirI.createDirectory();
+        auto bakFile = dirI.getChildFile("phien.szs.bak");
+        auto bakBak = dirI.getChildFile("phien.szs.bak.bak");
+        juce::String bakErr;
+        const auto bakText = cap.serializeSessionSzs().toUTF8();
+        const bool bakBakWritten = bakBak.replaceWithData(
+            bakText.getAddress(), bakText.sizeInBytes() - 1);
+        CaptureStore bakStore = cap;
+        check(juce::String::fromUTF8("Mở .bak thiếu không leo thang .bak.bak giữ Data Bar"),
+              bakBakWritten
+              && !bakStore.loadSessionSzsFile(bakFile, &bakErr)
+              && bakStore.history.size() == cap.history.size());
+        dirI.deleteRecursively();
+    }
+    // Vong J: C1/bidi ten, settings Hz sat nhau, Phase/Coh hong
+    // dem mot lan, luu qua symlink, mo thu muc bao loi.
+    {
+        CaptureStore jStore; TFFrame jf;
+        jf.centerHz = {100.0, 100.001, 100.004, 1000.0};
+        jf.magDb = {-3.0, -3.0, -3.0, -3.0};
+        jf.phaseDeg = {0.0, 0.0, 0.0, 0.0};
+        jf.coherence = {0.9, 0.9, 0.9, 0.9}; jf.valid = true;
+        juce::String badName = "A";
+        badName += juce::String::charToString((juce::juce_wchar)0x85);
+        badName += "B";
+        badName += juce::String::charToString((juce::juce_wchar)0x202E);
+        badName += "C";
+        jStore.addToHistory(jf, badName, CaptureStore::kindTF);
+        auto* jo = new juce::DynamicObject();
+        jStore.writeTo(*jo);
+        CaptureStore jBack; jBack.readFrom(juce::var(jo));
+        check(juce::String::fromUTF8("Tên C1/bidi sạch, settings Hz sát nhau nạp lại đủ điểm"),
+              jStore.histMeta[0] == "A B C"
+              && jBack.history.size() == 1
+              && jBack.history[0].centerHz.size() == 4);
+        CaptureStore badField; juce::String badErr;
+        const juce::String badText =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\n"
+            "X #1;100,00;-3,00;1;hong;999;1\r\n"
+            "X #1;1000,00;0,00;1;hong;999;1\r\n"
+            "X #1;10000,00;0,00;1;hong;999;1\r\n";
+        check(juce::String::fromUTF8(".szs Phase/Coh hỏng đếm một lần/trace/trường"),
+              badField.parseSessionSzs(badText, &badErr)
+              && badErr.contains("2 trường hỏng"));
+        auto dirJ = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-j-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirJ.createDirectory();
+        auto targetJ = dirJ.getChildFile("dich.szs");
+        auto linkJ = dirJ.getChildFile("link.szs");
+        juce::String jErr;
+        const bool linkOk = linkJ.createSymbolicLink(targetJ, true);
+        CaptureStore dirStore = cap;
+        check(juce::String::fromUTF8("Lưu qua symlink ghi vào đích link còn nguyên, mở thư mục báo lỗi giữ Data Bar"),
+              linkOk && cap.saveSessionSzsAtomic(linkJ, &jErr)
+              && linkJ.isSymbolicLink() && targetJ.existsAsFile()
+              && !dirStore.loadSessionSzsFile(dirJ, &jErr)
+              && dirStore.history.size() == cap.history.size());
+        dirJ.deleteRecursively();
+    }
+
+    // Vong K: Hz lam tron trung nhau, chuoi symlink + .bak canh
+    // dich that, CSV Phase/Coh hong dem mot lan/khoi.
+    {
+        CaptureStore kStore; TFFrame kf;
+        kf.centerHz = {100.009, 100.010, 100.0100001, 1000.0};
+        kf.magDb = {-3.0, -3.0, -3.0, -3.0};
+        kf.phaseDeg = {0.0, 0.0, 0.0, 0.0};
+        kf.coherence = {0.9, 0.9, 0.9, 0.9}; kf.valid = true;
+        kStore.addToHistory(kf, "K", CaptureStore::kindTF);
+        CaptureStore kBack; juce::String kErr;
+        auto* ko = new juce::DynamicObject();
+        kStore.writeTo(*ko);
+        CaptureStore kSet; kSet.readFrom(juce::var(ko));
+        CaptureStore kCsv; juce::String kCsvErr;
+        check(juce::String::fromUTF8("Hz sát nhau .szs/settings/CSV nạp lại đủ điểm không trùng làm tròn"),
+              kBack.parseSessionSzs(kStore.serializeSessionSzs(), &kErr)
+              && kBack.history.size() == 1
+              && kBack.history[0].centerHz.size() == 4
+              && kSet.history.size() == 1
+              && kSet.history[0].centerHz.size() == 4
+              && kCsv.parseTraceCsv(kStore.serializeTraceCsv(0),
+                                    CaptureStore::kindTF, &kCsvErr)
+              && kCsv.history.size() == 1
+              && kCsv.history[0].centerHz.size() == 4);
+        CaptureStore csvBad; juce::String csvBadErr;
+        check(juce::String::fromUTF8("CSV Phase/Coh hỏng đếm một lần/khối/trường"),
+              csvBad.parseTraceCsv(
+                  "# X\nHz,Magnitude_dB,Phase_deg,Coherence\n"
+                  "100,-3,hong,999\n1000,0,hong,999\n10000,0,hong,999\n",
+                  CaptureStore::kindTF, &csvBadErr)
+              && csvBadErr.contains("2 dòng"));
+        auto dirK = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-k-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirK.createDirectory();
+        auto targetK = dirK.getChildFile("dich.szs");
+        auto midK = dirK.getChildFile("giua.szs");
+        auto linkK = dirK.getChildFile("link.szs");
+        juce::String kFileErr;
+        const bool chainOk = midK.createSymbolicLink(targetK, true)
+            && linkK.createSymbolicLink(midK, true);
+        CaptureStore kLoad;
+        check(juce::String::fromUTF8("Chuỗi symlink lưu vào đích cuối, .bak cạnh đích, nạp qua link đủ trace"),
+              chainOk && cap.saveSessionSzsAtomic(linkK, &kFileErr)
+              && linkK.isSymbolicLink() && midK.isSymbolicLink()
+              && targetK.existsAsFile()
+              && cap.saveSessionSzsAtomic(linkK, &kFileErr)
+              && dirK.getChildFile("dich.szs.bak").existsAsFile()
+              && kLoad.loadSessionSzsFile(linkK, &kFileErr)
+              && kLoad.history.size() == cap.history.size());
+        dirK.deleteRecursively();
+    }
+    // Vong L: ten zero-width/tach dong sach, symlink to tien xa,
+    // .bak hardlink chan luu, truong so khong lo bi tu choi.
+    {
+        CaptureStore lStore; TFFrame lf;
+        lf.centerHz = {100.0, 1000.0}; lf.magDb = {-3.0, -3.0};
+        lf.phaseDeg = {0.0, 0.0}; lf.coherence = {0.9, 0.9};
+        lf.valid = true;
+        juce::String zwName = "A";
+        zwName += juce::String::charToString((juce::juce_wchar)0x200B);
+        zwName += "B";
+        zwName += juce::String::charToString((juce::juce_wchar)0x2028);
+        zwName += "C";
+        lStore.addToHistory(lf, zwName, CaptureStore::kindTF);
+        CaptureStore lBack; juce::String lErr;
+        juce::String hugeNum;
+        for (int i = 0; i < 200; ++i) hugeNum += "1";
+        CaptureStore hugeStore; juce::String hugeErr;
+        check(juce::String::fromUTF8("Tên zero-width/tách dòng sạch, trường số khổng lồ bị từ chối"),
+              lStore.histMeta[0] == "A B C"
+              && lBack.parseSessionSzs(lStore.serializeSessionSzs(), &lErr)
+              && lBack.histMeta[0] == "A B C"
+              && !hugeStore.parseSessionSzs(
+                     "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\n"
+                     "X #1;" + hugeNum + ";-3,00;1;0,00;90,0;1\r\n",
+                     &hugeErr));
+        auto dirL = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-l-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        auto realSub = dirL.getChildFile("that").getChildFile("sub");
+        realSub.createDirectory();
+        auto linkDir = dirL.getChildFile("linkdir");
+        juce::String lFileErr;
+        const bool ancOk = linkDir.createSymbolicLink(
+            dirL.getChildFile("that"), true);
+        auto viaAncestor = linkDir.getChildFile("sub")
+                               .getChildFile("phien.szs");
+        CaptureStore lLoad;
+        check(juce::String::fromUTF8("Symlink tổ tiên xa lưu/.bak cạnh đích thật, nạp qua đường link đủ trace"),
+              ancOk && cap.saveSessionSzsAtomic(viaAncestor, &lFileErr)
+              && realSub.getChildFile("phien.szs").existsAsFile()
+              && cap.saveSessionSzsAtomic(viaAncestor, &lFileErr)
+              && realSub.getChildFile("phien.szs.bak").existsAsFile()
+              && lLoad.loadSessionSzsFile(viaAncestor, &lFileErr)
+              && lLoad.history.size() == cap.history.size());
+#if !defined(_WIN32)
+        auto hardDest = dirL.getChildFile("hard.szs");
+        const bool hardSaved = cap.saveSessionSzsAtomic(hardDest, &lFileErr);
+        const auto hardBak = dirL.getChildFile("hard.szs.bak");
+        const bool hardLinked = hardSaved
+            && ::link(hardDest.getFullPathName().toUTF8().getAddress(),
+                      hardBak.getFullPathName().toUTF8().getAddress()) == 0;
+        check(juce::String::fromUTF8(".bak hardlink trùng đích bị chặn lưu giữ file cũ"),
+              hardLinked
+              && !cap.saveSessionSzsAtomic(hardDest, &lFileErr)
+              && hardDest.existsAsFile() && hardBak.existsAsFile());
+#endif
+        dirL.deleteRecursively();
+    }
+    // Vong M: format vo hinh con sot, khoa duong dan chuan hoa,
+    // tran quet ten/splitCsv, header CSV ngoac kep, chuoi link
+    // dai, link toi .bak thieu khong leo .bak.bak, phien khong
+    // lo chan truoc serialize.
+    {
+        CaptureStore mStore; TFFrame mf;
+        mf.centerHz = {100.0, 1000.0}; mf.magDb = {-3.0, -3.0};
+        mf.phaseDeg = {0.0, 0.0}; mf.coherence = {0.9, 0.9};
+        mf.valid = true;
+        juce::String fmtName;
+        const unsigned int fmtChars[] = {0x00AD, 0x061C, 0x180E,
+                                         0x206A, 0xFFF9};
+        const char* fmtLetters = "ABCDEF";
+        for (int i = 0; i < 6; ++i) {
+            fmtName += juce::String::charToString(
+                (juce::juce_wchar) fmtLetters[i]);
+            if (i < 5)
+                fmtName += juce::String::charToString(
+                    (juce::juce_wchar) fmtChars[i]);
+        }
+        mStore.addToHistory(mf, fmtName, CaptureStore::kindTF);
+        juce::String spacesName;
+        for (int i = 0; i < 9000; ++i) spacesName += " ";
+        spacesName += "X";
+        CaptureStore spaceStore;
+        spaceStore.addToHistory(mf, spacesName, CaptureStore::kindTF);
+        const auto hugeCsv = CaptureStore::splitCsv(
+            juce::String(std::string(4 * 1024 * 1024 + 1, '1')));
+        CaptureStore csvStore; juce::String csvErr;
+        check(juce::String::fromUTF8("Format vô hình sạch, trần quét tên/splitCsv, header CSV ngoặc kép nạp đúng"),
+              mStore.histMeta[0] == "A B C D E F"
+              && spaceStore.histMeta[0].isEmpty()
+              && hugeCsv.size() == 65537
+              && csvStore.parseTraceCsv(
+                     "\"Hz\",\"Magnitude_dB\",\"Phase_deg\",\"Coherence\"\n"
+                     "100,-3,0,0.9\n1000,-3,0,0.9\n",
+                     CaptureStore::kindTF, &csvErr)
+              && csvStore.history.size() == 1 && csvErr.isEmpty());
+        auto dirM = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-m-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        auto subM = dirM.getChildFile("sub");
+        subM.createDirectory();
+        juce::String mErr;
+        auto viaDots = subM.getChildFile("..").getChildFile("phien.szs");
+        CaptureStore mLoad;
+        check(juce::String::fromUTF8("Lưu qua đường .././ .bak cạnh đích thật, nạp lại đủ trace"),
+              cap.saveSessionSzsAtomic(viaDots, &mErr)
+              && cap.saveSessionSzsAtomic(viaDots, &mErr)
+              && dirM.getChildFile("phien.szs").existsAsFile()
+              && dirM.getChildFile("phien.szs.bak").existsAsFile()
+              && mLoad.loadSessionSzsFile(
+                     dirM.getChildFile(".").getChildFile("phien.szs"),
+                     &mErr)
+              && mLoad.history.size() == cap.history.size());
+#if !defined(_WIN32)
+        auto realM = dirM.getChildFile("that.szs");
+        bool chainOk = cap.saveSessionSzsAtomic(realM, &mErr);
+        auto prevM = realM;
+        for (int i = 11; i >= 0 && chainOk; --i) {
+            auto linkM = dirM.getChildFile("link" + juce::String(i) + ".szs");
+            chainOk = linkM.createSymbolicLink(prevM, true);
+            prevM = linkM;
+        }
+        CaptureStore chainLoad;
+        check(juce::String::fromUTF8("Chuỗi 12 symlink lưu/nạp vào đích cuối, link còn nguyên"),
+              chainOk && cap.saveSessionSzsAtomic(prevM, &mErr)
+              && prevM.isSymbolicLink()
+              && dirM.getChildFile("that.szs.bak").existsAsFile()
+              && chainLoad.loadSessionSzsFile(prevM, &mErr)
+              && chainLoad.history.size() == cap.history.size());
+        auto bakBak = dirM.getChildFile("gone.szs.bak.bak");
+        const bool bakBakSaved = cap.saveSessionSzsAtomic(bakBak, &mErr);
+        auto linkBak = dirM.getChildFile("link.szs");
+        const bool linkBakOk = bakBakSaved && linkBak.createSymbolicLink(
+            dirM.getChildFile("gone.szs.bak"), true);
+        CaptureStore bakLoad; juce::String bakErr;
+        check(juce::String::fromUTF8("Link tới .bak thiếu không leo thang .bak.bak"),
+              linkBakOk && !bakLoad.loadSessionSzsFile(linkBak, &bakErr)
+              && bakLoad.history.empty());
+#endif
+        CaptureStore bigStore;
+        TFFrame big;
+        big.centerHz.resize(65536); big.magDb.assign(65536, -3.0);
+        big.phaseDeg.assign(65536, 0.0);
+        big.coherence.assign(65536, 0.9);
+        for (size_t i = 0; i < big.centerHz.size(); ++i)
+            big.centerHz[i] = 20.0 + (double) i;
+        big.valid = true;
+        juce::String bigName;
+        for (int i = 0; i < 256; ++i) bigName += "A";
+        for (int i = 0; i < 10; ++i)
+            bigStore.addToHistory(big, bigName, CaptureStore::kindTF);
+        auto bigDest = dirM.getChildFile("big.szs");
+        juce::String bigErr;
+        check(juce::String::fromUTF8("Phiên khổng lồ chặn trước serialize, không tạo file đích"),
+              bigStore.history.size() == 10
+              && !bigStore.saveSessionSzsAtomic(bigDest, &bigErr)
+              && bigErr.contains("64 MB") && !bigDest.existsAsFile());
+        dirM.deleteRecursively();
+    }
+    // Vong N: format vo hinh Main M, so Unicode, CSV ngoac kep
+    // chua dau phan cach, tran dau phay splitCsv, UTF-16 tag.
+    {
+        CaptureStore nStore; TFFrame nf;
+        nf.centerHz = {100.0, 1000.0}; nf.magDb = {-3.0, -3.0};
+        nf.phaseDeg = {0.0, 0.0}; nf.coherence = {0.9, 0.9};
+        nf.valid = true;
+        juce::String nName;
+        const unsigned int nFmt[] = {0x034F, 0x2800, 0x1BCA0,
+                                     0xE0001, 0x3164};
+        const char* nLetters = "ABCDEF";
+        for (int i = 0; i < 6; ++i) {
+            nName += juce::String::charToString(
+                (juce::juce_wchar) nLetters[i]);
+            if (i < 5)
+                nName += juce::String::charToString(
+                    (juce::juce_wchar) nFmt[i]);
+        }
+        nStore.addToHistory(nf, nName, CaptureStore::kindTF);
+        CaptureStore nCsv; juce::String nErr;
+        const juce::String minus =
+            juce::String::charToString((juce::juce_wchar)0x2212);
+        const bool csvOk = nCsv.parseTraceCsv(
+            "# \"Ten \"\"CSV\"\"\"\n"
+            "\"Hz\";\"Magnitude_dB\";\"Phase_deg\";\"Coherence\"\n"
+            "\"100,5\";\"" + minus + "3,5\";\"0\";\"0,9\"\n"
+            "\"1000\";\"" + minus + "3\";\"0\";\"0,9\"\n",
+            CaptureStore::kindTF, &nErr);
+        const auto manyCommas = CaptureStore::splitCsv(
+            juce::String(std::string(70000, ',')));
+        check(juce::String::fromUTF8("Format Main M sạch, CSV ngoặc kép thập phân phẩy + dấu trừ Unicode nạp đúng, trần dấu phẩy"),
+              nStore.histMeta[0] == "A B C D E F"
+              && csvOk && nCsv.history.size() == 1
+              && nCsv.histMeta[0] == "Ten \"CSV\""
+              && std::abs(nCsv.history[0].centerHz[0] - 100.5) < 1e-9
+              && std::abs(nCsv.history[0].magDb[0] + 3.5) < 1e-9
+              && manyCommas.size() == 65537);
+        auto dirN = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-n-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirN.createDirectory();
+        // UTF-16LE chua tag U+E0001 (cap surrogate DB40 DC01)
+        // trong ten trace: decode chan, giu Data Bar cu.
+        juce::MemoryBlock tag; tag.append("\xff\xfe", 2);
+        const juce::String tagHead =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\nA";
+        for (auto c : tagHead) {
+            const unsigned char lo = (unsigned char)((unsigned int)c & 0xff);
+            const unsigned char hi = (unsigned char)((unsigned int)c >> 8);
+            tag.append(&lo, 1); tag.append(&hi, 1);
+        }
+        tag.append("\x40\xdb\x01\xdc", 4);
+        const juce::String tagTail = " #1;100,00;-3,00;2;0,00;90,0;1\r\n";
+        for (auto c : tagTail) {
+            const unsigned char lo = (unsigned char)((unsigned int)c & 0xff);
+            const unsigned char hi = (unsigned char)((unsigned int)c >> 8);
+            tag.append(&lo, 1); tag.append(&hi, 1);
+        }
+        auto tagFile = dirN.getChildFile("tag.szs");
+        CaptureStore tagStore = cap; juce::String tagErr;
+        check(juce::String::fromUTF8("UTF-16 tag vô hình bị chặn giữ Data Bar"),
+              tagFile.replaceWithData(tag.getData(), tag.getSize())
+              && !tagStore.loadSessionSzsFile(tagFile, &tagErr)
+              && tagStore.history.size() == cap.history.size());
+        dirN.deleteRecursively();
+    }
+    // Vong O: format/VS/noncharacter + khoang trang Unicode,
+    // CSV dau phay co ';' trong ngoac kep, header dem Unicode,
+    // so .szs nhom nghin vi-VN, UTF-16 VS astral.
+    {
+        CaptureStore oStore; TFFrame of;
+        of.centerHz = {100.0, 1000.0}; of.magDb = {-3.0, -3.0};
+        of.phaseDeg = {0.0, 0.0}; of.coherence = {0.9, 0.9};
+        of.valid = true;
+        juce::String oName;
+        const unsigned int oFmt[] = {0xFE0F, 0x115F, 0xFFFC,
+                                     0xFDD0, 0x00A0, 0x3000};
+        const char* oLetters = "ABCDEFG";
+        for (int i = 0; i < 7; ++i) {
+            oName += juce::String::charToString(
+                (juce::juce_wchar) oLetters[i]);
+            if (i < 6)
+                oName += juce::String::charToString(
+                    (juce::juce_wchar) oFmt[i]);
+        }
+        oStore.addToHistory(of, oName, CaptureStore::kindTF);
+        const auto ideo =
+            juce::String::charToString((juce::juce_wchar)0x3000);
+        const auto nbsp =
+            juce::String::charToString((juce::juce_wchar)0x00A0);
+        const auto vs =
+            juce::String::charToString((juce::juce_wchar)0xFE0F);
+        CaptureStore oCsv; juce::String oErr;
+        const bool oCsvOk = oCsv.parseTraceCsv(
+            ideo + "\"Hz\",\"Magnitude_dB\",\"Phase_deg\",\"Coherence\"\n"
+            + nbsp + "\"100\",\"-3\",\"0\",\"0.9\",\"note;still\"\n"
+            "1000,-3,0,0.9\n",
+            CaptureStore::kindTF, &oErr);
+        const auto oNums = CaptureStore::splitCsv(
+            "1" + ideo + "," + vs + "-2,");
+        CaptureStore oSzs; juce::String oSzsErr;
+        const bool oSzsOk = oSzs.parseSessionSzs(
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\n"
+            "X #1;1.000,5;-3,5;2;0,00;90,0;1\r\n"
+            "X #1;2.000,5;-3,5;2;0,00;90,0;1\r\n",
+            &oSzsErr);
+        check(juce::String::fromUTF8("Format/VS/khoảng trắng Unicode sạch, CSV ';' trong ngoặc + header đệm Unicode, số nhóm nghìn .szs nạp đúng"),
+              oStore.histMeta[0] == "A B C D E F G"
+              && oCsvOk && oCsv.history.size() == 1
+              && oCsv.history[0].centerHz.size() == 2
+              && std::abs(oCsv.history[0].centerHz[0] - 100.0) < 1e-9
+              && std::abs(oCsv.history[0].magDb[0] + 3.0) < 1e-9
+              && oNums.size() == 2 && oNums[0] == 1.0 && oNums[1] == -2.0
+              && oSzsOk && oSzs.history.size() == 1
+              && std::abs(oSzs.history[0].centerHz[0] - 1000.5) < 1e-9);
+        auto dirO = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-o-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirO.createDirectory();
+        // UTF-16LE chua variation selector U+E0100 (DB40 DD00).
+        juce::MemoryBlock vsBytes; vsBytes.append("\xff\xfe", 2);
+        const juce::String vsHead =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\nA";
+        for (auto c : vsHead) {
+            const unsigned char lo = (unsigned char)((unsigned int)c & 0xff);
+            const unsigned char hi = (unsigned char)((unsigned int)c >> 8);
+            vsBytes.append(&lo, 1); vsBytes.append(&hi, 1);
+        }
+        vsBytes.append("\x40\xdb\x00\xdd", 4);
+        const juce::String vsTail = " #1;100,00;-3,00;2;0,00;90,0;1\r\n";
+        for (auto c : vsTail) {
+            const unsigned char lo = (unsigned char)((unsigned int)c & 0xff);
+            const unsigned char hi = (unsigned char)((unsigned int)c >> 8);
+            vsBytes.append(&lo, 1); vsBytes.append(&hi, 1);
+        }
+        auto vsFile = dirO.getChildFile("vs.szs");
+        CaptureStore vsStore = cap; juce::String vsErr;
+        check(juce::String::fromUTF8("UTF-16 variation selector astral bị chặn giữ Data Bar"),
+              vsFile.replaceWithData(vsBytes.getData(), vsBytes.getSize())
+              && !vsStore.loadSessionSzsFile(vsFile, &vsErr)
+              && vsStore.history.size() == cap.history.size());
+        dirO.deleteRecursively();
     }
     return allOk;
 }

@@ -2,30 +2,206 @@
 #include <memory>
 #include "AudioTypes.h"
 namespace mn {
-// Hop dong factory vong G (doi chieu WASAPI F 4b08503e / WinMM
-// F dca97fb3 / AudioTypes F d1587dc4; ASIO phia Vibe chua co file canonical
-// phia Make de doi chieu, callback inCh/discontinuity con ghi no):
+// Hop dong factory vong O (doi chieu WASAPI N c9abfbbd / WinMM
+// N dc72790c / AudioTypes N fbf41868;
+// ASIO phia Vibe chua co file canonical phia Make de doi chieu,
+// callback inCh/discontinuity + openMulti da kenh con ghi no):
 // - Moi factory tra backend dung kind() tuong ung, hoac nullptr tren
 //   nen tang khong ho tro (WASAPI/WinMM ngoai Windows). Caller phai
 //   kiem nullptr; makeBackendForKind() o duoi con kiem kind() cua
 //   object tra ve va huy object neu lech (factory/ASIO tra sai kind
-//   khong thanh backend dung duoc). AudioEngine vong G dung helper
-//   nay cho ca listAllDevices lan open/restore, khong switch rieng.
-// - listDevices() chi khai kenh/rate da chung minh mo duoc: WASAPI
-//   capture mix >2 kenh khai 0 kenh/khong rate (format stereo co the
-//   tron In3-In8, can ASIO), WinMM thu >2 kenh khai kenh caps that
-//   nhung open() chan vi cung ly do. Identity WASAPI ContainerId la
-//   manh; WinMM wMid/wPid+ten chi la model, khong chung minh cung
-//   chiec/clock, hai chiec cung model/ten la mo ho va bi chan khi mo.
+//   khong thanh backend dung duoc). AudioEngine dung helper nay cho
+//   ca listAllDevices lan open/restore, khong switch rieng.
+// - listDevices() chi khai kenh/rate da chung minh mo duoc exact:
+//   WASAPI capture mix >2 kenh khai 0 kenh/khong rate (format stereo
+//   co the tron In3-In8, can ASIO). WinMM chi khai rate khi co bit
+//   dwFormats 16-bit dung kenh format se mo (thu mono bit mono,
+//   thu/phat stereo bit stereo) VA query WAVE_FORMAT_QUERY|DIRECT
+//   thanh cong; query ALLOCATED (dang mo) giu khai theo bit caps de
+//   mo lai khong tu chan, loi query khac khong khai rate do. Phat
+//   mono/kenh 0/>64 va thu kenh 0/>64 khong khai rate gia, note ro.
+//   WASAPI listDevices khong phat endpoint id chua khoang trang/ky
+//   tu dieu khien/dai bat thuong/suffix khong co chu/so nao (id
+//   that dang {0.0.x...}.{guid}; id khong mo duoc thi khong phat
+//   roi de tang tren loc bo im lang); render mix >2 kenh note ro
+//   chi mo stereo Out1/Out2, kenh con lai cua mix khong dung.
+//   Ten thiet bi ve sinh tai nguon C0/DEL + C1 (U+0080-009F) +
+//   bidi override/isolate (U+202A-202E/U+2066-2069) + BOM giua
+//   chuoi + zero-width (U+200B-200F/U+2060) + tach dong/doan
+//   (U+2028/U+2029) + format vo hinh (U+00AD/U+061C/U+180E/
+//   U+206A-206F/U+FFF9-FFFB) + format vo hinh Main M (U+034F/
+//   U+17B4/U+17B5/U+2800/U+3164/U+FFA0/U+1BCA0-1BCA3/
+//   U+1D173-1D17A/U+E0001/U+E0020-E007F) + format vo hinh
+//   vong N (variation selector U+FE00-FE0F/U+E0100-E01EF,
+//   hangul filler U+115F/U+1160, object replacement U+FFFC,
+//   noncharacter U+FDD0-FDEF + xFFFE/xFFFF moi mat phang, tag
+//   chua gan U+E0080-E00FF) thanh khoang trang; khoang trang
+//   Unicode (NBSP U+00A0, ogham U+1680, U+2000-200A, narrow
+//   U+202F, medium U+205F, ideographic U+3000) trong ten
+//   friendly/caps chuan hoa thanh khoang trang thuong:
+//   WASAPI friendly name kep 256 ky tu, WinMM capsName doc
+//   bounded dung szPname[MAXPNAMELEN] 32 ky tu (helper ve sinh
+//   kep 256 chi cho ten cfg/identity, phan ten winMmIdentity
+//   toi da 32), dung chung list/doi chieu open/watchdog; ten
+//   rong/toan khoang trang (ke ca khoang trang Unicode)/toan
+//   dieu khien/filler ve fallback
+//   WASAPI+duoi endpoint id da ve sinh / WinMM) de ten driver
+//   khong gia mao endpoint khac va tang tren khong loai ca
+//   endpoint; ten sach giu nguyen khong trim. Identity WASAPI
+//   ContainerId la manh chi khi GUID text dung dang
+//   {8-4-4-4-12 hex} khac GUID 0 (chuoi cut/thieu ngoac/sai
+//   gach/khong hex khong thanh identity manh gia; cfg identity
+//   cu van doi chieu exact luc open, validate khong siet GUID
+//   exact de khong pha hang doi), so GUID khong phan biet
+//   hoa/thuong nhung dang luu canonical tien to thuong; WinMM
+//   wMid/wPid+ten chi la model, khong chung minh cung chiec/clock,
+//   hai chiec cung model/ten la mo ho va bi chan khi mo, con khac
+//   wMid/wPid la khac model chac chan va bi chan cung (driver khai
+//   pid khac nhau hai chieu cung mot chiec thi WinMM khong mo cap
+//   do, phai di WASAPI/ASIO, khong tu noi o backend). Id/identity
+//   chuan hoa AudioTypes L: WinMM winmm-in/out:<index so thuan toi
+//   da 6, khong khoang trang/so 0 dan dau>, identity
+//   winmm:<wMid>:<wPid>[:ten] WORD 0..65535, phan ten neu co phai
+//   co chu that va toi da 32 ky tu (rong/toan khoang trang la gia); WASAPI id/identity
+//   khong khoang trang/ky tu dieu khien, GUID toan 0 la rong/gia;
+//   identity tien to da biet sai backend hoac dang hoa
+//   (WASAPI:/WinMM:/ASIO:) hoac suffix rong/chi ky tu vo hinh la
+//   gia (hasIdSuffix/samePhysicalDevice AudioTypes N), khong la bang
+//   chung cung chiec va khong di duong legacy hw:; identity ASIO
+//   khong khoang trang dau/cuoi; identity rong/legacy khong tien
+//   to da biet giu doi chieu exact luc open. Ghep cap: ten generic
+//   giong het khong tu ghep, token fallback wasapi/winmm/asio la
+//   generic khong dong gop ghep cap, ASIO chi ghep khi hai phia
+//   pairable + id dung dang + khong trung id + rate dung duoc:
+//   phia da khai ma khong co rate san pham nao dung duoc
+//   (44,1/48/96k) thi khong ghep ke ca phia kia chua khai (khai
+//   rac la da chung minh khong mo duoc o rate san pham); mot phia
+//   chua khai chi ghep khi phia kia co rate san pham, ca hai
+//   chua khai van ghep de backend open chung minh exact, hai phia
+//   da khai phai co rate san pham chung;
+//   danh sach rate da khai sai dang backend that ghi ra
+//   (validDeclaredRates AudioTypes N: toi da 64, khong trung,
+//   rate duong; ngoai ASIO chi 44,1/48/96k, ASIO duoc khai rate
+//   driver ngoai mien san pham) khong ghep/validate/fallback;
+//   id/identity sai dang trong danh sach khong ghep/chon mac dinh,
+//   khoa cap trung id mo ho (ke ca ban khong pairable) khong giu
+//   bang doan. Kenh cheo WinMM khac 0 khong pairable va bi chan o
+//   validateStreamConfig/openMulti AudioTypes N (thu khong co
+//   kenh ra, phat khong co kenh vao), kenh cheo ngoai 0..64
+//   khong pairable; kenh cheo ASIO that va WASAPI trong 0..64
+//   giu nguyen. validateDevicePair: cfg thu/phat phai bang listed
+//   ve ten/identity/kenh ca hai chieu/sampleRates khai ca ASIO
+//   lan ngoai ASIO, trung id bi chan ke ca ban trung khong
+//   pairable, ASIO listed phai co rate san pham dung duoc, listed
+//   khong pairable bi chan; validateStreamConfig cung doi chieu
+//   listed exact ve ten/identity/kenh/sampleRates (cfg khai
+//   thua/thieu rate so danh sach that la chan, Refresh chon lai)
+//   va chan sampleRates sai dang validDeclaredRates ca hai phia.
+//   preferredBackendFallback chi dem thiet bi pairable + id/
+//   identity dung dang theo chieu va rate dung duoc hoac chua
+//   khai; backend chi khai rate ngoai mien san pham khong thang
+//   backend thap hon co thiet bi dung duoc. WASAPI Shared/Exclusive chung
+//   tien to id wasapi-in:/wasapi-out:, kind phan biet che do.
 // - open()/openMulti() deu validate day du truoc khi dong stream cu:
 //   kind thu/phat phai dung kind() (Unknown/backend khac khong map),
 //   rate 44100/48000/96000, buffer 64..8192 luy thua 2, yeu cau
 //   In1..In2 pairStart=0, phat stereo Out1/Out2; hon 2 kenh/cap khac
 //   0 bao loi can ASIO, khong cat kenh/lay cap khac thay im lang.
+//   Kenh cheo cfg (input.outputChannels/output.inputChannels):
+//   WASAPI ngoai 0..64 chan, WinMM khac 0 chan (thu WinMM khong
+//   co kenh ra, phat khong co kenh vao); thiet bi thu WASAPI cfg
+//   khai >2 kenh chan ngay o validate (mix >2 tron In3-In8, can
+//   ASIO), khong dong stream cu roi moi fail o mix that.
+//   openMulti mac dinh (AudioTypes N) cung chan thu >2 kenh ngoai
+//   ASIO, sampleRates sai dang validDeclaredRates va rate da khai
+//   khong khop truoc open(); ASIO cung id driver
+//   qua duong mac dinh stereo, khac id/ngoai ASIO cung endpoint chan.
 //   In1 tuyet doi: mo format theo kenh that roi lay kenh 1, khong
-//   downmix L+R thanh In1 gia. Validate loi thi stream cu giu nguyen;
-//   loi khoi tao endpoint sau validate co the da dong stream cu
-//   (WASAPI), caller khong duoc hua stream cu con song khi open loi.
+//   downmix L+R thanh In1 gia. WASAPI kenh format capture suy tu
+//   mix that khong tu cfg khai: endpoint stereo luon mo stereo lay
+//   kenh 1 theo stride ke ca chi yeu cau In1 (cfg khai 1 kenh khong
+//   mo mono de shared engine downmix), endpoint mono mo mono, yeu
+//   cau vuot mix that chan ro truoc Initialize, mix >2 chan can
+//   ASIO. Id/identity sai dang/tien to backend khac/dang hoa/GUID
+//   toan 0/ten identity WinMM rong/dai bat thuong >1024 (note
+//   cfg; ten cfg WASAPI >256 chan vi ten that da ve sinh kep 256
+//   khong the khop, ten cfg WinMM >32/identity WinMM >50/phan
+//   ten identity >32 chan theo szPname that (tien to
+//   winmm:<mid>:<pid>: toi da 18 + ten caps toi da 32; AudioTypes
+//   N validDeviceIdIdentity da dong bo tran 32/50 nay thay tran
+//   cu 256/274), endpoint id WASAPI suffix
+//   >1000 hoac khong co chu/so chan vi listDevices khong phat
+//   id nhu vay; ten cfg rong/toan khoang trang chan ca hai
+//   backend, identity WinMM rong/toan khoang trang chan,
+//   identity WASAPI chua khoang trang o bat ky vi tri nao chan
+//   vi identity that wasapi:{guid} khong khoang trang hoac rong)
+//   va ten/identity/note cfg chua ky tu tho chan o validate
+//   truoc khi dong stream cu: hasControlChar AudioTypes N gom
+//   C0/DEL/C1/zero-width/tach dong-doan/bidi/BOM + format vo
+//   hinh U+00AD/U+061C/U+180E/U+206A-206F/U+FFF9-FFFB + format
+//   Main M (U+034F/U+17B4/U+17B5/U+2800/U+3164/U+FFA0/
+//   U+1BCA0-1BCA3/U+1D173-1D17A/U+E0001/U+E0020-E007F) qua
+//   helper chung isInvisibleOrControlChar (validDeviceIdIdentity
+//   hai phia gom note va tran ten/identity/suffix tren, ghep
+//   cap/validateStreamConfig/openMulti ke ca ASIO cung chan,
+//   suffix chi ky tu format khong tinh ky tu that; ten rong/toan
+//   khoang trang moi backend, identity WinMM rong/toan khoang
+//   trang, identity WASAPI chua khoang trang, suffix WASAPI
+//   khong chu/so ASCII cung chan o AudioTypes N);
+//   WASAPI/WinMM N con chan format vo hinh vong N (variation
+//   selector U+FE00-FE0F/U+E0100-E01EF, hangul filler
+//   U+115F/U+1160, object replacement U+FFFC, noncharacter
+//   U+FDD0-FDEF + xFFFE/xFFFF, tag chua gan U+E0080-E00FF,
+//   AudioTypes N chua gom mien nay) tho trong ten/identity/id/
+//   note o validate backend, va cfg ten/id/identity chua khoang
+//   trang Unicode (NBSP/ogham/U+2000-200A/narrow/medium/
+//   ideographic) chan o validate/validEndpointId vi khong khop
+//   ten da chuan hoa/id/identity that luc open (note chi hien
+//   thi van cho phep khoang trang Unicode), khong qua validate
+//   roi moi lech doi chieu ten endpoint/caps da ve sinh luc open.
+//   Cfg cu chua format vong N hoac khoang trang Unicode trong
+//   ten/id/identity phai Lam moi/chon lai I-O. StringFromGUID2 tra chuoi rong/cut/sai
+//   dang GUID/GUID 0 khong cong bo identity wasapi: suffix
+//   rong/gia. Rate cfg da khai: sampleRates khong rong ma
+//   khong chua rate chon thi chan o validate truoc khi dong
+//   stream cu (WASAPI/WinMM N, listDevices chi hua rate exact da
+//   probe/query); ca hai backend con chan danh sach sai dang
+//   validDeclaredRates (trung, khong duong, dai >64, ngoai ASIO
+//   chua rate ngoai 44,1/48/96k). Danh sach rong = chua chung
+//   minh, khong chan o lop
+//   backend nay, open phai chung minh format exact va
+//   validateStreamConfig doi chieu sampleRates listed exact
+//   quyet dinh.
+//   Format phai exact: WASAPI chi mo
+//   candidate probe S_OK (extensible truoc plain trong cung
+//   format, plain format cao hon truoc extensible format thap
+//   hon de khong ha do phan giai khi con format exact cao hon,
+//   gom plain float32; khong plain int24-trong-32 vi can trai/
+//   phai mo ho), Initialize tra AUDCLNT_E_UNSUPPORTED_FORMAT thi
+//   thu candidate exact ke tiep bang IAudioClient moi, khong mo
+//   closest/AUTOCONVERTPCM; exclusive duration khong ngan hon min
+//   period thiet bi (GetDevicePeriod, min hop ly 0<min<=1s, so
+//   rac giu duration yeu cau) de buffer 64/128 duoi min period
+//   khong bi Initialize tu choi du format exact, buffer that doc
+//   lai GetBufferSize va >10 giay theo sampleRate thi chan ro
+//   nhu stream latency >10s (khong de latency/queue/scratch
+//   phinh theo so driver rac), aligned buffer exclusive >10
+//   giay cung chan ro truoc retry va referenceTimeForFrames tra
+//   0 cho frame >10 giay, khong retry theo duration driver rac,
+//   status hien yeu cau/that rieng;
+//   channel mask extensible lay tu mix format khi so bit khop
+//   kenh se mo va dung vi tri tuyet doi (stereo chi dung
+//   FRONT_LEFT|FRONT_RIGHT, mask hai bit center/back khong thanh
+//   In1/In2 hay Out1/Out2 gia; mono chi giu mot bit loa
+//   SPEAKER_* 0..17 that, bit la ngoai mien loa ve FRONT_CENTER
+//   chuan de probe exact quyet dinh, khong mo mono vi tri khong
+//   xac dinh thanh In1 gia),
+//   lech/rong giu mask chuan de probe exact quyet dinh. WinMM query
+//   va open that hai chieu kem WAVE_FORMAT_DIRECT, ACM khong duoc
+//   tu doi rate/kenh/bit (resample/downmix im lang), khong exact
+//   thi loi ro. Validate loi thi stream cu giu nguyen; loi khoi tao
+//   endpoint sau validate co the da dong stream cu (WASAPI), caller
+//   khong duoc hua stream cu con song khi open loi.
 // - start() hai lan / sau deviceLost tra loi, khong xoa lost/xrun;
 //   stop()/close() lap lai an toan. Lifecycle (open/openMulti/start/
 //   stop/close) khong goi tu audio callback: WinMM chan open/start tu
@@ -37,17 +213,33 @@ namespace mn {
 //   chi con ghi "loi gan nhat"/lich su leak WinMM, khong cong vao
 //   xruns hien tai. Backend chua ghi de latency/xrun/deviceLost thi
 //   mac dinh 0/false nghia la CHUA XAC LAP, UI khong hien nhu da do.
+//   Status WASAPI hien dang format da mo (extensible/thuong) tu
+//   snapshot mot atomic moi phia, chi cong bo sau Initialize xong.
+//   Stall thu tinh tu Start ke ca chua packet/callback dau tien
+//   (WASAPI van giao packet SILENT khi im lang, WinMM moc
+//   timeGetTime==0 luc wrap khong tat watchdog ca luot): >1s
+//   khong packet/callback la stall that, dem xrun+gap mot lan moi
+//   dot, status hien stall, packet/callback tro lai thi xoa co.
 // - latencyFrames() la uoc tinh, khong phai round-trip phan cung:
 //   WASAPI moi phia = max(buffer that, GetStreamLatency neu driver
-//   bao hop le) roi cong queue ra dang cho (khong cong buffer +
-//   stream latency vi phan sau thuong nam trong buffer, dem trung);
-//   stream latency khong bao/<=0/>10s la chua xac lap, phia do chi
-//   tinh buffer. WinMM = 4 buffer thu xep hang + frame phat dang
-//   xep theo mirror atomic outQueuedFrames (can duoi, khong gom
-//   dem driver/USB). Da mo chua chay van co so uoc tinh nonzero,
-//   0 = chua mo/chua xac lap. status/xruns/deviceLost/latency doc
-//   snapshot/atomic, goi duoc tu thread bat ky; latency WinMM
-//   khong con doc WAVEHDR dwFlags cheo thread.
+//   bao hop le, doi frame lam tron len) roi cong queue ra dang cho
+//   chi khi dang chay va chua mat thiet bi (khong cong buffer +
+//   stream latency vi phan sau thuong nam trong buffer, dem trung;
+//   queue stale sau deviceLost khong bao gio phat, cong vao la
+//   latency cao gia, status cung khong cong queue stale); stream
+//   latency khong bao/<=0/>10s la chua xac lap, phia do chi tinh
+//   buffer; doc lai sau Start thanh cong, doc lai loi/vo ly giu so
+//   da xac lap o open. WinMM = 4 buffer thu xep hang (uoc tinh da
+//   mo) + frame phat dang xep theo mirror atomic outQueuedFrames,
+//   moi buffer kep o framesPerBuffer de mirror hong/stale khong
+//   bao latency phinh gia, chi khi dang chay va chua mat thiet
+//   bi (can duoi, khong gom
+//   dem driver/USB), mirror xoa ngay khi stop (ke ca stop tu
+//   worker)/close/start, khong giu frame cu sau lost/stop.
+//   Da mo chua chay van co so uoc tinh nonzero, 0 = chua mo/chua xac
+//   lap. status/xruns/deviceLost/latency doc snapshot/atomic, goi
+//   duoc tu thread bat ky; latency WinMM khong doc WAVEHDR dwFlags
+//   cheo thread, snapshot WASAPI format/latency khong lech cap.
 std::unique_ptr<IAudioBackend> makeWinMmBackend();
 std::unique_ptr<IAudioBackend> makeWasapiBackend(bool exclusive);
 std::unique_ptr<IAudioBackend> makeAsioBackend();

@@ -39,7 +39,11 @@ namespace mn {
 // de khong con clip im lang.
 inline constexpr double kPinkCrestDb=14.0;
 inline double sanitizeCrestDb(double crest){
- return std::isfinite(crest)?juce::jmax(0.0,crest):kPinkCrestDb;}
+ // Tran 120 dB nhu crest WAV that trong setWavData: crest huu han
+ // cuc lon (1e6) truoc keo capDb/smoothLevelDb xuong -1e6, muc mem
+ // hoi phuc theo tau 10 ms trong mien dB mat nhieu giay im lang
+ // sau khi crest tro lai binh thuong.
+ return std::isfinite(crest)?juce::jlimit(0.0,120.0,crest):kPinkCrestDb;}
 
 inline double clampTrimDb(double v){return std::isnan(v)?0.0:juce::jlimit(-60.0,12.0,v);} // NaN->0, +inf->12, -inf->-60; khop UI/Config -60..12 (vong E, truoc lech 24)
 inline double clampGenLevelDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,0.0,v):-48.0;}
@@ -49,10 +53,19 @@ inline double clampGenLevelDbForCrest(double req,double crest){return juce::jmin
 inline double effectiveTrimDbForCrest(double rms,double crest,double trim){
  double r=std::isfinite(rms)?rms:-48.0;
  return juce::jmin(clampTrimDb(trim),-0.1-r-sanitizeCrestDb(crest));}
-inline double genTrimOutputDb(double rms,double crest,double trim){return rms+effectiveTrimDbForCrest(rms,crest,trim);} // RMS dau ra sau Trim hieu dung
-inline double genTrimOutputDbCapped(double rms,double crest,double trim,double cap){return juce::jmin(genTrimOutputDb(rms,crest,trim),cap);}
-inline double effectiveTrimDbForActualRmsCapped(double rms,double crest,double trim,double cap){return juce::jmin(effectiveTrimDbForCrest(rms,crest,trim),cap-rms);}
-inline double genTrimCrestDbForState(double cached,double target,bool audible){return audible?juce::jmax(cached,target):target;}
+inline double genTrimOutputDb(double rms,double crest,double trim){
+ double r=std::isfinite(rms)?rms:-48.0;
+ return r+effectiveTrimDbForCrest(r,crest,trim);} // RMS dau ra sau Trim hieu dung, rms NaN/inf ve -48 thay vi lot NaN ra UI/meter
+inline double genTrimOutputDbCapped(double rms,double crest,double trim,double cap){
+ double out=genTrimOutputDb(rms,crest,trim);
+ return std::isfinite(cap)?juce::jmin(out,cap):out;} // cap NaN/inf = khong cap, khong de jmin voi NaN cho ket qua tuy ban JUCE
+inline double effectiveTrimDbForActualRmsCapped(double rms,double crest,double trim,double cap){
+ double r=std::isfinite(rms)?rms:-48.0;
+ double eff=effectiveTrimDbForCrest(r,crest,trim);
+ return std::isfinite(cap)?juce::jmin(eff,cap-r):eff;}
+inline double genTrimCrestDbForState(double cached,double target,bool audible){
+ return audible?juce::jmax(sanitizeCrestDb(cached),sanitizeCrestDb(target))
+               :sanitizeCrestDb(target);} // cached/target NaN/inf khong lot ra Trim/UI
 inline bool genNeedsWarningCrest(double req,int,double crest,double trim){
  return clampGenLevelDb(req)+sanitizeCrestDb(crest)+clampTrimDb(trim)>-12.1;}
 inline bool genConfirmedAllows(double req,int,double crest,double trim,double confirmed,double){
@@ -63,10 +76,46 @@ inline bool genFreqOnlyWhilePendingOrHold(bool pendingOrHold,double wantLv,doubl
  return pendingOrHold&&std::abs(wantLv-curLv)<=0.01&&wantType==curType;}
 inline bool genFreqOnlyCancelsTrimPending(bool trimPending,double wantLv,double curLv,int wantType,int curType){
  return trimPending&&std::abs(wantLv-curLv)<=0.01&&wantType==curType;}
-inline double genOutputDbCrest(double lv,double crest,double trim){return lv+crest+trim;}
+inline double genOutputDbCrest(double lv,double crest,double trim){
+ return clampGenLevelDb(lv)+sanitizeCrestDb(crest)+clampTrimDb(trim);} // peak ky vong, sanitize nhu next()
 inline bool parseGenLevelDb(const juce::String& text,double& out){
- auto t=text.trim(); if(t.isEmpty())return false;
- if(t.endsWithIgnoreCase("dB"))t=t.dropLastCharacters(2).trim();
+ // Chan do dai tho truoc trim: chuoi hang MB toan khoang trang
+ // truoc van bi trim quet/sao chep toan bo tren UI roi moi toi
+ // tran 64 ky tu sau trim o duoi.
+ if(text.length()>128)return false;
+ // Dan tu tai lieu/web: dau tru Unicode U+2212, gach noi
+ // U+2010..U+2015, khoang trang Unicode (NBSP/ogham/en-em/
+ // narrow/medium/ideographic, cung mien WASAPI/WinMM/
+ // AudioTypes vong N/O) va ky tu format vo hinh (them
+ // object replacement/noncharacter/tag chua gán vong N/O)
+ // truoc day bi tu choi du muc doc ro rang. Chuan hoa ve
+ // ASCII/bo format truoc khi parse, van chan ky tu la.
+ juce::String clean;
+ for(int k=0;k<text.length();++k){juce::juce_wchar c=text[k];
+  if(c==0x2212||(c>=0x2010&&c<=0x2015))clean+="-";
+  else if(c==0x00A0||c==0x1680||(c>=0x2000&&c<=0x200A)
+   ||c==0x202F||c==0x205F||c==0x3000)clean+=" ";
+  else if(c==0x00AD||c==0x034F||c==0x061C||c==0x115F||c==0x1160
+   ||c==0x17B4||c==0x17B5||c==0x180E
+   ||(c>=0x200B&&c<=0x200F)||(c>=0x202A&&c<=0x202E)
+   ||(c>=0x2060&&c<=0x206F)||c==0x2800||c==0x3164
+   ||(c>=0xFE00&&c<=0xFE0F)||c==0xFEFF||c==0xFFA0||c==0xFFFC
+   ||(c>=0xFFF9&&c<=0xFFFB)||(c>=0xFDD0&&c<=0xFDEF)
+   ||(c&0xFFFE)==0xFFFE
+   ||(c>=0x1BCA0&&c<=0x1BCA3)||(c>=0x1D173&&c<=0x1D17A)
+   ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF)
+   ||(c>=0xE0100&&c<=0xE01EF))continue;
+  else clean+=juce::String::charToString(c);}
+ auto t=clean.trim(); if(t.isEmpty())return false;
+ // Chuoi muc hop le rat ngan; chuoi khong lo (dan nham ca doan
+ // van ban/so rat dai) tu choi de caller giu muc an toan, thay vi
+ // quet/replace ca chuoi tren UI roi kep so duong khong lo ve
+ // 0 dB (muc toi da) nhu vong J.
+ if(t.length()>64)return false;
+ // Hau to don vi dan tu UI/tai lieu: "dBFS" truoc "dB" (muc
+ // Generator la dBFS), khong nhan hau to la khac.
+ if(t.endsWithIgnoreCase("dBFS"))t=t.dropLastCharacters(4).trim();
+ else if(t.endsWithIgnoreCase("dB"))t=t.dropLastCharacters(2).trim();
  int i=0; if(i<t.length()&&(t[i]=='-'||t[i]=='+'))++i;
  bool digit=false,dot=false;
  for(;i<t.length();++i){juce::juce_wchar c=t[i];
@@ -75,7 +124,9 @@ inline bool parseGenLevelDb(const juce::String& text,double& out){
   else return false;}
  if(!digit)return false;
  double v=t.replace(",",".").getDoubleValue();
- if(!std::isfinite(v))return false;
+ // Chuoi so trong tran 64 ky tu van co the tran double thanh
+ // inf: kep ve bien muc nhu so huu han lon.
+ if(!std::isfinite(v)){out=(t[0]=='-')?-60.0:0.0;return true;}
  out=clampGenLevelDb(v); return true;}
 inline double genWarningCrestDb(double crest){return sanitizeCrestDb(crest);}
 // PinkSweep (type 6): pink RMS=1 qua lowpass 1 cuc bam ft, he so co
@@ -84,10 +135,42 @@ inline double genWarningCrestDb(double crest){return sanitizeCrestDb(crest);}
 // ft: 1,27*2,36/sqrt(ln(1+ft/3)) khop RMS tung giay trong ~0,8 dB,
 // nhan RMS that dung muc dat thay vi thap dau luot.
 inline double pinkSweepGain(double ft){
- double f=std::isfinite(ft)?juce::jlimit(20.0,20000.0,ft):20.0;
+ // +inf kep ve dau cao 20 kHz nhu so huu han cuc lon, khong
+ // roi ve gain dau thap 20 Hz; NaN/-inf ve 20 Hz.
+ double f=std::isnan(ft)?20.0:juce::jlimit(20.0,20000.0,ft);
  return juce::jlimit(0.5,2.5,1.27*2.36/std::sqrt(std::log(1.0+f/3.0)));}
 inline double genExpectedRmsDb(double req,double crest){
  return clampGenLevelDbForCrest(req,crest);} // RMS ky vong sau kep crest, moi loai ke ca PinkSweep da bu gain
+// Square PolyBLEP: canh mem 1 mau moi canh lam RMS that thap
+// hon muc dat theo dt=f/sr (RMS^2 ~ 1-2dt khi hai canh chua
+// chong nhau; do: -20 dB dat cho -21,8 dB o 8 kHz/48 kHz va
+// -26,3 dB o 20 kHz). Bu gain 1/sqrt(1-2dt), kep dt hieu dung
+// 0,375 (gain toi da 2) vi vung canh chong nhau RMS roi cham
+// hon cong thuc; do lech con lai <= ~0,9 dB o tan rat cao.
+// Peak song PolyBLEP <=1 truoc bu nen crest khai cho cap muc
+// la 20log10(gain): cap RMS theo crest nay giu peak <= -0,1.
+inline double squarePolyBlepGain(double freqHz,double sr){
+ double s=PinkNoise::sanitizeSampleRate(sr,48000.0);
+ double f=juce::jmin(clampGenFreqHz(freqHz),0.45*s);
+ double dt=juce::jlimit(0.0,0.375,f/s);
+ return 1.0/std::sqrt(1.0-2.0*dt);}
+inline double squareCrestDb(double freqHz,double sr){
+ return 20.0*std::log10(squarePolyBlepGain(freqHz,sr));}
+// Tan so quet log 20 Hz -> min(20 kHz, 0,45*sr) trong dung 10 s.
+// Ban cu quet 20->20k roi kep 0,45*sr: sr 8 kHz cham tran 3,6 kHz
+// o giay 7,5 va dung yen tan so tran 2,5 s cuoi (do: 3600 diem qua
+// 0 trong giay cuoi), khong con la quet log va don nang luong o
+// tan so tran. Chia lai thang log theo tran Nyquist thuc dung.
+inline double sweepFreqHz(double sweepT,double sr){
+ // Sr loi (NaN/inf/<=0/ngoai 8..384k) ve 48k nhu sanitize cua
+ // PinkNoise: truoc day sr am cho pow(so am, phan so)=NaN, sr=0
+ // cho tan so 0, helper cong khai khong duoc tra NaN/0.
+ double end=juce::jmin(20000.0,
+     0.45*PinkNoise::sanitizeSampleRate(sr,48000.0));
+ // sweepT=+inf la da qua cuoi luot (10 s), khong phai dau luot;
+ // NaN/-inf ve 0.
+ double t=std::isnan(sweepT)?0.0:juce::jlimit(0.0,10.0,sweepT);
+ return 20.0*std::pow(end/20.0,t/10.0);}
 struct Generator {
     // Mac dinh -48 dBFS va tat: khong tu phat, khong hop canh bao dB.
     std::atomic<int> type{0};
@@ -106,7 +189,9 @@ struct Generator {
         // Doi sr thiet bi (48k->96k): RMS tho doi 0,182->0,136, AGC
         // cu lam muc tut ~2,5dB trong tau 100ms. Khoi tao lai uoc
         // luong theo approxRawRms(sr) ngay mau dau o sr moi.
-        if(pinkAgcSr!=sr){ pinkAgcSr=sr;
+        // sr jitter duoi 1 Hz (driver bao 47999,6/48000,4) khong
+        // phai doi thiet bi: reset AGC moi mau lam muc nhay lien tuc.
+        if(std::abs(pinkAgcSr-sr)>1.0){ pinkAgcSr=sr;
             double r=PinkNoise::approxRawRms(sr);
             pinkMsEst=r*r; pinkAgcGain=1.0/r; }
         double raw=pink.next(sr); // sr that -> he so Kellet theo sr
@@ -134,7 +219,8 @@ struct Generator {
     // WAV moi duoc nap giua chung. Khong khoa trong callback, khong
     // cap phat trong callback (copy shared_ptr chi tang refcount).
     struct WavData{std::vector<float> samples;double rate=48000;
-                   double crestDb=kPinkCrestDb;double norm=1;uint64_t gen=0;};
+                   double crestDb=kPinkCrestDb;double norm=1;uint64_t gen=0;
+                   bool silent=false;}; // RMS=0: im lang that du co file
     std::shared_ptr<const WavData> wavSlots[2];
     std::atomic<int> wavActive{-1};
     mutable std::atomic<int> wavInUse[2]{{0},{0}};
@@ -144,6 +230,7 @@ struct Generator {
     std::atomic<uint64_t> clippedSamples{0};
     std::atomic<bool> crestCappedAtomic{false};
     double wavPosLocal=0; uint64_t wavSeenGen=0; // chi thread phat
+    const WavData* wavSeenPtr=nullptr; // danh tinh snapshot dang phat
     // Fade bat/tat/doi loai/doi muc (vong E): truoc chi Sweep/PinkSweep
     // co fade 0,1s, cac loai con lai bat/tat/doi loai click cung.
     // fadeGain ramp tuyen tinh 10 ms; doi loai khi dang nghe thi fade
@@ -166,7 +253,7 @@ struct Generator {
             wavInUse[idx].fetch_sub(1,std::memory_order_acq_rel);
         }
     }
-    void publishWav(std::shared_ptr<const WavData> w){
+    void publishWavRaw(std::shared_ptr<const WavData> w){
         int cur=wavActive.load(std::memory_order_acquire);
         int target=(cur==0)?1:0;
         while(wavInUse[target].load(std::memory_order_acquire)>0)
@@ -175,10 +262,11 @@ struct Generator {
         wavActive.store(target,std::memory_order_release);
         wavGen.fetch_add(1,std::memory_order_acq_rel);
     }
-    std::shared_ptr<const WavData> wavSnapshot() const {return acquireWav();}
-    // Khong ghi de cachedCrest dang phat/fade, callback next cap nhat.
-    void restoreWavSnapshot(std::shared_ptr<const WavData> w){publishWav(std::move(w));}
-    void setWavData(std::vector<float> s,double rate){
+    // Dung WavData chuan tu mau tho: kep mau +-4, do peak/RMS
+    // that, suy crest/norm/silent. Dung chung setWavData va
+    // sanitize snapshot khoi phuc/cong bo tu ngoai.
+    static std::shared_ptr<const WavData> buildWavData(
+            std::vector<float> s,double rate,uint64_t gen){
         auto w=std::make_shared<WavData>();
         for(auto& v:s) // mau NaN/inf -> 0, kep cuc tri tranh tran ms
             v=std::isfinite(v)?juce::jlimit(-4.0f,4.0f,v):0.0f;
@@ -188,17 +276,48 @@ struct Generator {
         for(float v:w->samples){peak=std::max(peak,(double)std::abs(v));ms+=(double)v*v;}
         double rms=w->samples.empty()?0:std::sqrt(ms/(double)w->samples.size());
         // Crest that cua file (peak/RMS), khong gia dinh 12 dB.
-        w->crestDb=(peak>0&&rms>0)?juce::jlimit(0.0,60.0,20*std::log10(peak/rms))
+        // Tran 120 dB (khong phai 60): file xung rat thua crest
+        // >60 dB, kep crest 60 lam cap RMS cao hon that va mau
+        // peak bi kep cung 0,99. Norm khong kep 1e12 nua: file
+        // RMS 1e-20 truoc chuan hoa thieu 160 dB, phat -180 dBFS
+        // ma audible bao dang phat. Norm double toi 1e60 van
+        // huu han, crest cap trong next() giu peak <= -0,1 vi
+        // peak*norm=10^(crest/20) theo cung mau da do.
+        w->crestDb=(peak>0&&rms>0)?juce::jlimit(0.0,120.0,20*std::log10(peak/rms))
                                   :kPinkCrestDb;
-        w->norm=rms>0?juce::jlimit(0.0,1e6,1.0/rms):1.0; // file cuc nho khong norm inf
-        w->gen=wavGen.load(std::memory_order_acquire)+1;
-        publishWav(w);
+        w->norm=rms>0?juce::jlimit(0.0,1e60,1.0/rms):1.0;
+        w->silent=!(rms>0);
+        w->gen=gen;
+        return w;
+    }
+    // Cong bo snapshot tu ngoai (restore/publish thang): khong
+    // tin norm/crest/silent/mau khai san. Snapshot thu cong
+    // mau 1e30 norm 1 truoc phat kep cung 0,99 moi mau (no
+    // tieng), norm 1e-300 thi im lang ma audible bao dang
+    // phat. Dung lai ban chuan tu mau (giu rate/gen), snapshot
+    // lay tu wavSnapshot() dung lai cho ket qua nhu cu.
+    void publishWav(std::shared_ptr<const WavData> w){
+        if(!w){publishWavRaw(nullptr);return;}
+        // Snapshot dang active (lay tu wavSnapshot) da chuan:
+        // cong bo lai nguyen ban, khong dung lai/khong phat lai
+        // tu dau file.
+        if(w==acquireWav()){publishWavRaw(std::move(w));return;}
+        publishWavRaw(buildWavData(w->samples,w->rate,w->gen));
+    }
+    std::shared_ptr<const WavData> wavSnapshot() const {return acquireWav();}
+    // Khong ghi de cachedCrest dang phat/fade, callback next cap nhat.
+    void restoreWavSnapshot(std::shared_ptr<const WavData> w){publishWav(std::move(w));}
+    void setWavData(std::vector<float> s,double rate){
+        publishWavRaw(buildWavData(std::move(s),rate,
+            wavGen.load(std::memory_order_acquire)+1));
     }
     void reset(){phase=0;phase7k=0;sweepT=0;bpLow=bpBand=lpPink=0;pink.reset(42);
         pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
-        rng=22222;wavPos=0;wavPosLocal=0;wavSeenGen=0;sweepDone=false;
+        rng=22222;wavPos=0;wavPosLocal=0;wavSeenGen=0;wavSeenPtr=nullptr;
+        sweepDone=false;
         fadeGain=0;smoothLevelDb=-48;activeType=-1;pinkAgcSr=0;prevWantOn=false;
-        clippedSamples=0;crestCappedAtomic=false;}
+        clippedSamples=0;crestCappedAtomic=false;audibleAtomic=false;
+        cachedCrest=kPinkCrestDb;}
     static double crestDb(int t){ // peak-RMS, gia dinh headroom (xem kPinkCrestDb)
         switch(clampGenType(t)){
             case 1:return 4.77;              // white bi chan sqrt(3): chinh xac
@@ -213,26 +332,44 @@ struct Generator {
     }
     float next(double sr){
         bool wantOn=on.load();
-        // Bat lai Sweep/PinkSweep sau khi het luot (sweepT>=10) ma
-        // khong doi loai: truoc day next() bao done ngay, khong quet
-        // lai duoc neu caller chi bat on. Canh len on -> quet moi.
-        if(wantOn&&!prevWantOn&&(clampGenType(type.load())==4
-           ||clampGenType(type.load())==6)&&sweepT>=10.0){
-            sweepT=0;sweepDone=false;activeType=clampGenType(type.load()); }
-        prevWantOn=wantOn;
-        if(!wantOn&&fadeGain<=0.0){audibleAtomic=false;crestCappedAtomic=false;return 0.0f;}
+        if(!wantOn&&fadeGain<=0.0){prevWantOn=false;audibleAtomic=false;crestCappedAtomic=false;return 0.0f;}
         // Bien callback tu sanitize: sr/level/freq/type ghi tu ngoai
         // (settings hong, snapshot cu) khong duoc lam mau NaN/inf lot
         // ra DAC/meter/FFT, va sr sai khong duoc dau doc pha/AGC.
+        // Kiem sr truoc moi thay doi trang thai ke ca bat lai quet.
         if(!std::isfinite(sr)||sr<8000.0||sr>384000.0){
-            audibleAtomic=false;return 0.0f; } // khong tien trang thai
+            // Sr loi la im lang that: xoa fade de khi sr dung tro
+            // lai phai fade len tu 0, khong phat tiep duoi fade cu
+            // sau mot khoang mat tieng (dac biet khi da tat on).
+            fadeGain=0;audibleAtomic=false;crestCappedAtomic=false;
+            return 0.0f; } // khong tien pha/quet/AGC
+        // Bat lai Sweep/PinkSweep sau khi het luot: het luot next()
+        // tu tat on, nen on=true khi sweepDone chi co the la caller
+        // bat lai. Khong dua vao canh len prevWantOn: canh bi nuot
+        // neu lan bat lai dau tien trung sr loi (return som) thi
+        // luot moi khong bao gio chay. Chi khi loai dang active
+        // dung la loai quet; doi loai sang quet xu ly o duoi.
+        if(wantOn&&sweepDone&&sweepT>=10.0
+           &&(clampGenType(type.load())==4||clampGenType(type.load())==6)
+           &&(activeType<0||activeType==clampGenType(type.load()))){
+            sweepT=0;sweepDone=false;activeType=clampGenType(type.load());
+            phase=0;lpPink=0; } // luot moi khong mang pha/lowpass luot cu
+        prevWantOn=wantOn;
         int wantType=clampGenType(type.load());
         if(activeType<0) activeType=wantType;
+        // Het luot quet ma caller da doi loai: chuyen thang loai
+        // moi. Khong xu ly o day thi case quet cu o duoi tu tat on
+        // va nuot yeu cau doi loai o mau cuoi luot.
+        if(wantOn&&wantType!=activeType
+           &&(activeType==4||activeType==6)&&sweepT>=10.0){
+            activeType=wantType; fadeGain=0;
+            if(activeType==4||activeType==6){
+                sweepT=0;sweepDone=false;phase=0;lpPink=0; } }
         // Doi loai khi dang nghe: giu loai cu fade xuong het moi chuyen
         bool switching=wantOn&&wantType!=activeType&&fadeGain>0.001;
         if(wantOn&&wantType!=activeType&&!switching){
             activeType=wantType;
-            if(activeType==4||activeType==6) sweepT=0; }
+            if(activeType==4||activeType==6){sweepT=0;sweepDone=false;phase=0;lpPink=0;} }
         int t=activeType;
         double level=clampGenLevelDb(levelDb.load()); // non-finite -> -48
         double f=juce::jmin(clampGenFreqHz(freq.load()),0.45*sr);
@@ -244,14 +381,26 @@ struct Generator {
         if(!std::isfinite(bpBand)) bpBand=0;
         std::shared_ptr<const WavData> wav;
         double crest=crestDb(t);
+        // Square tan cao: crest that sau bu gain PolyBLEP (xem
+        // squarePolyBlepGain), khong phai 0 dB o moi tan so.
+        if(t==3) crest=squareCrestDb(f,sr);
         if(t==5){ wav=acquireWav();
                   if(wav) crest=sanitizeCrestDb(wav->crestDb); }
         cachedCrest=crest;
+        // WAV chua nap/rong/im lang (RMS=0, ke ca file toan mau
+        // NaN da sanitize ve 0) la im lang that: fade ve 0 thay
+        // vi fade len 1 roi case 5 tru nguoc moi mau (net fade
+        // dung yen, audible bao dang phat du khong co tieng; khi
+        // tat thi fade bi tru hai lan moi mau, tat nhanh gap doi).
+        bool wavSilent=(t==5&&(!wav||wav->samples.empty()||wav->silent
+            ||!(wav->norm>0.0))); // snapshot thu cong norm<=0/NaN: im lang that
         // Tran headroom trung thuc: RMS hieu dung khong vuot
         // -0,1-crest dBFS ke ca khi caller ghi thang levelDb cao
         // (AudioEngine da kep cung cong thuc nay, kep lai la idempotent).
         double capDb=-0.1-crest;
-        crestCappedAtomic=wantOn&&level>capDb+0.01;
+        // Dang fade tat van nghe thay muc bi kep crest: co bao
+        // khong duoc tat ngay khi wantOn=false trong luc fade.
+        crestCappedAtomic=!wavSilent&&(wantOn||fadeGain>0.001)&&level>capDb+0.01;
         double targetDb=juce::jmin(level,capDb);
         if(!std::isfinite(smoothLevelDb)) smoothLevelDb=-48;
         if(!std::isfinite(fadeGain)) fadeGain=0;
@@ -262,7 +411,7 @@ struct Generator {
         // keo len) de peak ky vong khong vuot -0,1 dBFS.
         if(smoothLevelDb>capDb) smoothLevelDb=capDb;
         double rms=std::pow(10.0,smoothLevelDb/20.0);
-        double fadeTarget=(wantOn&&!switching)?1.0:0.0;
+        double fadeTarget=(wantOn&&!switching&&!wavSilent)?1.0:0.0;
         double step=1.0/(0.010*sr); // fade 10 ms
         fadeGain=juce::jlimit(0.0,1.0,
             fadeGain+juce::jlimit(-step,step,fadeTarget-fadeGain));
@@ -281,20 +430,25 @@ struct Generator {
                   auto blep=[dt](double t){ if(t<dt){t/=dt;return t+t-t*t-1.0;}
                       if(t>1.0-dt){t=(t-1.0)/dt;return t*t+t+t+1.0;} return 0.0; };
                   s+=blep(ph)-blep(std::fmod(ph+0.5,1.0));
+                  s*=squarePolyBlepGain(f,sr); // bu RMS canh mem
                   phase+=twoPi*f/sr; break; }
         case 4: { // log sweep 20->20k, 10s, pha tich phan dung
                   if(sweepT>=10.0){on=false;prevWantOn=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
-                  double ft=juce::jmin(20.0*std::pow(1000.0,sweepT/10.0),0.45*sr);
+                  double ft=sweepFreqHz(sweepT,sr);
                   s=std::sin(phase)*1.41421356*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); phase+=twoPi*ft/sr; sweepT+=1.0/sr; break; }
-        case 5: { if(!wav||wav->samples.empty()){fadeGain=juce::jmax(0.0,fadeGain-1.0/(0.010*sr));audibleAtomic=fadeGain>0;return 0.0f;}
-                  if(wav->gen!=wavSeenGen){wavSeenGen=wav->gen;wavPosLocal=0;}
+        case 5: { if(wavSilent){audibleAtomic=fadeGain>0;return 0.0f;}
+                  // Restore snapshot cu co the trung gen voi ban
+                  // dang phat (gen chi tang khi nap moi): so danh
+                  // tinh con tro, doi snapshot la phat tu dau file.
+                  if(wav.get()!=wavSeenPtr||wav->gen!=wavSeenGen){
+                      wavSeenPtr=wav.get();wavSeenGen=wav->gen;wavPosLocal=0;}
                   // Resample tuyen tinh theo rate file -> sr phat
                   // (ban cu bo qua wavRate, file 44,1k phat o 48k sai
                   // cao do/toc do). Noi suy tuyen tinh: ha mau co the
                   // alias, ghi ro o NOTES, khong phai resampler chuan.
                   double rate=PinkNoise::sanitizeSampleRate(wav->rate,sr);
                   double norm=std::isfinite(wav->norm)
-                      ?juce::jlimit(0.0,1e6,wav->norm):1.0;
+                      ?juce::jlimit(0.0,1e60,wav->norm):1.0;
                   const size_t n=wav->samples.size();
                   if(!std::isfinite(wavPosLocal)||wavPosLocal<0) wavPosLocal=0;
                   double pos=std::fmod(wavPosLocal,(double)n);
@@ -304,12 +458,16 @@ struct Generator {
                   if(!std::isfinite(s0)) s0=0;
                   if(!std::isfinite(s1)) s1=0;
                   s=(s0+(s1-s0)*frac)*norm; // chuan hoa RMS file ve muc UI
-                  wavPosLocal=pos+rate/sr;
+                  // Wrap ngay: file ngan + rate file >> sr phat
+                  // (10 mau 384k phat 8k, buoc 48 mau) truoc de
+                  // wavPosLocal/wavPos vuot do dai file (48>10),
+                  // UI doc vi tri/tien do ngoai file.
+                  wavPosLocal=std::fmod(pos+rate/sr,(double)n);
                   wavPos.store((size_t)wavPosLocal,std::memory_order_relaxed);
                   break; }
         case 6: { // quet nhieu hong: pink qua lowpass 1 cuc bam fr, fade 0.1s
                   if(sweepT>=10.0){on=false;prevWantOn=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
-                  double ft=juce::jmin(20.0*std::pow(1000.0,sweepT/10.0),0.45*sr);
+                  double ft=sweepFreqHz(sweepT,sr);
                   double a=1.0-std::exp(-twoPi*ft/sr);
                   lpPink+=a*(normalizedPink(sr)-lpPink);
                   s=lpPink*pinkSweepGain(ft)*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); sweepT+=1.0/sr; break; }
@@ -346,13 +504,43 @@ struct SplMeter {
     // clip/gap khong cong gia vao Leq/L10/L50/L90 (dem rieng ben duoi).
     double leqTimeSec=0;
     double lmax=-120, lmin=999;
-    std::array<long,241> hist{};    // dem update, -120..120 dB buoc 1dB
-    std::array<double,241> histSec{}; // thoi gian (giay) moi bin
+    // Histogram -200..200 dB buoc 1 dB, khop mien inst kep
+    // -200..200: ban cu -120..120 kep L10/L50/L90 o +-120 du
+    // current/Lmax/Lmin/Leq da dung muc that ngoai dai (vong J
+    // current -130 nhung L50 van -120).
+    std::array<long,401> hist{};    // dem update
+    std::array<double,401> histSec{}; // thoi gian (giay) moi bin
     long rejectedUpdates=0, gapUpdates=0, clippedUpdates=0, skippedBands=0;
     std::vector<juce::String> log;
+    bool hasCurrent=false; // false: current/lmax/lmin la sentinel, chua do
+    int lastWeight=1; bool lastFast=true; double lastCalOffset=0;
     void reset(){current=-120;leqEnergy=0;leqCount=0;leqTimeSec=0;
         lmax=-120;lmin=999;hist.fill(0);histSec.fill(0);log.clear();
-        rejectedUpdates=gapUpdates=clippedUpdates=skippedBands=0;}
+        rejectedUpdates=gapUpdates=clippedUpdates=skippedBands=0;
+        hasCurrent=false;lastWeight=juce::jlimit(0,2,weight);
+        lastFast=fast;lastCalOffset=calOffset;}
+    // Doi Weight/Cal giua phien: Leq/histogram cu thuoc thang do
+    // khac, cong tiep roi ghi nhan thang moi la tron so. Reset
+    // thong ke o update hop le ke tiep (truong public gan thang
+    // tu UI nen phai tu phat hien o day). Doi Fast/Slow: Leq
+    // khong phu thuoc time weighting nen giu, chi reset
+    // current/Lmax/Lmin/histogram von theo Fast/Slow cu.
+    void applyConfigChange(){
+        int w=juce::jlimit(0,2,weight); weight=w;
+        // Cal sai (NaN/|cal|>200) bi update() tu choi: khong reset
+        // thong ke dang co vi mot gia tri cau hinh hong chua dung.
+        bool calValid=std::isfinite(calOffset)&&std::abs(calOffset)<=200.0;
+        if(w!=lastWeight||(calValid&&calOffset!=lastCalOffset)){
+            current=-120;leqEnergy=0;leqCount=0;leqTimeSec=0;
+            lmax=-120;lmin=999;hist.fill(0);histSec.fill(0);
+            hasCurrent=false;
+        }else if(fast!=lastFast){
+            current=-120;lmax=-120;lmin=999;
+            hist.fill(0);histSec.fill(0);hasCurrent=false;
+        }
+        lastWeight=w;lastFast=fast;
+        if(calValid)lastCalOffset=calOffset;
+    }
     // bandDb/centerHz tu SpectrumFrame; weightDb(hz) do noi goi cap.
     // dtSec la thoi luong that frame nay dai dien. dtSec>2s coi la
     // gap (mat frame/nghi): chi bat lai current, khong cong ca khoang
@@ -388,124 +576,248 @@ struct SplMeter {
             e+=std::pow(10.0,term/10.0); ++used;
         }
         if(!used||!std::isfinite(e)||e<=0.0){ ++rejectedUpdates; return; }
+        // Chi reset thong ke khi frame that su duoc chap nhan:
+        // doi Weight/Cal/Fast roi gap frame dt=0/clip/hong truoc
+        // day xoa Leq/histogram ngay du chua co frame moi nao
+        // theo thang do moi (comment applyConfigChange von ghi
+        // reset o update hop le ke tiep).
+        applyConfigChange();
         double inst=10.0*std::log10(e)+calOffset;
         if(!std::isfinite(inst)){ ++rejectedUpdates; return; }
         inst=juce::jlimit(-200.0,200.0,inst);
         bool gap=dtSec>2.0;
-        if(gap||current<=-119||!std::isfinite(current)) current=inst;
+        if(gap||!hasCurrent||!std::isfinite(current)) current=inst; // -120 la sentinel chua do, khong phai san muc do that
         else { double tau=fast?0.125:1.0;
                double a=1.0-std::exp(-dtSec/tau);
                double ec=std::pow(10.0,current/10.0);
                ec+=(std::pow(10.0,inst/10.0)-ec)*a;
-               current=10.0*std::log10(juce::jmax(1e-12,ec)); }
+               current=10.0*std::log10(juce::jmax(1e-30,ec)); } // san 1e-12 keo muc <-120 ve -120 gia
         if(!std::isfinite(current)) current=inst;
-        lmax=juce::jmax(lmax,current); lmin=juce::jmin(lmin,current);
+        if(!hasCurrent){lmax=current;lmin=current;}
+        else {lmax=juce::jmax(lmax,current);lmin=juce::jmin(lmin,current);}
+        hasCurrent=true;
         if(gap){ ++gapUpdates; return; }        // khong cong gap
         leqEnergy+=std::pow(10.0,inst/10.0)*dtSec;
         leqTimeSec+=dtSec; ++leqCount;
         // Do dai han muc cao: leqEnergy tran double sau nhieu ngay.
         // Chia ca tu/mau 1e100 giu nguyen Leq, histSec khong doi.
         if(leqEnergy>1e250){leqEnergy*=1e-100;leqTimeSec*=1e-100;}
-        int bin=juce::jlimit(0,240,(int)std::lround(
-            juce::jlimit(-120.0,120.0,current))+120);
+        int bin=juce::jlimit(0,400,(int)std::lround(
+            juce::jlimit(-200.0,200.0,current))+200);
         hist[(size_t)bin]++; histSec[(size_t)bin]+=dtSec;
     }
     double leq() const {
         return (leqTimeSec>0&&std::isfinite(leqEnergy)&&leqEnergy>0)
             ?10.0*std::log10(leqEnergy/leqTimeSec):-120; }
     double percentile(double p) const { // L10 = muc vuot 10% thoi gian
-        if(!std::isfinite(p)) return -120;
-        p=juce::jlimit(0.0,100.0,p);
+        if(std::isnan(p)) return -120;
+        p=juce::jlimit(0.0,100.0,p); // +/-inf kep ve L0/L100 nhu so cuc tri
         // L0 = bin cao nhat co thoi gian, L100 = bin thap nhat:
         // vong lap need=0 truoc day tra bin cao nhat dung L0 nhung
         // need=total co the dung som o bin giua do cong don float.
         { double tot=0; for(auto c:histSec)tot+=c;
           if(!(tot>0))return -120;
-          if(p<=0){for(int i=240;i>=0;--i)if(histSec[(size_t)i]>0)return i-120;}
-          if(p>=100){for(int i=0;i<=240;++i)if(histSec[(size_t)i]>0)return i-120;} }
+          if(p<=0){for(int i=400;i>=0;--i)if(histSec[(size_t)i]>0)return i-200;}
+          if(p>=100){for(int i=0;i<=400;++i)if(histSec[(size_t)i]>0)return i-200;} }
         double total=0; for(auto c:histSec)total+=c;
         if(!(total>0))return -120;
         double need=total*p/100.0, acc=0;
-        for(int i=240;i>=0;--i){acc+=histSec[(size_t)i];
-            if(acc>0&&acc>=need)return i-120;}
+        for(int i=400;i>=0;--i){acc+=histSec[(size_t)i];
+            if(acc>0&&acc>=need)return i-200;}
         return -120;
     }
     juce::String summary() const {
-        auto W=weight==1?"A":(weight==2?"C":"Z");
-        double cur=std::isfinite(current)?current:-120;
-        double cal=std::isfinite(calOffset)?calOffset:0;
+        int w=juce::jlimit(0,2,weight);
+        auto W=w==1?"A":(w==2?"C":"Z");
+        bool calValid=std::isfinite(calOffset)&&std::abs(calOffset)<=200.0;
+        double cal=calValid?calOffset:0;
+        double histTotal=0; for(auto c:histSec)histTotal+=c;
+        // Chua co frame hop le: "--" thay sentinel -120 gia dang
+        // so do. Leq/percentile cung "--" khi chua tich luy du
+        // (chi co frame gap/clip), khong bia -120.
+        auto num=[&](bool have,double v,int dec){
+            return have&&std::isfinite(v)?juce::String(v,dec)
+                                         :juce::String("--"); };
         return juce::String("SPL ")+W+(fast?" Fast":" Slow")+" "
-            +juce::String(cur,1)+" dB Leq "+juce::String(leq(),1)
-            +" Lmax "+juce::String(std::isfinite(lmax)?lmax:-120,1)
-            +" Lmin "+juce::String(lmin>900?-120:lmin,1)
-            +" L10 "+juce::String(percentile(10),0)
-            +" L50 "+juce::String(percentile(50),0)
-            +" L90 "+juce::String(percentile(90),0)
-            +" CalOffset "+juce::String(cal,1);
+            +num(hasCurrent,current,1)+" dB Leq "
+            +num(leqTimeSec>0,leq(),1)
+            +" Lmax "+num(hasCurrent,lmax,1)
+            +" Lmin "+num(hasCurrent&&lmin<=900,lmin,1)
+            +" L10 "+num(histTotal>0,percentile(10),0)
+            +" L50 "+num(histTotal>0,percentile(50),0)
+            +" L90 "+num(histTotal>0,percentile(90),0)
+            +" CalOffset "+(calValid?juce::String(cal,1):juce::String("--"))
+            +(hasCurrent?"":" (chua co du lieu)");
     }
 };
 // Scope ring co dinh 16384 mau/kenh, audio callback chi ghi, khong cap phat.
+// Mau la atomic<float> relaxed: window() (UI) doc dong thoi push()
+// (callback) khong con data race UB nhu array<float> thuong; snapshot
+// van co the tron hai chu ky neu writer chay vong qua diem bat dau
+// trong luc copy, window() thu lai toi da 3 lan khi bi ghi de.
 struct ScopeRing {
     static constexpr int N=16384;
-    std::array<float,N> L{},R{};
+    std::array<std::atomic<float>,N> L{},R{};
     std::atomic<uint64_t> writePos{0};
+    static float clean(float a){
+        return std::isfinite(a)?juce::jlimit(-4.0f,4.0f,a):0.0f; }
     void push(const float* l,const float* r,int n){
         if(!l||!r||n<=0) return;
         uint64_t w=writePos.load(std::memory_order_relaxed);
-        for(int i=0;i<n;++i){ float a=l[i],b=r[i]; L[(w+i)&(N-1)]=std::isfinite(a)?juce::jlimit(-4.0f,4.0f,a):0.0f; R[(w+i)&(N-1)]=std::isfinite(b)?juce::jlimit(-4.0f,4.0f,b):0.0f; }
+        // Block lon hon ring: chi N mau cuoi con giu duoc, ghi
+        // vong phan dau chi ton callback ma ket qua bi ghi de.
+        if(n>N){int skip=n-N;l+=skip;r+=skip;w+=(uint64_t)skip;n=N;}
+        for(int i=0;i<n;++i){
+            L[(w+(uint64_t)i)&(N-1)].store(clean(l[i]),std::memory_order_relaxed);
+            R[(w+(uint64_t)i)&(N-1)].store(clean(r[i]),std::memory_order_relaxed); }
         writePos.store(w+(uint64_t)n,std::memory_order_release);
+    }
+    // Xoa sach ring (doi thiet bi/nguon): chi goi khi callback da
+    // dung, nhu Generator::reset. Khong xoa thi window() hien song
+    // cu cua nguon truoc nhu dang do that.
+    void clear(){
+        for(int i=0;i<N;++i){
+            L[(size_t)i].store(0.0f,std::memory_order_relaxed);
+            R[(size_t)i].store(0.0f,std::memory_order_relaxed); }
+        writePos.store(0,std::memory_order_release);
     }
     void pushMono(const float* l,int n){
         if(!l||n<=0) return;
         uint64_t w=writePos.load(std::memory_order_relaxed);
-        for(int i=0;i<n;++i){ float a=l[i]; L[(w+i)&(N-1)]=std::isfinite(a)?juce::jlimit(-4.0f,4.0f,a):0.0f; R[(w+i)&(N-1)]=0.0f; }
+        if(n>N){int skip=n-N;l+=skip;w+=(uint64_t)skip;n=N;}
+        for(int i=0;i<n;++i){
+            L[(w+(uint64_t)i)&(N-1)].store(clean(l[i]),std::memory_order_relaxed);
+            R[(w+(uint64_t)i)&(N-1)].store(0.0f,std::memory_order_relaxed); }
         writePos.store(w+(uint64_t)n,std::memory_order_release);
     }
-    // Lay cua so n mau ket thuc tai writePos, co trigger canh len muc trig
-    // tren kenh L (tim nguoc tu cuoi). Tra ve chi so bat dau tuong doi.
+    // Cua so n mau, trigger canh len muc trig tren kenh L dat tai
+    // 1/4 cua so. Crossing phai nam <= writePos-3n/4 de cua so ket
+    // thuc truoc writePos: ban cu tim crossing o nua sau cua so
+    // moi nhat roi lui n/4, cua so vuot writePos toi 3n/4 mau va
+    // doc mau tuong lai/chu ky cu trong ring. Tim crossing moi
+    // nhat trong lich su con giu duoc (start >= writePos-N).
     std::pair<std::vector<float>,std::vector<float>>
     window(int n,double trigLevel,bool useTrig) const {
         if(n<=0) return {{},{}};
         n=juce::jmin(n,N/2);
-        double trig=std::isfinite(trigLevel)?trigLevel:0.0;
-        uint64_t w=writePos.load(std::memory_order_acquire);
-        int start=(int)((w-(uint64_t)n)&(N-1));
-        if(useTrig){
-            for(int k=n/2;k<n-1;++k){
-                float a=L[(start+k)&(N-1)], b=L[(start+k+1)&(N-1)];
-                if(a<trig&&b>=trig){ start=(start+k-n/4)&(N-1); break; }
+        // Trig +/-inf kep ve bien mau +-4 (khong crossing gia o
+        // muc 0 nhu ban cu); NaN ve 0.
+        double trig=std::isnan(trigLevel)?0.0
+            :juce::jlimit(-4.0,4.0,trigLevel);
+        auto at=[&](uint64_t pos){
+            return L[pos&(N-1)].load(std::memory_order_relaxed); };
+        for(int attempt=0;attempt<3;++attempt){
+            uint64_t w=writePos.load(std::memory_order_acquire);
+            // Chua ghi du n mau: dem 0 o dau cua so, mau moi nhat
+            // o cuoi. Start=0 nhu ban cu dem 0 o cuoi, song moi
+            // nam o dau va phan tuong lai chua ghi thanh song gia.
+            int64_t start=(int64_t)w-(int64_t)n;
+            // Crossing tai offset n/4, phan con lai n-n/4 mau phai
+            // nam trong lich su: cMax=w-(n-n/4). Dung 3*n/4 lam
+            // tron xuong khi n khong chia het 4 (n=5: cua so vuot
+            // writePos 1 mau tuong lai; n=1 doc thang mau chua ghi).
+            if(useTrig&&n>=4&&w>=(uint64_t)(n-n/4)+1){
+                uint64_t cMax=w-(uint64_t)(n-n/4);
+                uint64_t cMin=1; // crossing som: dem 0 truoc start
+                if(w>(uint64_t)N)
+                    cMin=juce::jmax(cMin,w-(uint64_t)N+(uint64_t)(n/4));
+                for(uint64_t c=cMax;;--c){
+                    if(c>=1&&at(c-1)<trig&&at(c)>=trig){
+                        start=(int64_t)c-(int64_t)(n/4); break; }
+                    if(c<=cMin||c==0) break;
+                }
             }
+            std::vector<float> oL((size_t)n),oR((size_t)n);
+            for(int i=0;i<n;++i){
+                int64_t pos=start+(int64_t)i;
+                oL[(size_t)i]=pos<0?0.0f:at((uint64_t)pos);
+                oR[(size_t)i]=pos<0?0.0f
+                    :R[((uint64_t)pos)&(N-1)].load(std::memory_order_relaxed); }
+            // Writer ghi de diem bat dau trong luc copy: snapshot
+            // tron chu ky, thu lai cua so moi hon.
+            if(writePos.load(std::memory_order_acquire)
+               <=(uint64_t)(start+(int64_t)N)||attempt==2)
+                return {oL,oR};
         }
-        std::vector<float> oL((size_t)n),oR((size_t)n);
-        for(int i=0;i<n;++i){oL[(size_t)i]=L[(start+i)&(N-1)];oR[(size_t)i]=R[(start+i)&(N-1)];}
-        return {oL,oR};
+        return {{},{}};
     }
 };
 struct PolarityResult{double corr=0,quality=0; int verdict=0;}; // 1 cung, -1 nguoc, 0 chua ro
 // Tuong quan Mea/Ref bu delayMs (Mea tre hon Ref), cong chat luong:
-// RMS du lon va |corr|>=0.5 moi ket luan.
+// RMS AC du lon va |corr|>=0.5 moi ket luan. Khu DC ca hai kenh
+// truoc tuong quan (offset DC chung truoc day cho corr cao gia ke
+// ca nhieu khong lien quan), noi suy tuyen tinh delay le mau
+// (lam tron mau nguyen o tan so cao lam corr sup), kep mau +-4
+// chong tran xx/yy voi mau cuc tri.
 inline PolarityResult polarityCheck(const std::vector<float>& mea,
         const std::vector<float>& ref,double delayMs,double sr){
     PolarityResult r;
-    if(!std::isfinite(delayMs)||!std::isfinite(sr)
-       ||sr<8000.0||sr>384000.0) return r;
-    double dms=juce::jlimit(-1000.0,1000.0,delayMs);
-    int d=(int)std::lround(dms*sr/1000.0);
-    double xy=0,xx=0,yy=0; int n=0;
+    // Delay ngoai +-1000 ms: bao chua ro thay vi kep ve 1000 ms
+    // roi ket luan tren delay khac delay caller khai (khai 2000 ms,
+    // thuc 1000 ms truoc cho corr 1,0 verdict dung o delay sai).
+    if(!std::isfinite(delayMs)||std::abs(delayMs)>1000.0
+       ||!std::isfinite(sr)||sr<8000.0||sr>384000.0) return r;
+    double d=delayMs*sr/1000.0;
+    auto pairAt=[&](size_t i,double& m,double& f)->bool{
+        double pos=(double)i+d;
+        double fl=std::floor(pos);
+        if(fl<-1.0||fl>(double)mea.size()) return false;
+        long j=(long)fl; double frac=pos-fl;
+        double m0,m1;
+        if(frac<1e-12){
+            if(j<0||j>=(long)mea.size()) return false;
+            m0=m1=mea[(size_t)j];
+        }else if(j<0){
+            // Diem dau le mau (delay am le): kep mau dau doi
+            // xung kep mau cuoi vong M, khong bo cap bien.
+            if(mea.empty()) return false;
+            m0=m1=mea[0];
+        }else{
+            if(j>=(long)mea.size()) return false;
+            m0=mea[(size_t)j];
+            // Diem cuoi le mau: kep mau cuoi thay vi bo cap, do
+            // phu khong mat mau bien khi delay le.
+            m1=(j+1<(long)mea.size())?mea[(size_t)(j+1)]:m0;
+        }
+        double rv=ref[i];
+        if(!std::isfinite(m0)||!std::isfinite(m1)||!std::isfinite(rv))
+            return false;
+        m=juce::jlimit(-4.0,4.0,m0+(m1-m0)*frac);
+        f=juce::jlimit(-4.0,4.0,rv);
+        return true;
+    };
+    double sumM=0,sumF=0; int n=0; long possible=0;
     for(size_t i=0;i<ref.size();++i){
-        long j=(long)i+d; if(j<0||j>=(long)mea.size()) continue;
-        double m=mea[(size_t)j], f=ref[i];
-        if(!std::isfinite(m)||!std::isfinite(f)) continue;
-        xy+=m*f; xx+=m*m; yy+=f*f; ++n;
+        double pos=(double)i+d;
+        // Mau so do phu khop dung mien pairAt tra cap (kep hai
+        // bien): truoc day cap kep cuoi nam ngoai possible nen
+        // coverage co the >1 va cong verdict de hon that.
+        if(pos>-1.0&&pos<(double)mea.size()) ++possible;
+        double m,f; if(!pairAt(i,m,f)) continue;
+        sumM+=m; sumF+=f; ++n;
     }
-    if(n<256||xx<1e-9||yy<1e-9) return r;
+    if(n<256||possible<=0) return r;
+    // Do phu du lieu: 256 mau hop le trong 1 trieu mau NaN van cho
+    // corr dep nhung khong dai dien ca doan do. Quality nhan do
+    // phu, verdict doi phu it nhat mot nua doan chong lap.
+    double coverage=(double)n/(double)possible;
+    double meanM=sumM/n,meanF=sumF/n;
+    double xy=0,xx=0,yy=0;
+    for(size_t i=0;i<ref.size();++i){
+        double m,f; if(!pairAt(i,m,f)) continue;
+        m-=meanM; f-=meanF;
+        xy+=m*f; xx+=m*m; yy+=f*f;
+    }
+    if(xx<1e-9||yy<1e-9) return r;
     r.corr=juce::jlimit(-1.0,1.0,xy/std::sqrt(xx*yy));
     if(!std::isfinite(r.corr)) return PolarityResult{};
-    // Chat luong theo RMS nho hon cua Mea/Ref: Ref to ma Mea gan
-    // im (mic hong) truoc day van quality cao/verdict theo nhieu.
+    // Chat luong theo RMS AC nho hon cua Mea/Ref: Ref to ma Mea
+    // gan im (mic hong) khong quality cao theo Ref, DC khong tinh.
     double rms=juce::jmin(std::sqrt(yy/n),std::sqrt(xx/n));
-    r.quality=juce::jlimit(0.0,1.0,std::abs(r.corr))*(rms>0.001?1.0:rms/0.001);
-    if(std::abs(r.corr)>=0.5&&rms>0.001) r.verdict=r.corr>0?1:-1;
+    r.quality=juce::jlimit(0.0,1.0,std::abs(r.corr))
+        *(rms>0.001?1.0:rms/0.001)*juce::jlimit(0.0,1.0,coverage);
+    if(std::abs(r.corr)>=0.5&&rms>0.001&&coverage>=0.5)
+        r.verdict=r.corr>0?1:-1;
     return r;
 }
 bool stage5SelfTest(juce::String& log);
