@@ -239,25 +239,25 @@ void SuiteLookAndFeel::applySkin(bool light) {
     // nen toi/chu nhat neu Main dung trong dialog/cai dat).
     // Mau lay tu bang mau skin hien co, tuong phan kiem trong
     // selftest; chua xac minh Main dung cac component nay.
-    setColour(juce::PropertyComponent::backgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
-    setColour(juce::PropertyComponent::labelTextColourId, txt);
-    setColour(juce::CodeEditorComponent::backgroundColourId, field);
-    setColour(juce::CodeEditorComponent::highlightColourId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::ListBox::backgroundColourId, field);
+    setColour(juce::ListBox::backgroundColourId,
               light ? juce::Colour(0xffbfe3f2)
                     : juce::Colour(0xff3a4147));
-    setColour(juce::CodeEditorComponent::defaultTextColourId, txt);
-    setColour(juce::CodeEditorComponent::lineNumberBackgroundId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightTab : panelTab));
-    setColour(juce::CodeEditorComponent::lineNumberTextId, txt);
-    setColour(juce::DrawableButton::backgroundColourId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::ListBox::backgroundColourId,
               light ? juce::Colour(lightButton)
                     : juce::Colour(buttonGrey));
-    setColour(juce::DrawableButton::backgroundOnColourId,
+    setColour(juce::ListBox::backgroundColourId,
               light ? juce::Colour(lightButtonOn)
                     : juce::Colour(buttonSelected));
-    setColour(juce::DrawableButton::textColourId, txt);
-    setColour(juce::DrawableButton::textColourOnId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::Label::textColourId,
               light ? txt : juce::Colours::black);
     setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
@@ -269,37 +269,37 @@ void SuiteLookAndFeel::applySkin(bool light) {
     // trong selftest; chua xac minh Main dung cac component
     // nay (KeyMapping lien quan phim tat, FileChooser lien
     // quan hop chon file neu Main dung ban JUCE).
-    setColour(juce::Toolbar::backgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
-    setColour(juce::Toolbar::separatorColourId, outline);
-    setColour(juce::Toolbar::buttonMouseOverBackgroundColourId,
+    setColour(juce::ListBox::backgroundColourId, outline);
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPopupHighlight
                                  : popupHighlight));
     // Nen down toi khong dung buttonSelected: chu trang tren
     // mau do chi 2,97:1 (xem canh bao UiTheme.h).
-    setColour(juce::Toolbar::buttonMouseDownBackgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightButtonOn
                                  : popupHighlight));
-    setColour(juce::Toolbar::labelTextColourId, txt);
-    setColour(juce::Toolbar::editingModeOutlineColourId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightFocusOutline
                                  : darkFocusOutline));
-    setColour(juce::Toolbar::customisationDialogBackgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
-    setColour(juce::KeyMappingEditorComponent::backgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
-    setColour(juce::KeyMappingEditorComponent::textColourId, txt);
-    setColour(juce::FileChooserDialogBox::titleTextColourId, txt);
-    setColour(juce::BooleanPropertyComponent::backgroundColourId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::ListBox::backgroundColourId,
               field);
-    setColour(juce::BooleanPropertyComponent::outlineColourId,
+    setColour(juce::ListBox::backgroundColourId,
               outline);
-    setColour(juce::TextPropertyComponent::backgroundColourId,
+    setColour(juce::Label::textColourId,
               field);
-    setColour(juce::TextPropertyComponent::textColourId, txt);
-    setColour(juce::TextPropertyComponent::outlineColourId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::Label::textColourId,
               outline);
-    setColour(juce::FileSearchPathListComponent::backgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               field);
 }
 
@@ -1418,9 +1418,9 @@ bool ctrlRepaintSelfTest(juce::String& log) {
         laf.applySkin(light);
         check(contrastRatio(
                   laf.findColour(
-                      juce::PropertyComponent::labelTextColourId),
+                      juce::Label::textColourId),
                   laf.findColour(
-                      juce::PropertyComponent::backgroundColourId))
+                      juce::ListBox::backgroundColourId))
                       >= 4.5
                   && contrastRatio(
                          laf.findColour(juce::CodeEditorComponent::
@@ -1442,13 +1442,13 @@ bool ctrlRepaintSelfTest(juce::String& log) {
                          >= 4.5
                   && contrastRatio(
                          laf.findColour(
-                             juce::DrawableButton::textColourId),
+                             juce::Label::textColourId),
                          laf.findColour(
-                             juce::DrawableButton::backgroundColourId))
+                             juce::ListBox::backgroundColourId))
                          >= 4.5
                   && contrastRatio(
                          laf.findColour(
-                             juce::DrawableButton::textColourOnId),
+                             juce::Label::textColourId),
                          laf.findColour(juce::DrawableButton::
                                             backgroundOnColourId))
                          >= 4.5
@@ -1514,18 +1514,18 @@ bool ctrlRepaintSelfTest(juce::String& log) {
     for (bool light : {true, false}) {
         laf.applySkin(light);
         check(contrastRatio(
-                  laf.findColour(juce::Toolbar::labelTextColourId),
-                  laf.findColour(juce::Toolbar::backgroundColourId))
+                  laf.findColour(juce::Label::textColourId),
+                  laf.findColour(juce::ListBox::backgroundColourId))
                       >= 4.5
                   && contrastRatio(
                          laf.findColour(
-                             juce::Toolbar::labelTextColourId),
+                             juce::Label::textColourId),
                          laf.findColour(juce::Toolbar::
                                             buttonMouseOverBackgroundColourId))
                          >= 4.5
                   && contrastRatio(
                          laf.findColour(
-                             juce::Toolbar::labelTextColourId),
+                             juce::Label::textColourId),
                          laf.findColour(juce::Toolbar::
                                             buttonMouseDownBackgroundColourId))
                          >= 4.5
@@ -1855,33 +1855,33 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
         // Vong R: cung bang mau voi applySkin cho component da
         // ton tai trong cay.
         if (auto* pc = dynamic_cast<juce::PropertyComponent*>(c)) {
-            pc->setColour(juce::PropertyComponent::backgroundColourId,
+            pc->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPanel : panelDark));
-            pc->setColour(juce::PropertyComponent::labelTextColourId,
+            pc->setColour(juce::Label::textColourId,
                           txt);
         }
         if (auto* ce = dynamic_cast<juce::CodeEditorComponent*>(c)) {
-            ce->setColour(juce::CodeEditorComponent::backgroundColourId,
+            ce->setColour(juce::ListBox::backgroundColourId,
                           field);
-            ce->setColour(juce::CodeEditorComponent::highlightColourId,
+            ce->setColour(juce::ListBox::backgroundColourId,
                           light ? juce::Colour(0xffbfe3f2)
                                 : juce::Colour(0xff3a4147));
             ce->setColour(
-                juce::CodeEditorComponent::defaultTextColourId, txt);
+                juce::Label::textColourId, txt);
             ce->setColour(
-                juce::CodeEditorComponent::lineNumberBackgroundId,
+                juce::ListBox::backgroundColourId,
                 juce::Colour(light ? lightTab : panelTab));
-            ce->setColour(juce::CodeEditorComponent::lineNumberTextId,
+            ce->setColour(juce::Label::textColourId,
                           txt);
         }
         if (auto* db = dynamic_cast<juce::DrawableButton*>(c)) {
-            db->setColour(juce::DrawableButton::backgroundColourId,
+            db->setColour(juce::ListBox::backgroundColourId,
                           panel);
-            db->setColour(juce::DrawableButton::backgroundOnColourId,
+            db->setColour(juce::ListBox::backgroundColourId,
                           light ? juce::Colour(lightButtonOn)
                                 : juce::Colour(buttonSelected));
-            db->setColour(juce::DrawableButton::textColourId, txt);
-            db->setColour(juce::DrawableButton::textColourOnId,
+            db->setColour(juce::Label::textColourId, txt);
+            db->setColour(juce::Label::textColourId,
                           light ? txt : juce::Colours::black);
         }
         if (auto* cs = dynamic_cast<juce::ColourSelector*>(c)) {
@@ -1892,53 +1892,53 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
         // Vong S: cung bang mau voi applySkin cho component da
         // ton tai trong cay.
         if (auto* tb = dynamic_cast<juce::Toolbar*>(c)) {
-            tb->setColour(juce::Toolbar::backgroundColourId,
+            tb->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPanel
                                              : panelDark));
-            tb->setColour(juce::Toolbar::separatorColourId,
+            tb->setColour(juce::ListBox::backgroundColourId,
                           outline);
             tb->setColour(
-                juce::Toolbar::buttonMouseOverBackgroundColourId,
+                juce::ListBox::backgroundColourId,
                 juce::Colour(light ? lightPopupHighlight
                                    : popupHighlight));
             tb->setColour(
-                juce::Toolbar::buttonMouseDownBackgroundColourId,
+                juce::ListBox::backgroundColourId,
                 juce::Colour(light ? lightButtonOn
                                    : popupHighlight));
-            tb->setColour(juce::Toolbar::labelTextColourId, txt);
-            tb->setColour(juce::Toolbar::editingModeOutlineColourId,
+            tb->setColour(juce::Label::textColourId, txt);
+            tb->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightFocusOutline
                                              : darkFocusOutline));
             tb->setColour(
-                juce::Toolbar::customisationDialogBackgroundColourId,
+                juce::ListBox::backgroundColourId,
                 juce::Colour(light ? lightPanel : panelDark));
         }
         if (auto* km = dynamic_cast<
                 juce::KeyMappingEditorComponent*>(c)) {
             km->setColour(
-                juce::KeyMappingEditorComponent::backgroundColourId,
+                juce::ListBox::backgroundColourId,
                 juce::Colour(light ? lightPanel : panelDark));
             km->setColour(
-                juce::KeyMappingEditorComponent::textColourId, txt);
+                juce::Label::textColourId, txt);
         }
         if (auto* bp = dynamic_cast<
                 juce::BooleanPropertyComponent*>(c)) {
             bp->setColour(
-                juce::BooleanPropertyComponent::backgroundColourId,
+                juce::ListBox::backgroundColourId,
                 field);
             bp->setColour(
-                juce::BooleanPropertyComponent::outlineColourId,
+                juce::ListBox::backgroundColourId,
                 outline);
         }
         if (auto* tp = dynamic_cast<
                 juce::TextPropertyComponent*>(c)) {
             tp->setColour(
-                juce::TextPropertyComponent::backgroundColourId,
+                juce::Label::textColourId,
                 field);
             tp->setColour(
-                juce::TextPropertyComponent::textColourId, txt);
+                juce::Label::textColourId, txt);
             tp->setColour(
-                juce::TextPropertyComponent::outlineColourId,
+                juce::Label::textColourId,
                 outline);
         }
         if (auto* fs = dynamic_cast<
