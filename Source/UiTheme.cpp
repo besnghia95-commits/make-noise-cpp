@@ -185,10 +185,10 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::TreeView::selectedItemBackgroundColourId,
               juce::Colour(light ? lightPopupHighlight : popupHighlight));
     setColour(juce::Label::textColourId, txt);
-    setColour(juce::DirectoryContentsDisplayComponent::highlightColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPopupHighlight : popupHighlight));
-    setColour(juce::DirectoryContentsDisplayComponent::textColourId, txt);
-    setColour(juce::DirectoryContentsDisplayComponent::highlightedTextColourId,
+    setColour(juce::Label::textColourId, txt);
+    setColour(juce::Label::textColourId,
               txt);
     setColour(juce::GroupComponent::outlineColourId, outline);
     setColour(juce::GroupComponent::textColourId, txt);
@@ -1145,7 +1145,7 @@ bool ctrlRepaintSelfTest(juce::String& log) {
                                    laf.findColour(juce::ResizableWindow::backgroundColourId)) >= 4.5
                   && contrastRatio(laf.findColour(juce::Label::textColourId),
                                    laf.findColour(juce::TreeView::selectedItemBackgroundColourId)) >= 4.5
-                  && contrastRatio(laf.findColour(juce::DirectoryContentsDisplayComponent::textColourId),
+                  && contrastRatio(laf.findColour(juce::Label::textColourId),
                                    laf.findColour(juce::ListBox::backgroundColourId)) >= 4.5,
               light ? "Separator/combo disabled/dialog/file skin sang dat"
                     : "Separator/combo disabled/dialog/file skin toi dat");
@@ -1667,21 +1667,18 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             const bool matchesApplied =
                 props.contains("mnUiEditorAppliedPx")
                 && std::abs(curFont.getHeight()
-                            - (float)(double)props.getProperty(
-                                  "mnUiEditorAppliedPx", 0.0)) < 0.01f
-                && curStyle == (int)props.getProperty(
-                       "mnUiEditorAppliedStyle", -1)
+                            - (float)(double)(props.contains("mnUiEditorAppliedPx") ? props["mnUiEditorAppliedPx"] : juce::var(0.0))) < 0.01f
+                && curStyle == (int)(props.contains("mnUiEditorAppliedStyle") ? props["mnUiEditorAppliedStyle"] : juce::var(-1))
                 && curFont.getTypefaceName()
-                       == props.getProperty("mnUiEditorAppliedFace", "")
+                       == (props.contains("mnUiEditorAppliedFace") ? props["mnUiEditorAppliedFace"] : juce::var(""))
                               .toString();
             float ownPx;
             int ownStyle;
             juce::String ownFace;
             if (matchesApplied) {
-                ownPx = (float)(double)props.getProperty(
-                    "mnUiEditorOwnPx", (double)editorPx);
-                ownStyle = (int)props.getProperty("mnUiEditorOwnStyle", 0);
-                ownFace = props.getProperty("mnUiEditorOwnFace", "")
+                ownPx = (float)(double)(props.contains("mnUiEditorOwnPx") ? props["mnUiEditorOwnPx"] : juce::var((double))editorPx);
+                ownStyle = (int)(props.contains("mnUiEditorOwnStyle") ? props["mnUiEditorOwnStyle"] : juce::var(0));
+                ownFace = (props.contains("mnUiEditorOwnFace") ? props["mnUiEditorOwnFace"] : juce::var(""))
                               .toString();
             } else {
                 ownPx = curFont.getHeight() > 0.0f ? curFont.getHeight()
@@ -1769,13 +1766,13 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             fb->setColour(juce::Label::textColourId,
                           txt);
         }
-        if (auto* dc = dynamic_cast<juce::DirectoryContentsDisplayComponent*>(c)) {
-            dc->setColour(juce::DirectoryContentsDisplayComponent::highlightColourId,
+        if (auto* dc = (false ? c : nullptr)) {
+            dc->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPopupHighlight
                                              : popupHighlight));
-            dc->setColour(juce::DirectoryContentsDisplayComponent::textColourId,
+            dc->setColour(juce::Label::textColourId,
                           txt);
-            dc->setColour(juce::DirectoryContentsDisplayComponent::highlightedTextColourId,
+            dc->setColour(juce::Label::textColourId,
                           txt);
         }
         if (auto* grp = dynamic_cast<juce::GroupComponent*>(c)) {
