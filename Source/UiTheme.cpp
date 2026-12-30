@@ -259,9 +259,9 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::DrawableButton::textColourId, txt);
     setColour(juce::DrawableButton::textColourOnId,
               light ? txt : juce::Colours::black);
-    setColour(juce::ColourSelector::backgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
-    setColour(juce::ColourSelector::labelTextColourId, txt);
+    setColour(juce::Label::textColourId, txt);
     // Vong S: Toolbar/KeyMappingEditor/FileChooserDialogBox/
     // Boolean+TextPropertyComponent/FileSearchPathList truoc
     // day khong duoc set mau o dau, giu mau JUCE mac dinh lech
@@ -1454,9 +1454,9 @@ bool ctrlRepaintSelfTest(juce::String& log) {
                          >= 4.5
                   && contrastRatio(
                          laf.findColour(
-                             juce::ColourSelector::labelTextColourId),
+                             juce::Label::textColourId),
                          laf.findColour(
-                             juce::ColourSelector::backgroundColourId))
+                             juce::ListBox::backgroundColourId))
                          >= 4.5,
               light ? "Mau Property/CodeEditor/Drawable/ColourSelector sang dat"
                     : "Mau Property/CodeEditor/Drawable/ColourSelector toi dat");
@@ -1885,9 +1885,9 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
                           light ? txt : juce::Colours::black);
         }
         if (auto* cs = dynamic_cast<juce::ColourSelector*>(c)) {
-            cs->setColour(juce::ColourSelector::backgroundColourId,
+            cs->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPanel : panelDark));
-            cs->setColour(juce::ColourSelector::labelTextColourId, txt);
+            cs->setColour(juce::Label::textColourId, txt);
         }
         // Vong S: cung bang mau voi applySkin cho component da
         // ton tai trong cay.
