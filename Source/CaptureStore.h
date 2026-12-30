@@ -95,8 +95,10 @@ public:
     // chặt/UTF-16 BOM ghép
     // surrogate (C1/zero-width/tách dòng/bidi/BOM/format vô hình
     // kể cả tag/shorthand/variation selector/noncharacter trên
-    // U+FFFF giữa chuỗi bị chặn; tên/stamp khoảng trắng Unicode
-    // chuẩn hoá thành trắng thường), mất
+    // U+FFFF/Mongolian VS/U+2065/specials U+FFF0-U+FFF8 giữa
+    // chuỗi bị chặn; tên/stamp khoảng trắng Unicode chuẩn hoá
+    // thành trắng thường, dấu tổ hợp mồ côi thành trắng, tiếng
+    // Việt phân rã giữ, cắt trần không tách cụm chữ+dấu), mất
     // file chính thì khôi phục .bak có cảnh báo (không leo thang
     // .bak.bak), file chính hỏng thì báo lỗi không tự nạp .bak.
     bool saveSessionSzsAtomic(const juce::File& file,

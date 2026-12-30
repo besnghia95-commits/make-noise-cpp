@@ -43,7 +43,7 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   // Id/identity tho qua dai la du lieu hong (doi chuoi la doi danh
   // tinh, khong ve sinh duoc): bo. Ten/note chi la hien thi/mo ta:
   // backend loi tra ten/note hang MB khong duoc an ca endpoint that,
-  // cleanText ben duoi chi quet 256 ky tu dau roi kep 256 nen khong
+  // cleanText ben duoi chi quet 8192 ky tu dau roi kep 256 nen khong
   // treo UI Refresh (vong M; truoc day ten/note >4096 bi bo ca muc).
   if(d.id.length()>1024||d.identity.length()>1024)continue;
   // Danh sach rate khung khong an ca endpoint (vong N, cung nguyen
@@ -54,38 +54,60 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   // Ten/note chua ky tu dieu khien (ASIO/JUCE chua ve sinh o nguon
   // nhu WASAPI/WinMM vong H/I): ve sinh thanh khoang trang thay vi
   // an ca endpoint; ten sach giu nguyen khong trim. Dung CHUNG
-  // isInvisibleOrControlChar AudioTypes O (mien vong N + variation
-  // selector U+FE00..U+FE0F/U+E0100..U+E01EF, hangul filler
-  // U+115F/U+1160, object replacement U+FFFC, noncharacter
-  // U+FDD0..U+FDEF + xFFFE/xFFFF, tag chua gan toi U+E00FF) va
-  // isUnicodeSpaceChar AudioTypes O (NBSP/ogham/U+2000..U+200A/
-  // narrow/medium/ideographic) thay vi chep lai mien ky tu: chep
-  // mien cu thi ten chua format/khoang trang Unicode con tho sau
-  // ve sinh va validDeviceIdIdentity O loai ca endpoint thay vi
-  // lam sach ten (vong O). Khoang trang Unicode chuan hoa thanh
-  // khoang trang thuong nhu WASAPI/WinMM N, ten toan khoang trang
-  // Unicode ve rong de ASIO lay ten tu id/fallback nhu ten rong.
-  // Kep 256 ky tu nhu backend ve sinh tai nguon. Id/identity
-  // dieu khien/dai bat thuong van bo o validDeviceIdIdentity/duoi
-  // (khong ve sinh id/identity: doi chuoi la doi danh tinh).
-  // Chi 256 ky tu dau quyet dinh ket qua sau kep: quet/dung ca
-  // chuoi hang MB roi substring la treo UI vo ich. Dem ky tu thay
-  // vi c.length() moi vong (length quet lai chuoi).
-  auto cleanText=[](const juce::String& t){
-   juce::String c;int kept=0;
-   for(auto ch:t){if(kept>=256)break;++kept;
-    c+=(isInvisibleOrControlChar((int)ch)
-        ||isUnicodeSpaceChar((int)ch))
-      ?" ":juce::String::charToString(ch);}
+  // isInvisibleOrControlChar AudioTypes P (mien vong O + Mongolian
+  // variation selector U+180B..U+180D/U+180F, U+2065, specials
+  // U+FFF0..U+FFF8), isUnicodeSpaceChar va isCombiningMarkChar
+  // AudioTypes P thay vi chep lai mien ky tu: chep mien cu thi ten
+  // chua format/khoang trang Unicode con tho sau ve sinh va
+  // validDeviceIdIdentity P loai ca endpoint thay vi lam sach ten
+  // (vong O/P). Khoang trang Unicode chuan hoa thanh khoang trang
+  // thuong nhu WASAPI/WinMM N, ten toan khoang trang Unicode ve
+  // rong de ASIO lay ten tu id/fallback nhu ten rong.
+  // Vong P: dau to hop mo coi dau ten/sau khoang trang thanh
+  // khoang trang (tieng Viet phan ra sau chu goc giu nguyen), ten
+  // khoang trang lien tiep gop mot dau cach nhu WASAPI/WinMM O
+  // (validDeviceIdIdentity P chan ten khoang trang doi, note van
+  // cho phep nen note khong gop). Quet tho toi 8192 ky tu, kep ket
+  // qua 256: ten that nam sau tien to vo hinh/khoang trang dai
+  // khong con bi coi nhu rong nhu vong M/N/O chi quet 256 ky tu
+  // dau, backend loi tra ten hang MB van khong treo UI Refresh.
+  // Cat tran 256 lui ca cum chu+dau o bien (ky tu ke tiep la dau
+  // to hop cua chu cuoi thi bo ca cum, khong de chu mat dau).
+  // Id/identity dieu khien/dai bat thuong van bo o
+  // validDeviceIdIdentity/duoi (khong ve sinh id/identity: doi
+  // chuoi la doi danh tinh).
+  auto cleanText=[](const juce::String& t,bool collapseSpaces){
+   std::vector<int> out;int scanned=0;
+   bool atStartOrSpace=true;
+   for(auto ch:t){
+    if(++scanned>8192)break;
+    int c=(int)ch;
+    bool space=isInvisibleOrControlChar(c)||isUnicodeSpaceChar(c)
+      ||(isCombiningMarkChar(c)&&atStartOrSpace);
+    int oc=space?' ':c;
+    atStartOrSpace=space;
+    if(out.size()>=256){
+     // Ky tu ke tiep la dau to hop bam chu cuoi da kep: lui ca
+     // cum chu+dau o bien thay vi giu chu mat dau.
+     if(isCombiningMarkChar(c)&&!space&&out.back()!=' '){
+      while(!out.empty()&&isCombiningMarkChar(out.back()))
+       out.pop_back();
+      if(!out.empty()&&out.back()!=' ')out.pop_back();}
+     break;}
+    if(collapseSpaces&&oc==' '&&!out.empty()&&out.back()==' ')
+     continue;
+    out.push_back(oc);}
+   juce::String c;
+   for(int oc:out)c+=juce::String::charToString((juce::juce_wchar)oc);
    return c;};
-  d.name=cleanText(d.name);d.note=cleanText(d.note);
+  d.name=cleanText(d.name,true);d.note=cleanText(d.note,false);
   if(d.name.trim().isEmpty()){
    // ASIO: ten driver nam ngay trong id (asio:<driver>), ten rong/
    // toan dieu khien thi lay suffix that thay vi an driver. Backend
    // khac ten rong la du lieu hong, bo nhu cu (nguon WASAPI/WinMM
    // da co fallback rieng tu vong H/I).
    if(d.backend==BackendKind::Asio&&d.id.startsWith("asio:"))
-    d.name=cleanText(d.id.substring(5));
+    d.name=cleanText(d.id.substring(5),true);
    if(d.name.trim().isEmpty())continue;}
   // Chieu theo tien to id that, khong theo so kenh khai (WASAPI
   // capture mix>2 khai 0 kenh van la endpoint thu can hien note).
@@ -1997,6 +2019,37 @@ bool audioBackendSelfTest(juce::String& log){
   for(float v:g.scopePair().first)expired=expired&&v==0.0f;
   for(float v:g.scopePair().second)expired=expired&&v==0.0f;
   check(U("Scope callback dung het han tra im lang"),live&&expired);
+  g.streamRunning=false;g.stop();}
+ // Vong P: ten format P/dau mo coi/khoang trang doi ve sinh khong
+ // an endpoint, ten that sau tien to khoang trang dai van giu,
+ // TF callback dung het han khong usable nhu scope/Spectrum.
+ {std::vector<DeviceInfo> raw9;
+  DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:16";
+  d.name=juce::String::fromUTF8(
+   "\xcc\x81Line  (UMC204HD)\xe1\xa0\x8b\xef\xbf\xb0");
+  d.note="note  giu  doi";d.inputChannels=2;
+  d.identity="winmm:3409:4105:Line (UMC204HD)";
+  d.sampleRates={48000};raw9.push_back(d);
+  DeviceInfo d2;d2.backend=BackendKind::WinMM;d2.id="winmm-in:17";
+  d2.name=juce::String::repeatedString(" ",300)+"Line2";
+  d2.inputChannels=2;d2.identity="winmm:3409:4106:Line2";
+  d2.sampleRates={48000};raw9.push_back(d2);
+  auto clean9=AudioEngine::sanitizeDeviceList(raw9,BackendKind::WinMM);
+  check(U("Loc danh sach P: format P/dau mo coi/khoang trang doi ve sinh, tien to dai giu ten"),
+   clean9.size()==2&&clean9[0].name.contains("Line (UMC204HD)")
+   &&!clean9[0].name.contains("  ")
+   &&clean9[0].note.contains("note  giu  doi")
+   &&clean9[1].name.contains("Line2"));}
+ {auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
+  g.config.input.inputChannels=2;g.syncConfigMirror();
+  g.streamRunning=true;g.seenCallback=true;g.actualInputChannels=2;
+  g.channelPresentMask=3;g.setChannelUseMask8(3,3);
+  g.tfSettings[0].meaCh=0;g.tfSettings[0].refCh=1;
+  g.lastCallbackMs.store(juce::Time::getMillisecondCounter());
+  bool liveUsable=g.tfUsable(0);
+  g.lastCallbackMs.store(juce::Time::getMillisecondCounter()-10000);
+  check(U("TF callback dung het han khong usable, LiveIR invalid"),
+   liveUsable&&!g.tfUsable(0)&&!g.tf(0).valid&&!g.liveIr(0).valid);
   g.streamRunning=false;g.stop();}
  {auto doneFlag=std::make_shared<std::atomic<bool>>(false);
   auto validFlag=std::make_shared<std::atomic<bool>>(true);

@@ -92,7 +92,10 @@ std::vector<double> subPolarDb(const SubMapConfig& cfg);
 // guard) de qua diem yen tung sub, tinh chinh buoc nho, thu
 // dao cuc cap, va mot luot quet cap buoc 0,5 ms cuoi de qua
 // thung lung ma buoc 0,25 ms dau tien xau di (nhan duoc thi
-// tinh chinh/dao cuc cap/buoc cap 0,25 mot luot nua). Diem
+// tinh chinh/dao cuc cap/buoc cap 0,25 mot luot nua), roi toi
+// da hai luot quet buoc delay dong thoi BA sub 0,25 ms nhan bo
+// ba tot nhat (luot hai chi khi luot dau duoc nhan; moi luot
+// nhan duoc thi tinh chinh/buoc cap mot luot nua). Diem
 // cham phat ti so muc trung vi khang gia/tong bien do duoi -6 dB de
 // triet tieu deu (pct dep vi im) khong thang muc that; ban tra ve
 // giu diem goc pct/std/rear luoi bao cao khong te hon ban dau da
@@ -106,14 +109,18 @@ std::vector<double> subPolarDb(const SubMapConfig& cfg);
 SubMapMetrics optimizeSubMap(SubMapConfig& cfg, int objective);
 juce::String subMapSerialize(const SubMapConfig& cfg);       // preset 6 so thap phan; cfg invalid -> chuoi rong
 // Ghi preset xuong file la viec caller (Main writeAtomicText); parse
-// chiu BOM UTF-8, dau tru/gach noi/khoang trang Unicode va ky tu
-// format vo hinh/variation selector khi sua tay/dan tu tai lieu,
+// chiu BOM UTF-8, dau tru/gach noi/khoang trang Unicode, ky tu
+// format vo hinh/variation selector cung mien vong O va dau to
+// hop cung mien AudioTypes vong P khi sua tay/dan (preset chi
+// khoa/so ASCII nen dau to hop khong mang nghia),
 // chan text >64 KB, UTF-8 hong/NUL va hon 16 sub ngay khi nap.
 bool subMapParse(const juce::String& text, SubMapConfig& cfg); // thieu khoa/cat cut -> false, cfg giu nguyen
 // CSV delay 4 thap phan/gain 5 thap phan de buoc tinh chinh
 // optimize nho nhat 0,0625 ms/0,03125 dB khong bi lam tron mat.
 juce::String subMapExportCsv(const SubMapConfig& cfg);
-// Report ghi suy hao LPF tai tan so mo phong, ti so muc trung vi/
+// Report ghi stack va canh bao delay/gain hieu dung delay 4/gain
+// 5 thap phan nhu CSV, suy hao LPF
+// tai tan so mo phong, ti so muc trung vi/
 // tong bien do khang gia, luoi metrics 21x15 kem buoc luoi, san
 // trung vi/mic/ti so muc ghi dang <= san (trung vi cham san thi
 // rear tuong doi khai ro khong dai dien muc that), spacing ghi ro la

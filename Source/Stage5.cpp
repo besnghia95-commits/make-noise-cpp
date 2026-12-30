@@ -728,6 +728,44 @@ bool stage5SelfTest(juce::String& log){
       chk(peak<=0.99&&hot.levelCappedByCrest()
           &&hot.clippedSamples.load()==0,
           "Square tan cao muc cao cap crest khong kep cung"); }
+    // Vong P: parse format vong P + dau to hop, crest Square/
+    // SMPTE theo tan so/sr cho UI/Trim truoc khi phat
+    { double v=123.0;
+      chk(parseGenLevelDb("-48\u180B\uFFF0",v)&&v==-48
+          &&parseGenLevelDb("\u0301-48",v)&&v==-48
+          &&parseGenLevelDb("-48\u0301 dBFS",v)&&v==-48
+          &&!parseGenLevelDb("-48x",v),
+          "Parse muc format vong P va dau to hop mo coi");
+      Generator g;
+      chk(near(g.crestForType(3,8000,48000),squareCrestDb(8000,48000),1e-9)
+          &&g.crestForType(3,8000,48000)>1.5
+          &&g.crestForType(3,20000,48000)>5.9
+          &&g.crestForType(3)==0.0,
+          "Crest Square theo f/sr, ban khong sr la danh nghia");
+      chk(near(g.crestForType(7,1000,8000),3.01,1e-9)
+          &&near(g.crestForType(7,1000,48000),4.69,1e-9)
+          &&near(Generator::crestDb(7,1000,
+              std::numeric_limits<double>::quiet_NaN()),4.69,1e-9),
+          "Crest SMPTE sr thap bo 7k la 3.01, sr hong giu 4.69"); }
+    // Vong Q: parse tach dong/doan + dau to hop U+0483..0489,
+    // SMPTE sr thap cap crest trong next() khop crestForType
+    { double v=123.0;
+      chk(parseGenLevelDb("-48\u2028dB",v)&&v==-48
+          &&parseGenLevelDb("-48\u2029dBFS",v)&&v==-48
+          &&parseGenLevelDb("-48\u0483",v)&&v==-48
+          &&parseGenLevelDb("\u0489-48",v)&&v==-48
+          &&!parseGenLevelDb("-48x",v),
+          "Parse muc tach dong doan va dau to hop 0483");
+      Generator g; g.type=7; g.levelDb=-3.5; g.on=true;
+      double e=0,peak=0;
+      for(int i=0;i<48000;++i){float x=g.next(8000);
+          if(i>=8000){e+=(double)x*x;
+              peak=juce::jmax(peak,(double)std::abs(x));}}
+      chk(near(10*std::log10(e/40000),-3.5,0.3)&&peak<=0.99
+          &&!g.levelCappedByCrest()
+          &&near(g.activeCachedCrestDb(),3.01,1e-9)
+          &&g.clippedSamples.load()==0,
+          "SMPTE sr thap cap crest 3.01 khop UI khong kep oan"); }
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;

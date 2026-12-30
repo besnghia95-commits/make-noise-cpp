@@ -773,6 +773,42 @@ SubMapMetrics optimizeSubMap(SubMapConfig& cfg,int objective){
         best=scorePartsCached(cfg,objective,coarseCache).total;}
     return anyMove;
     };
+    // Buoc delay DONG THOI BA sub tren luoi bao cao: probe xac
+    // dinh seed 12345/60 cau hinh sau optimize vong N, buoc cap
+    // 0,5/0,125 ms con toi da 0,31/0,46 nhung buoc ba sub delay
+    // 0,25 ms con 5/60 cau hinh cai thien tren 0,3, toi da 0,60
+    // (buoc ba sub gain khong vuot buoc ba sub delay o cau hinh
+    // nao). Chi quet delay, mot luot duy nhat, nhan bo ba tot
+    // nhat (16 sub = 560 bo ba x 8 to hop huong = 4480 luoi bao
+    // cao, do O2 may Make ~0,27 s khi co tuong guong), cung
+    // guard/snapshot nhu buoc cap; khong quet lai sau khi nhan.
+    auto tripleDelayRound=[&](){
+        const auto cur0=scorePartsCached(cfg,objective,reportCache);
+        if(cur0.total<bestReport-1e-6
+           ||cur0.base<initialReportBase
+               -std::max(0.0,cur0.ratio-initialReportRatio)-1e-6)
+            cfg=bestReportCfg;
+        const double curTotal=scorePartsCached(cfg,objective,reportCache).total;
+        SubMapConfig bestTripleCfg=cfg;double bestTriple=curTotal;
+        const int n=(int)cfg.subs.size();
+        for(int i=0;i<n;++i)for(int j=i+1;j<n;++j)
+         for(int k=j+1;k<n;++k)for(int mask=0;mask<8;++mask){
+            SubMapConfig cand=cfg;const int idx[3]={i,j,k};
+            for(int t=0;t<3;++t){
+                auto& u=cand.subs[(size_t)idx[t]];
+                const auto& st=cand.stack[u.stack==1?1:0];
+                u.delayMs=clampd(u.delayMs+((mask>>t)&1?0.25:-0.25),
+                                 0.0,std::max(0.0,40.0-st.delayMs));}
+            const auto parts=scorePartsCached(cand,objective,reportCache);
+            if(parts.total>bestTriple+1e-6
+               &&parts.base>=initialReportBase
+                   -std::max(0.0,parts.ratio-initialReportRatio)-1e-6){
+                bestTriple=parts.total;bestTripleCfg=cand;}}
+        if(bestTriple<=curTotal+1e-6)return false;
+        cfg=bestTripleCfg;bestReport=bestTriple;bestReportCfg=cfg;
+        best=scorePartsCached(cfg,objective,coarseCache).total;
+        return true;
+    };
     coordinateDescent(dSteps,5);
     pairPolarityRounds(3);
     // Sau ket qua vong K moi tinh chinh bao cao, roi thu dao cuc
@@ -813,6 +849,25 @@ SubMapMetrics optimizeSubMap(SubMapConfig& cfg,int objective){
             refineReport(reportSmallSteps,4);
         if(pairMoveRounds(1))
             refineReport(reportSmallSteps,4);}
+    // Buoc ba sub delay mot luot cuoi tren diem yen sau buoc cap
+    // 0,5 ms; nhan duoc thi tinh chinh buoc nho va mot luot buoc
+    // cap 0,25 ms tren diem yen moi, tat ca co gioi han.
+    // Vong P: probe xac dinh seed 12345/60 cau hinh sau optimize
+    // vong O, buoc ba sub thu hai con cai thien toi da 0,66
+    // (2/60 tren 0,3) tren diem yen moi sau bo ba dau; them
+    // dung mot luot quet ba sub thu hai khi luot dau duoc nhan
+    // (luot dau khong nhan thi cfg khong doi, quet lai vo ich),
+    // nhan duoc thi tinh chinh/buoc cap mot luot nua. Toi da 2
+    // luot quet ba sub, khong lap vo han; 16 sub moi luot them
+    // 4480 luoi bao cao chi khi luot dau da nhan.
+    if(tripleDelayRound()){
+        refineReport(reportSmallSteps,4);
+        if(pairMoveRounds(1))
+            refineReport(reportSmallSteps,4);
+        if(tripleDelayRound()){
+            refineReport(reportSmallSteps,4);
+            if(pairMoveRounds(1))
+                refineReport(reportSmallSteps,4);}}
     // Ket qua cuoi tren luoi bao cao xau hon ban tot nhat da gap
     // (toi uu theo luoi tho 15x11) thi tra ban tot nhat do, khong
     // giao metrics bao cao te hon ban dau.
@@ -845,7 +900,7 @@ juce::String subMapSerialize(const SubMapConfig& cfg){
 // Preset sua tay/dan tu tai lieu/web: dau tru Unicode U+2212,
 // gach noi U+2010..U+2015, khoang trang Unicode (NBSP/ogham/
 // en-em/thin/narrow/medium/ideographic) va ky tu format vo hinh/
-// variation selector cung mien AudioTypes/Menu vong N truoc day
+// variation selector cung mien AudioTypes/Menu/Capture vong O truoc day
 // lam parse tu choi ca file du so dung. Chuan hoa ve ASCII/bo
 // format truoc khi tach dong; UTF-8 hong/NUL/ky tu la khac giu
 // nguyen de cac kiem tra duoi tu choi ro, khong nap so gia.
@@ -871,14 +926,27 @@ static bool normalizePresetText(juce::String& body){
         if(cp==0x2212||(cp>=0x2010&&cp<=0x2015)){out+='-';continue;}
         if(cp==0x00A0||cp==0x1680||(cp>=0x2000&&cp<=0x200A)
            ||cp==0x202F||cp==0x205F||cp==0x3000){out+=' ';continue;}
-        if(cp==0x00AD||cp==0x034F||cp==0x061C||cp==0x17B4
-           ||cp==0x17B5||cp==0x180E||(cp>=0x200B&&cp<=0x200F)
+        // Dau to hop (cung mien isCombiningMarkChar AudioTypes
+        // vong P): preset chi co khoa/so ASCII, dau to hop mo
+        // coi sau khoang trang/dau =/so hay sau khoa deu khong
+        // mang nghia, bo nhu format vo hinh; khoa la/rac that
+        // van bi tu choi o parse duoi.
+        if((cp>=0x0300&&cp<=0x036F)||(cp>=0x0483&&cp<=0x0489)
+           ||(cp>=0x1AB0&&cp<=0x1AFF)||(cp>=0x1DC0&&cp<=0x1DFF)
+           ||(cp>=0x20D0&&cp<=0x20FF)||(cp>=0xFE20&&cp<=0xFE2F))
+            continue;
+        if(cp==0x00AD||cp==0x034F||cp==0x061C||cp==0x115F
+           ||cp==0x1160||cp==0x17B4||cp==0x17B5
+           ||(cp>=0x180B&&cp<=0x180D)||cp==0x180E||cp==0x180F
+           ||(cp>=0x200B&&cp<=0x200F)
            ||(cp>=0x202A&&cp<=0x202E)||(cp>=0x2060&&cp<=0x206F)
+           ||(cp>=0xFDD0&&cp<=0xFDEF)
            ||(cp>=0xFE00&&cp<=0xFE0F)||cp==0xFEFF
-           ||(cp>=0xFFF9&&cp<=0xFFFB)
+           ||(cp>=0xFFF0&&cp<=0xFFF8)||(cp>=0xFFF9&&cp<=0xFFFB)
+           ||cp==0xFFFC||(cp&0xFFFE)==0xFFFE
            ||(cp>=0x1BCA0&&cp<=0x1BCA3)
            ||(cp>=0x1D173&&cp<=0x1D17A)||cp==0xE0001
-           ||(cp>=0xE0020&&cp<=0xE007F)
+           ||(cp>=0xE0020&&cp<=0xE00FF)
            ||(cp>=0xE0100&&cp<=0xE01EF))continue;
         // Giu nguyen byte goc cua ky tu con lai (khoa la/rac duoi
         // van bi tu choi o cac kiem tra parse nhu ban cu).
@@ -1083,9 +1151,12 @@ juce::String subMapReport(const SubMapConfig& cfg,const SubMapMetrics& m){
             " (stack R không điều khiển sub nào trong cấu hình này)");
     t+="\n";
     for(int i=0;i<2;++i)
+        // Stack delay/gain in du thap phan nhu CSV (delay 4/gain
+        // 5): ban cu 2 thap phan lam tron stack delay 1,23456 ms
+        // thanh 1,23 khi nhap tay DSP tu dong stack cua bao cao.
         t+="Stack "+juce::String(i==0?"L":"R")+": delay "
-          +juce::String(cfg.stack[i].delayMs,2)+" ms, gain "
-          +juce::String(cfg.stack[i].gainDb,2)+" dB, "
+          +juce::String(cfg.stack[i].delayMs,4)+" ms, gain "
+          +juce::String(cfg.stack[i].gainDb,5)+" dB, "
           +(cfg.stack[i].polarity<0?juce::String::fromUTF8("đảo cực")
                                    :juce::String::fromUTF8("cực thường"))
           +"\n";
@@ -1160,11 +1231,15 @@ juce::String subMapReport(const SubMapConfig& cfg,const SubMapMetrics& m){
             minEffGain=std::min(minEffGain,effGain(cfg,s));
             maxEffGain=std::max(maxEffGain,effGain(cfg,s));}
         if(maxEffDelay>40.0||minEffGain<-12.0||maxEffGain>6.0)
+            // Du thap phan nhu CSV/stack (delay 4/gain 5): ban cu
+            // 2 thap phan in delay hieu dung 41,1111 thanh 41,11
+            // va gain -12,03125 thanh -12,03 trong canh bao vuot
+            // mien DSP.
             t+=juce::String::fromUTF8(
                 "Lưu ý: delay/gain hiệu dụng (sub+stack) vượt miền từng "
-                "sub (delay tới ")+juce::String(maxEffDelay,2)
+                "sub (delay tới ")+juce::String(maxEffDelay,4)
               +juce::String::fromUTF8(" ms, gain ")
-              +juce::String(minEffGain,2)+".."+juce::String(maxEffGain,2)
+              +juce::String(minEffGain,5)+".."+juce::String(maxEffGain,5)
               +juce::String::fromUTF8(
                 " dB); kiểm giới hạn DSP thật trước khi nhập.\n");
     }
@@ -1729,7 +1804,7 @@ bool stage7SelfTest(juce::String& log){
      gainCfg.stack[0].gainDb=6;gainCfg.stack[1].gainDb=6;
      for(auto&s:gainCfg.subs)s.gainDb=6;
      const auto gainRep=subMapReport(gainCfg,subAudienceMetrics(gainCfg));
-     chk(gainRep.contains(juce::String::fromUTF8("gain 12.00..12.00 dB"))
+     chk(gainRep.contains(juce::String::fromUTF8("gain 12.00000..12.00000 dB"))
          &&gainRep.contains(juce::String::fromUTF8("metrics trên lưới 21×15")),
          "report khoang gain hieu dung that va luoi metrics");
      SubMapConfig nullRepCfg;applySubLayout(nullRepCfg,2,2,1.0);
@@ -1815,6 +1890,84 @@ bool stage7SelfTest(juce::String& log){
      uniCfg.subs[1].gainDb=0.03125;
      chk(subMapExportCsv(uniCfg).contains("0.03125"),
          "CSV giu gain buoc optimize 0,03125dB");}
+    { // Vong O: buoc ba sub delay, preset format vong O,
+      // report stack du thap phan.
+     SubMapConfig tripleCfg;tripleCfg.layout=1;
+     tripleCfg.freq=54.354984605990197;
+     tripleCfg.spacing=1.0909774896127087;
+     const double trX[]={-2.1819549792254174,-1.0909774896127087,0,
+        1.0909774896127087,2.1819549792254174,-1.636466234419063,
+        -0.54548874480635434,0.54548874480635434,1.636466234419063};
+     const double trY[]={0,0,0,0,0,-1.0909774896127087,
+        -1.0909774896127087,-1.0909774896127087,-1.0909774896127087};
+     const double trDelay[]={0,0.1875,0.3125,1.125,0,4.2099744396404315,
+        1.4392391908037006,3.0478792395249119,4.5809251397122983};
+     const double trGain[]={-3.1015066972069718,2.943017191944171,
+        4.8215499836969276,-3.9578602396259512,-0.90088717543077745,
+        3.8800806122686513,1.2004824061155244,3.5032388392761051,
+        1.0865955659549655};
+     const int trPol[]={1,1,1,1,1,-1,-1,-1,-1};
+     const int trStack[]={0,0,0,1,1,0,0,1,1};
+     for(int i=0;i<9;++i){SubUnit u;u.x=trX[i];u.y=trY[i];u.z=0.5;
+        u.delayMs=trDelay[i];u.gainDb=trGain[i];u.polarity=trPol[i];
+        u.stack=trStack[i];tripleCfg.subs.push_back(u);}
+     // Diem yen vong N: diem tong bao cao 72,18, buoc don/cap
+     // khong qua duoc, buoc ba sub delay 0,25 ms cai thien 0,60.
+     optimizeSubMap(tripleCfg,1);
+     chk(scoreParts(tripleCfg,1,21,15).total>72.5,
+         "optimize buoc ba sub delay qua diem yen");
+     SubMapConfig fmtCfg;applySubLayout(fmtCfg,2,2,1.0);
+     auto fmtText=subMapSerialize(fmtCfg)
+         .replace("freq=",juce::String::fromUTF8("freq=\xef\xbf\xbc"))
+         .replace("spacing=",juce::String::fromUTF8("spacing=\xe1\xa0\x8b"));
+     SubMapConfig fmtBack;
+     chk(subMapParse(fmtText,fmtBack)
+         &&std::abs(fmtBack.freq-fmtCfg.freq)<1e-6,
+         "preset format vong O nap dung");
+     SubMapConfig stackCfg;applySubLayout(stackCfg,2,2,1.0);
+     stackCfg.stack[0].delayMs=1.23456;
+     stackCfg.stack[0].gainDb=-0.03125;
+     const auto stackRep=subMapReport(stackCfg,
+                                      subAudienceMetrics(stackCfg));
+     chk(stackRep.contains("delay 1.2346 ms")
+         &&stackRep.contains("gain -0.03125 dB"),
+         "report stack delay/gain du thap phan");}
+    { // Vong P: buoc ba sub thu hai, preset dau to hop,
+      // canh bao hieu dung du thap phan.
+     SubMapConfig tr2Cfg;tr2Cfg.layout=0;
+     tr2Cfg.freq=73.781061775166506;tr2Cfg.spacing=0.6221530427316756;
+     const double t2Delay[]={7.5615174435577828,0.89744127818414321,
+        7.5810820280456142,8.1169820479969417,10.882227553920497,
+        1.7057161784278256};
+     const double t2Gain[]={-0.99650720904612378,4.2865710561206765,
+        -4.3979355499667809,3.7807478952506148,-9.5244821262866672,
+        5.9481592714875298};
+     const int t2Pol[]={-1,-1,-1,1,1,1};
+     for(int i=0;i<6;++i){SubUnit u;u.x=0;
+        u.y=-0.6221530427316756*i;u.z=0.5;
+        u.delayMs=t2Delay[i];u.gainDb=t2Gain[i];u.polarity=t2Pol[i];
+        u.stack=i<3?0:1;tr2Cfg.subs.push_back(u);}
+     // Diem yen vong O: diem tong bao cao 68,67, buoc ba sub
+     // thu hai con cai thien 0,66.
+     optimizeSubMap(tr2Cfg,1);
+     chk(scoreParts(tr2Cfg,1,21,15).total>69.0,
+         "optimize buoc ba sub thu hai qua diem yen");
+     SubMapConfig combCfg;applySubLayout(combCfg,2,2,1.0);
+     auto combText=subMapSerialize(combCfg)
+         .replace("freq=",juce::String::fromUTF8("freq=\xcc\x81"))
+         .replace("layout",juce::String::fromUTF8("layout\xcc\x81"));
+     SubMapConfig combBack;
+     chk(subMapParse(combText,combBack)
+         &&std::abs(combBack.freq-combCfg.freq)<1e-6,
+         "preset dau to hop nap dung");
+     SubMapConfig effCfg;applySubLayout(effCfg,2,2,1.0);
+     effCfg.stack[0].delayMs=1.23456;effCfg.stack[0].gainDb=6.0;
+     effCfg.subs[0].delayMs=39.87654;effCfg.subs[0].gainDb=6.0;
+     effCfg.subs[1].gainDb=-12.0;effCfg.stack[1].gainDb=-0.03125;
+     const auto effRep=subMapReport(effCfg,subAudienceMetrics(effCfg));
+     chk(effRep.contains(juce::String::fromUTF8("delay tới 41.1111 ms"))
+         &&effRep.contains("gain -12.03125..12.00000 dB"),
+         "report canh bao hieu dung du thap phan");}
     chk(subMapReport(arc,subAudienceMetrics(arc)).contains(juce::String::fromUTF8("điểm nguồn"))
         &&subMapReport(arc,subAudienceMetrics(arc)).contains(juce::String::fromUTF8("nhập tay DSP")),
         "bao cao ghi mo hinh diem nguon + nhap tay DSP");

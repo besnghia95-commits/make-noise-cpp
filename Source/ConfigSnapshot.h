@@ -61,6 +61,21 @@
 // coi rong va trung ten so tren ban chuan hoa khoang trang, so
 // cfg legacy dan tu tai lieu (dau tru/gach noi/NBSP/format) parse
 // dung, ten truong la cat loi khong dut cap surrogate astral.
+// Vong O: format mien Menu/Capture O (Hangul filler U+115F/U+1160,
+// object replacement/specials/noncharacter moi mat phang, Mongolian
+// VS, U+2065) bi tu choi, khoa trung ten gom khoang trang lien tiep
+// dung chung validate/load + ten bat dau dau to hop bi chan, so
+// legacy bo format astral, gia tri/Driver legacy chuan hoa khoang
+// trang Unicode, sao chep .bak/corrupt/di tru theo doan bo tran
+// 64 MiB RAM, ban corrupt da mang khong tinh tran 128, tran quet
+// tmp dem file duy nhat, thanh phan duong dan toan cham/trang
+// Windows bo khoi khoa.
+// Vong P: toan tu vo hinh U+2061..U+2064 bi tu choi/bo khoi so
+// legacy nhu Menu P, dau to hop mo coi sau khoang trang trong ten
+// o bi chan, khoa trung ten phan ra chuan Latin/tieng Viet
+// (precomposed trung decomposed), tran quet tmp/corrupt chi dem
+// file cua minh khong bi file la khop mau rong (* / ? trong ten)
+// an tran.
 namespace mn {
 
 class ConfigSnapshotStore {

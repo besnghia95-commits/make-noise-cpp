@@ -102,6 +102,11 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   if(n.length()<=limit)return n;
   int cut=limit;
   while(cut>0&&cut<n.length()&&isCombining(n[cut]))--cut;
+  // Cụm chữ+dấu dài hơn cả trần (chữ gốc + hàng chục dấu tổ hợp):
+  // lùi hết về 0 thì nhãn chỉ còn "…" như rỗng. Giữ điểm cắt ở
+  // trần trong trường hợp đó: chữ gốc và phần dấu đầu vẫn hiện,
+  // chỉ mất phần dấu thừa sau trần.
+  if(cut<=0)cut=limit;
   while(cut>0&&n[cut-1]==' ')--cut;
   return n.substring(0,cut)+U("…");};
  auto cleanLabel=[&](const juce::String& raw){
@@ -109,9 +114,12 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // vẫn quét/sao chép toàn chuỗi lúc mở menu. Khoảng trắng đầu trong
   // trần quét vẫn giữ chữ thật phía sau; quá trần thì nhãn coi như
   // rỗng (tab dùng nhãn dự phòng, nhãn động bị bỏ như nhãn rỗng).
-  // Sau trim cắt trần 1024 trước vòng replaceCharacter ~70 lượt quét.
+  // Không cắt trần 1024 trước vệ sinh nữa (vòng P): tiền tố format
+  // vô hình dài hơn 1024 ký tự trong trần quét làm chữ thật phía
+  // sau bị cắt mất, nhãn thành rỗng/dự phòng oan như tiền tố dài
+  // AudioEngine P. Nhãn thường ngắn nên vòng replaceCharacter chỉ
+  // quét dài khi nhãn thật sự khổng lồ, vẫn kẹp trong 8192.
   juce::String n=raw.substring(0,8192).trim();
-  if(n.length()>1024)n=n.substring(0,1024);
   for(int c=1;c<32;++c)n=n.replaceCharacter((juce::juce_wchar)c,' ');
   n=n.replaceCharacter((juce::juce_wchar)127,' ');
   for(int c=0x80;c<=0x9F;++c)n=n.replaceCharacter((juce::juce_wchar)c,' ');
@@ -121,6 +129,12 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // nhãn chứa chúng hiện ô vuông hoặc gãy dòng trong PopupMenu.
   for(int c=0x200B;c<=0x200F;++c)n=n.replaceCharacter((juce::juce_wchar)c,' ');
   n=n.replaceCharacter((juce::juce_wchar)0x2060,' ');
+  // Toán tử vô hình U+2061-U+2064 (function application/invisible
+  // times/separator/plus): lỗ còn sót giữa word joiner U+2060 và
+  // U+2065 vòng O, nhãn chỉ gồm chúng hiện rỗng mà chọn được.
+  // AudioTypes/Capture/Main chưa gom miền này, ghi nợ đồng bộ.
+  for(int c=0x2061;c<=0x2064;++c)
+   n=n.replaceCharacter((juce::juce_wchar)c,' ');
   n=n.replaceCharacter((juce::juce_wchar)0x2028,' ');
   n=n.replaceCharacter((juce::juce_wchar)0x2029,' ');
   // Format vô hình còn sót khớp AudioTypes M/Main L: soft hyphen,
@@ -206,17 +220,28 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // nhãn chỉ khác số khoảng trắng trông giống hệt nhau trên menu
   // mà là hai mục khác nhau, hậu tố duy nhất không bắt được.
   while(n.contains("  "))n=n.replace("  "," ");
-  // Bỏ dấu tổ hợp đứng đầu (không chữ gốc để bám); nhãn toàn dấu
-  // tổ hợp thành rỗng, bỏ/dùng nhãn dự phòng như nhãn rỗng.
-  while(n.length()>0&&isCombining(n[0]))n=n.substring(1);
-  n=n.trim();
+  // Bỏ dấu tổ hợp mồ côi đứng đầu hoặc sau khoảng trắng (không chữ
+  // gốc để bám, hiện dấu chấm vòng; khoảng trắng ở đây gồm cả
+  // khoảng trắng sinh từ vệ sinh format/khoảng trắng Unicode ở
+  // trên). Tiếng Việt phân rã sau chữ gốc giữ nguyên. Nhãn toàn
+  // dấu tổ hợp thành rỗng, bỏ/dùng nhãn dự phòng như nhãn rỗng.
+  {
+   juce::String cleaned; bool atStartOrSpace=true;
+   const int len=n.length();
+   for(int i=0;i<len;++i){
+    const juce::juce_wchar c=n[i];
+    if(isCombining(c)&&atStartOrSpace)continue;
+    cleaned+=n.substring(i,i+1);
+    atStartOrSpace=(c==' ');}
+   n=cleaned.trim();}
   return cutLabel(n,44);};
  auto dynItems=[&](juce::PopupMenu& sub,const std::vector<juce::String>& src,
                    int baseId,int maxN,int selId){
   // Vệ sinh một lần, giữ tập nhãn gốc: hậu tố duy nhất sinh ra không
   // được đụng nhãn gốc của mục khác (vd ["A","A","A (2)"] mục hai
   // thành "A (2)" giả mạo mục ba), cùng chuẩn nhãn tab Window.
-  juce::String cleaned[5]; std::set<juce::String> originals, emitted;
+  juce::String cleaned[5]; bool fallback[5]{};
+  std::set<juce::String> originals, emitted;
   for(int i=0;i<maxN&&i<5&&i<(int)src.size();++i){
    // Nhãn chỉ có phím tắt ("\tCtrl+O") bỏ như add(), không vệ sinh
    // thành nhãn "Ctrl+O" giả.
@@ -224,20 +249,25 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
         .trim().isEmpty()){
     // Mục đang chọn mất nhãn: hiện nhãn dự phòng theo vị trí có
     // tick thay vì mất dấu đang chọn (như tab thiếu tên Window).
+    // Nhãn dự phòng là nhãn sinh ra, không vào tập nhãn gốc: mục
+    // thật tên đúng "Mục N" giữ nguyên nhãn, dự phòng nhận hậu tố
+    // duy nhất thay vì giả mạo mục thật rồi đẩy mục thật sang hậu
+    // tố (cùng chuẩn nhãn dự phòng tab Window).
     if(selId==i+1){cleaned[i]=U("Mục ")+juce::String(i+1);
-     originals.insert(cleaned[i]);}
+     fallback[i]=true;}
     continue;}
    cleaned[i]=cleanLabel(src[(size_t)i]);
-   if(cleaned[i].isEmpty()&&selId==i+1)
-    cleaned[i]=U("Mục ")+juce::String(i+1);
-   if(!cleaned[i].isEmpty())originals.insert(cleaned[i]);}
+   if(cleaned[i].isEmpty()&&selId==i+1){
+    cleaned[i]=U("Mục ")+juce::String(i+1);fallback[i]=true;}
+   else if(!cleaned[i].isEmpty())originals.insert(cleaned[i]);}
   for(int i=0;i<maxN&&i<5&&i<(int)src.size();++i){
    juce::String n=cleaned[i];
    if(n.isEmpty())continue; // nhãn rỗng/toàn điều khiển: bỏ, id giữ nguyên
-   const bool derived=emitted.count(n)!=0;
+   const bool derived=fallback[i]||emitted.count(n)!=0;
    int attempt=0;
    while(emitted.count(n)!=0
-         ||(derived&&originals.count(n)!=0&&cleaned[i]!=n)){
+         ||(derived&&originals.count(n)!=0
+            &&(fallback[i]||cleaned[i]!=n))){
     // Hậu tố duy nhất không đẩy nhãn đã cắt 44 dài thêm vô hạn:
     // rút gốc về 40 + "…" trước khi gắn hậu tố vị trí. Lượt sau
     // đổi hậu tố (2.2, 2.3...): nhãn dài bị rút gốc mà hậu tố
@@ -1070,6 +1100,80 @@ bool menuBuilderSelfTest(juce::String& log) {
     check("menu nhãn động đang chọn rỗng/chỉ phím tắt hiện nhãn "
           "dự phòng có tick",
           octFallback && weightFallback);
+    MenuState fmtP = st; fmtP.octId = 5; // mục xấu không đang chọn
+    fmtP.octItems = {juce::String::fromUTF8(
+                         "\xE2\x81\xA1\xE2\x81\xA2\xE2\x81\xA3\xE2\x81\xA4"),
+                     juce::String::fromUTF8("1/3\xE2\x81\xA2x")};
+    bool fmtPDropped = true, fmtPClean = false;
+    auto menuFmtP = buildMenu(kMenuOptions, fmtP);
+    for (auto& r : items(menuFmtP)) if (r.sub != nullptr)
+        for (auto& s : items(*r.sub)) {
+            if (s.id == 130) fmtPDropped = false;
+            if (s.id == 131) fmtPClean = s.text.contains("1/3 x");
+        }
+    check("menu nhãn toán tử vô hình U+2061-2064 toàn xấu bỏ, "
+          "lẫn chữ vệ sinh",
+          fmtPDropped && fmtPClean);
+    juce::String clusterLong = "e";
+    for (int i = 0; i < 60; ++i)
+        clusterLong += juce::String::fromUTF8("\xCC\x81");
+    clusterLong += "zzzz";
+    MenuState orphan = st;
+    orphan.octItems = {juce::String::fromUTF8("1/3 \xCC\x81x"),
+                       juce::String::fromUTF8("e\xCC\x81"),
+                       clusterLong};
+    bool orphanClean = false, decomposedKept = false,
+         clusterCut = false;
+    auto menuOrphan = buildMenu(kMenuOptions, orphan);
+    for (auto& r : items(menuOrphan)) if (r.sub != nullptr)
+        for (auto& s : items(*r.sub)) {
+            if (s.id == 130)
+                orphanClean = s.text == juce::String("1/3 x");
+            if (s.id == 131)
+                decomposedKept = s.text.contains(
+                    juce::String::fromUTF8("e\xCC\x81"));
+            if (s.id == 132)
+                clusterCut = s.text.length() <= 45
+                    && s.text.contains("e")
+                    && s.text != juce::String::fromUTF8("…");
+        }
+    check("menu dấu tổ hợp mồ côi sau khoảng trắng bỏ, phân rã "
+          "giữ, cụm dài hơn trần không còn mỗi dấu ba chấm",
+          orphanClean && decomposedKept && clusterCut);
+    MenuState prefixFmt = st;
+    juce::String prefixName;
+    for (int i = 0; i < 2000; ++i)
+        prefixName += juce::String::fromUTF8("\xE2\x80\x8B");
+    prefixName += juce::String::fromUTF8("Đo thật");
+    prefixFmt.tabNames = juce::StringArray();
+    prefixFmt.tabNames.add(prefixName);
+    prefixFmt.tabCount = 1; prefixFmt.activeTab = 0;
+    bool prefixKept = false;
+    auto winPrefix = items(buildMenu(kMenuWindow, prefixFmt));
+    for (auto& r : winPrefix)
+        if (r.id == 340) prefixKept = r.ticked
+            && r.text.contains(juce::String::fromUTF8("Đo thật"));
+    check("menu tiền tố format dài hơn 1024 giữ chữ thật phía sau",
+          prefixKept);
+    MenuState fallbackCollide = st;
+    fallbackCollide.weightItems = {
+        "", juce::String::fromUTF8("Mục 1")};
+    fallbackCollide.weightId = 1;
+    bool realKept = false, fallbackSuffixed = false;
+    auto menuCollideFb = buildMenu(kMenuOptions, fallbackCollide);
+    for (auto& r : items(menuCollideFb)) if (r.sub != nullptr)
+        for (auto& s : items(*r.sub)) {
+            if (s.id == 141)
+                realKept = s.text
+                    == juce::String::fromUTF8("Mục 1");
+            if (s.id == 140)
+                fallbackSuffixed = s.ticked
+                    && s.text != juce::String::fromUTF8("Mục 1")
+                    && s.text.contains(
+                           juce::String::fromUTF8("Mục 1 (1)"));
+        }
+    check("menu nhãn dự phòng động không giả mạo nhãn thật Mục N",
+          realKept && fallbackSuffixed);
     return ok;
 }
 } // namespace mn::ui

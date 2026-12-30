@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cerrno>
 #include <cstdio>
+#include <cstring>
 #if !defined(_WIN32)
  #include <fcntl.h>
  #include <sys/file.h>
@@ -556,9 +557,13 @@ juce::String normalizedPathKey(const juce::File& file) {
         // Win32 bo dau cham/trang cuoi moi thanh phan: configs.json.
         // va configs.json cung mot file, khoa phai cung mot.
         if (part != ".." && !(parts.isEmpty() && drive))
-            while (part.length() > 1
+            while (part.isNotEmpty()
                    && (part.endsWithChar('.') || part.endsWithChar(' ')))
                 part = part.dropLastCharacters(1);
+        // Vong O: thanh phan toan cham/trang ("...", "   ") sau khi
+        // bo cham/trang cuoi thanh rong: bo han, khong de "."/" "
+        // con lai thanh thanh phan khoa rieng sai lech alias.
+        if (part.isEmpty() || part == ".") continue;
 #endif
         if (part == "..") {
             if (parts.size() > rootParts
@@ -690,7 +695,6 @@ void pruneStaleTmp(const juce::File& dest) {
     for (auto& pattern : patterns) {
         for (auto f : dest.getParentDirectory().findChildFiles(
                  juce::File::findFiles, false, pattern)) {
-            if (++scanned > 4096) break;
             const auto seenKey = normalizedPathKey(f);
             if (std::find(seen.begin(), seen.end(), seenKey)
                 != seen.end())
@@ -700,11 +704,217 @@ void pruneStaleTmp(const juce::File& dest) {
             bool ours = false;
             for (auto& prefix : prefixes)
                 ours = ours || name.startsWithIgnoreCase(prefix);
-            if (ours && f.getLastModificationTime() < cutoff)
+            // Vong O/P: tran 4096 dem file duy nhat CUA MINH, mau
+            // quet trung nhau va file la khop mau rong (ten dich
+            // chua * / ? thanh wildcard) khong an tran lam tmp
+            // cua minh dung sau tran bi bo sot oan.
+            if (!ours) continue;
+            if (++scanned > 4096) break;
+            if (f.getLastModificationTime() < cutoff)
                 f.deleteFile();
         }
         if (scanned > 4096) break;
     }
+}
+// Vong O: sao chep theo doan 64 KiB thay doc het vao RAM tran
+// 64 MiB: .bak/corrupt/di tru file lon hon tran cu khong con chan
+// luu/di tru vinh vien, RAM khong phinh theo kich thuoc file.
+// Ghi tmp CREATE_NEW/O_EXCL + flush/fsync + thay nguyen tu + so
+// byte theo doan sau thay; nguon doi kich thuoc giua luc sao thi
+// bao loi giu dest cu, khong nhan ban sao nua voi.
+WriteResult streamCopyToNewFile(const juce::File& src,
+                                const juce::File& tmp) {
+#if defined(_WIN32)
+    HANDLE in = CreateFileW(src.getFullPathName().toWideCharPointer(),
+                            GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE
+                                | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING,
+                            FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (in == INVALID_HANDLE_VALUE) return WriteResult::failed;
+    BY_HANDLE_FILE_INFORMATION info {};
+    const bool infoOk = GetFileInformationByHandle(in, &info) != FALSE
+        && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    const long long initialSize = infoOk
+        ? (long long) (((unsigned long long) info.nFileSizeHigh << 32)
+                       | info.nFileSizeLow)
+        : -1;
+    if (!infoOk) { CloseHandle(in); return WriteResult::failed; }
+    HANDLE out = CreateFileW(tmp.getFullPathName().toWideCharPointer(),
+                             GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        CloseHandle(in);
+        return err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS
+                   ? WriteResult::exists : WriteResult::failed;
+    }
+    unsigned char chunk[65536];
+    long long copied = 0;
+    bool ok = true;
+    while (ok) {
+        DWORD done = 0;
+        if (ReadFile(in, chunk, (DWORD) sizeof(chunk), &done, nullptr)
+                == FALSE) {
+            ok = false;
+            break;
+        }
+        if (done == 0) break;
+        copied += done;
+        DWORD left = done;
+        const unsigned char* at = chunk;
+        while (ok && left > 0) {
+            DWORD wrote = 0;
+            ok = WriteFile(out, at, left, &wrote, nullptr) != FALSE
+                 && wrote > 0;
+            if (ok) { at += wrote; left -= wrote; }
+        }
+    }
+    ok = ok && copied == initialSize;
+    if (ok) ok = FlushFileBuffers(out) != FALSE;
+    ok = (CloseHandle(out) != FALSE) && ok;
+    ok = (CloseHandle(in) != FALSE) && ok;
+    if (!ok) DeleteFileW(tmp.getFullPathName().toWideCharPointer());
+    return ok ? WriteResult::ok : WriteResult::failed;
+#else
+    const auto srcUtf8 = src.getFullPathName().toUTF8();
+    const int in = ::open(srcUtf8.getAddress(),
+                          O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (in < 0) return WriteResult::failed;
+    struct stat st {};
+    if (::fstat(in, &st) != 0 || !S_ISREG(st.st_mode)) {
+        ::close(in);
+        return WriteResult::failed;
+    }
+    const long long initialSize = (long long) st.st_size;
+    const auto tmpUtf8 = tmp.getFullPathName().toUTF8();
+    const int out = ::open(tmpUtf8.getAddress(),
+                           O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW,
+                           0600);
+    if (out < 0) {
+        const int err = errno;
+        ::close(in);
+        return err == EEXIST ? WriteResult::exists
+                             : WriteResult::failed;
+    }
+    unsigned char chunk[65536];
+    long long copied = 0;
+    bool ok = true;
+    while (ok) {
+        const ssize_t done = ::read(in, chunk, sizeof(chunk));
+        if (done < 0 && errno == EINTR) continue;
+        if (done < 0) { ok = false; break; }
+        if (done == 0) break;
+        copied += done;
+        ssize_t left = done;
+        const unsigned char* at = chunk;
+        while (ok && left > 0) {
+            const ssize_t wrote = ::write(out, at, (size_t) left);
+            if (wrote < 0 && errno == EINTR) continue;
+            ok = wrote > 0;
+            if (ok) { at += wrote; left -= wrote; }
+        }
+    }
+    ok = ok && copied == initialSize;
+    if (ok) ok = ::fsync(out) == 0;
+    ok = (::close(out) == 0) && ok;
+    ok = (::close(in) == 0) && ok;
+    if (!ok) ::unlink(tmpUtf8.getAddress());
+    return ok ? WriteResult::ok : WriteResult::failed;
+#endif
+}
+bool filesEqualStreaming(const juce::File& a, const juce::File& b) {
+#if defined(_WIN32)
+    auto openRead = [](const juce::File& f, long long& size) {
+        HANDLE h = CreateFileW(f.getFullPathName().toWideCharPointer(),
+                               GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE
+                                   | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return h;
+        BY_HANDLE_FILE_INFORMATION info {};
+        if (GetFileInformationByHandle(h, &info) == FALSE
+            || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            CloseHandle(h);
+            return INVALID_HANDLE_VALUE;
+        }
+        size = (long long) (((unsigned long long) info.nFileSizeHigh << 32)
+                            | info.nFileSizeLow);
+        return h;
+    };
+    long long sizeA = -1, sizeB = -2;
+    HANDLE ha = openRead(a, sizeA);
+    if (ha == INVALID_HANDLE_VALUE) return false;
+    HANDLE hb = openRead(b, sizeB);
+    if (hb == INVALID_HANDLE_VALUE) { CloseHandle(ha); return false; }
+    bool ok = sizeA == sizeB;
+    unsigned char chunkA[65536], chunkB[65536];
+    long long left = sizeA;
+    while (ok && left > 0) {
+        const DWORD want = (DWORD) std::min<long long>(
+            left, (long long) sizeof(chunkA));
+        DWORD gotA = 0, gotB = 0;
+        while (ok && gotA < want) {
+            DWORD done = 0;
+            ok = ReadFile(ha, chunkA + gotA, want - gotA, &done, nullptr)
+                     != FALSE && done > 0;
+            if (ok) gotA += done;
+        }
+        while (ok && gotB < want) {
+            DWORD done = 0;
+            ok = ReadFile(hb, chunkB + gotB, want - gotB, &done, nullptr)
+                     != FALSE && done > 0;
+            if (ok) gotB += done;
+        }
+        ok = ok && std::memcmp(chunkA, chunkB, want) == 0;
+        left -= want;
+    }
+    ok = (CloseHandle(ha) != FALSE) && ok;
+    ok = (CloseHandle(hb) != FALSE) && ok;
+    return ok;
+#else
+    auto openRead = [](const juce::File& f, long long& size) {
+        const int fd = ::open(f.getFullPathName().toUTF8().getAddress(),
+                              O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return -1;
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            ::close(fd);
+            return -1;
+        }
+        size = (long long) st.st_size;
+        return fd;
+    };
+    long long sizeA = -1, sizeB = -2;
+    const int fa = openRead(a, sizeA);
+    if (fa < 0) return false;
+    const int fb = openRead(b, sizeB);
+    if (fb < 0) { ::close(fa); return false; }
+    bool ok = sizeA == sizeB;
+    unsigned char chunkA[65536], chunkB[65536];
+    long long left = sizeA;
+    auto readFull = [](int fd, unsigned char* at, size_t want) {
+        size_t got = 0;
+        while (got < want) {
+            const ssize_t done = ::read(fd, at + got, want - got);
+            if (done < 0 && errno == EINTR) continue;
+            if (done <= 0) return false;
+            got += (size_t) done;
+        }
+        return true;
+    };
+    while (ok && left > 0) {
+        const size_t want = (size_t) std::min<long long>(
+            left, (long long) sizeof(chunkA));
+        ok = readFull(fa, chunkA, want) && readFull(fb, chunkB, want)
+             && std::memcmp(chunkA, chunkB, want) == 0;
+        left -= (long long) want;
+    }
+    ok = (::close(fa) == 0) && ok;
+    ok = (::close(fb) == 0) && ok;
+    return ok;
+#endif
 }
 // Sao chep nguyen byte src -> dest an toan: ghi tam duy nhat cung
 // thu muc + flush + thay nguyen tu + doc lai so byte; loi thi xoa
@@ -725,14 +935,11 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
         // sao duoc de nguoi goi doi ten khac, khong nhan alias
         // cua chinh nguon lam ban sao doc lap.
         return !noReplace && dest.existsAsFile();
-    juce::MemoryBlock bytes;
-    if (!readFileBytesCapped(src, 64 * 1024 * 1024, bytes)) return false;
     auto parent = dest.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory()) return false;
     for (int attempt = 0; attempt < 8; ++attempt) {
         auto tmp = uniqueSiblingTmp(dest, "copy");
-        const auto written = writeBytesDurable(
-            tmp, bytes.getData(), bytes.getSize(), true);
+        const auto written = streamCopyToNewFile(src, tmp);
         if (written == WriteResult::exists) continue;
         if (written != WriteResult::ok) return false;
         if (!replaceFileDurable(tmp, dest, noReplace)) {
@@ -740,9 +947,7 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
             return false;
         }
         flushParentDirectory(dest);
-        juce::MemoryBlock back;
-        return readFileBytesCapped(dest, 64 * 1024 * 1024, back)
-               && back == bytes;
+        return filesEqualStreaming(src, dest);
     }
     return false;
 }
@@ -832,15 +1037,20 @@ bool ConfigSnapshotStore::migrateLegacyConfigsFile(const juce::File& destIn,
         // khong che ban corrupt khoi tran quet 4096.
         for (auto f : legacy.getParentDirectory().findChildFiles(
                  juce::File::findFiles, false, prefix + "*.json")) {
+            const auto name = f.getFileName();
+            if (!name.startsWithIgnoreCase(prefix)
+                || !name.endsWithIgnoreCase(".json"))
+                continue; // vong P: file la khop mau rong (* / ?
+                          // trong ten) khong an tran quet 4096
             if (++scanned > 4096) {
                 addWarning(juce::String::fromUTF8(
                     "corrupt cũ (thư mục cũ quá nhiều file)"));
                 break;
             }
-            const auto name = f.getFileName();
-            if (!name.startsWithIgnoreCase(prefix)
-                || !name.endsWithIgnoreCase(".json"))
-                continue;
+            // Vong O: ban da co o dich khong tinh vao tran 128,
+            // hon 128 ban da mang xong khong canh bao oan moi lan
+            // mo app; chi ban that su con thieu moi tinh.
+            if (dest.getSiblingFile(name).existsAsFile()) continue;
             if (++carried > 128) {
                 addWarning(name + juce::String::fromUTF8(
                                       " (quá nhiều bản corrupt cũ)"));
@@ -1012,9 +1222,14 @@ bool hasControlChars(const juce::String& text) {
             return true;
         if (c == 0xd8 && i + 1 < n && p[i + 1] == 0x9c)
             return true; // U+061C arabic letter mark
+        // Vong O (dong bo Menu/Capture O): Hangul filler
+        // U+115F/U+1160 hien rong nhu U+3164/U+FFA0 da chan.
+        if (c == 0xe1 && i + 2 < n && p[i + 1] == 0x85
+            && (p[i + 2] == 0x9f || p[i + 2] == 0xa0))
+            return true; // U+115F/U+1160 hangul filler
         if (c == 0xe1 && i + 2 < n && p[i + 1] == 0xa0
-            && p[i + 2] == 0x8e)
-            return true; // U+180E mongolian vowel separator
+            && p[i + 2] >= 0x8b && p[i + 2] <= 0x8f)
+            return true; // U+180B..U+180F mongolian VS/separator
         // Bidi override/isolate U+202A..202E, U+2066..2069, tach
         // dong/doan U+2028/U+2029, zero-width U+200B..200F +
         // word-joiner U+2060 va BOM U+FEFF giua chuoi: dao thu tu
@@ -1025,14 +1240,29 @@ bool hasControlChars(const juce::String& text) {
                 || (p[i + 2] >= 0xa8 && p[i + 2] <= 0xae)))
             return true;
         if (c == 0xe2 && i + 2 < n && p[i + 1] == 0x81
-            && (p[i + 2] == 0xa0
-                || (p[i + 2] >= 0xa6 && p[i + 2] <= 0xaf)))
-            return true; // U+2060 + U+2066..U+206F
+            && p[i + 2] >= 0xa0 && p[i + 2] <= 0xaf)
+            return true; // U+2060..U+206F: word-joiner, toan tu vo
+                         // hinh U+2061..U+2064 (vong P, dong bo
+                         // Menu P), U+2065 chua gan, bidi/format cu
         if (c == 0xef && i + 2 < n && p[i + 1] == 0xbb && p[i + 2] == 0xbf)
             return true; // BOM U+FEFF
+        // Vong O: specials U+FFF0..U+FFF8 + object replacement
+        // U+FFFC + annotation U+FFF9..U+FFFB, va noncharacter
+        // U+FFFE/U+FFFF; U+FFFD replacement that van duoc phep.
         if (c == 0xef && i + 2 < n && p[i + 1] == 0xbf
-            && p[i + 2] >= 0xb9 && p[i + 2] <= 0xbb)
-            return true; // U+FFF9..U+FFFB annotation
+            && ((p[i + 2] >= 0xb0 && p[i + 2] <= 0xbc)
+                || p[i + 2] >= 0xbe))
+            return true; // U+FFF0..U+FFFC + U+FFFE/U+FFFF
+        if (c == 0xef && i + 2 < n && p[i + 1] == 0xb7
+            && p[i + 2] >= 0x90 && p[i + 2] <= 0xaf)
+            return true; // U+FDD0..U+FDEF noncharacter
+        // Noncharacter xFFFE/xFFFF moi mat phang astral: byte thu
+        // hai phai co 4 bit thap 1111 (bit 12..15 cua codepoint),
+        // khong thi U+10FFE (ket thuc 0FFE) bi chan oan.
+        if (c >= 0xf0 && c <= 0xf4 && i + 3 < n
+            && (p[i + 1] & 0x0f) == 0x0f && p[i + 2] == 0xbf
+            && p[i + 3] >= 0xbe)
+            return true; // U+1FFFE/U+1FFFF/.../U+10FFFF
         // Vong N: format vo hinh mien Main M/AudioTypes N con sot +
         // variation selector (Menu N): ten/id chi khac nhau o ky tu
         // nay mat thuong khong phan biet, gia mao/trung ten o.
@@ -1081,6 +1311,253 @@ juce::String normalizedSlotName(const juce::String& text) {
         out = out.replaceCharacter((juce::juce_wchar) cp, ' ');
     return out.trim();
 }
+// Vong O/P: khoa trung ten gom chuoi khoang trang lien tiep ve
+// mot dau cach ("Dan  cuoi" hai dau cach trung mat thuong voi
+// "Dan cuoi"), dung chung validate()/load() de o cuu duoc khong
+// lam lan luu sau hong vi trung ten validate bat ma load bo qua.
+// Vong P: khoa phan ra chuan (NFD) Latin/tieng Viet precomposed
+// thanh chu goc + dau to hop roi sap xep dau theo lop ket hop
+// chuan, "Dan" precomposed trung "Da"+dau huyen decomposed trong
+// mat thuong nhu nhau, ke ca thu tu dau cham duoi/dau thanh dao
+// nhau. Bang phan ra chuan Unicode mien Latin U+00C0..U+024F +
+// Latin Extended Additional U+1E00..U+1EFF (tieng Viet day du);
+// ngoai mien nay giu nguyen codepoint.
+struct LatinDecomp {
+    unsigned short cp;
+    unsigned short part[3];
+};
+static const LatinDecomp kLatinDecomp[] = {
+    {0xc0,0x41,0x300,0x0}, {0xc1,0x41,0x301,0x0}, {0xc2,0x41,0x302,0x0}, {0xc3,0x41,0x303,0x0},
+    {0xc4,0x41,0x308,0x0}, {0xc5,0x41,0x30a,0x0}, {0xc7,0x43,0x327,0x0}, {0xc8,0x45,0x300,0x0},
+    {0xc9,0x45,0x301,0x0}, {0xca,0x45,0x302,0x0}, {0xcb,0x45,0x308,0x0}, {0xcc,0x49,0x300,0x0},
+    {0xcd,0x49,0x301,0x0}, {0xce,0x49,0x302,0x0}, {0xcf,0x49,0x308,0x0}, {0xd1,0x4e,0x303,0x0},
+    {0xd2,0x4f,0x300,0x0}, {0xd3,0x4f,0x301,0x0}, {0xd4,0x4f,0x302,0x0}, {0xd5,0x4f,0x303,0x0},
+    {0xd6,0x4f,0x308,0x0}, {0xd9,0x55,0x300,0x0}, {0xda,0x55,0x301,0x0}, {0xdb,0x55,0x302,0x0},
+    {0xdc,0x55,0x308,0x0}, {0xdd,0x59,0x301,0x0}, {0xe0,0x61,0x300,0x0}, {0xe1,0x61,0x301,0x0},
+    {0xe2,0x61,0x302,0x0}, {0xe3,0x61,0x303,0x0}, {0xe4,0x61,0x308,0x0}, {0xe5,0x61,0x30a,0x0},
+    {0xe7,0x63,0x327,0x0}, {0xe8,0x65,0x300,0x0}, {0xe9,0x65,0x301,0x0}, {0xea,0x65,0x302,0x0},
+    {0xeb,0x65,0x308,0x0}, {0xec,0x69,0x300,0x0}, {0xed,0x69,0x301,0x0}, {0xee,0x69,0x302,0x0},
+    {0xef,0x69,0x308,0x0}, {0xf1,0x6e,0x303,0x0}, {0xf2,0x6f,0x300,0x0}, {0xf3,0x6f,0x301,0x0},
+    {0xf4,0x6f,0x302,0x0}, {0xf5,0x6f,0x303,0x0}, {0xf6,0x6f,0x308,0x0}, {0xf9,0x75,0x300,0x0},
+    {0xfa,0x75,0x301,0x0}, {0xfb,0x75,0x302,0x0}, {0xfc,0x75,0x308,0x0}, {0xfd,0x79,0x301,0x0},
+    {0xff,0x79,0x308,0x0}, {0x100,0x41,0x304,0x0}, {0x101,0x61,0x304,0x0}, {0x102,0x41,0x306,0x0},
+    {0x103,0x61,0x306,0x0}, {0x104,0x41,0x328,0x0}, {0x105,0x61,0x328,0x0}, {0x106,0x43,0x301,0x0},
+    {0x107,0x63,0x301,0x0}, {0x108,0x43,0x302,0x0}, {0x109,0x63,0x302,0x0}, {0x10a,0x43,0x307,0x0},
+    {0x10b,0x63,0x307,0x0}, {0x10c,0x43,0x30c,0x0}, {0x10d,0x63,0x30c,0x0}, {0x10e,0x44,0x30c,0x0},
+    {0x10f,0x64,0x30c,0x0}, {0x112,0x45,0x304,0x0}, {0x113,0x65,0x304,0x0}, {0x114,0x45,0x306,0x0},
+    {0x115,0x65,0x306,0x0}, {0x116,0x45,0x307,0x0}, {0x117,0x65,0x307,0x0}, {0x118,0x45,0x328,0x0},
+    {0x119,0x65,0x328,0x0}, {0x11a,0x45,0x30c,0x0}, {0x11b,0x65,0x30c,0x0}, {0x11c,0x47,0x302,0x0},
+    {0x11d,0x67,0x302,0x0}, {0x11e,0x47,0x306,0x0}, {0x11f,0x67,0x306,0x0}, {0x120,0x47,0x307,0x0},
+    {0x121,0x67,0x307,0x0}, {0x122,0x47,0x327,0x0}, {0x123,0x67,0x327,0x0}, {0x124,0x48,0x302,0x0},
+    {0x125,0x68,0x302,0x0}, {0x128,0x49,0x303,0x0}, {0x129,0x69,0x303,0x0}, {0x12a,0x49,0x304,0x0},
+    {0x12b,0x69,0x304,0x0}, {0x12c,0x49,0x306,0x0}, {0x12d,0x69,0x306,0x0}, {0x12e,0x49,0x328,0x0},
+    {0x12f,0x69,0x328,0x0}, {0x130,0x49,0x307,0x0}, {0x134,0x4a,0x302,0x0}, {0x135,0x6a,0x302,0x0},
+    {0x136,0x4b,0x327,0x0}, {0x137,0x6b,0x327,0x0}, {0x139,0x4c,0x301,0x0}, {0x13a,0x6c,0x301,0x0},
+    {0x13b,0x4c,0x327,0x0}, {0x13c,0x6c,0x327,0x0}, {0x13d,0x4c,0x30c,0x0}, {0x13e,0x6c,0x30c,0x0},
+    {0x143,0x4e,0x301,0x0}, {0x144,0x6e,0x301,0x0}, {0x145,0x4e,0x327,0x0}, {0x146,0x6e,0x327,0x0},
+    {0x147,0x4e,0x30c,0x0}, {0x148,0x6e,0x30c,0x0}, {0x14c,0x4f,0x304,0x0}, {0x14d,0x6f,0x304,0x0},
+    {0x14e,0x4f,0x306,0x0}, {0x14f,0x6f,0x306,0x0}, {0x150,0x4f,0x30b,0x0}, {0x151,0x6f,0x30b,0x0},
+    {0x154,0x52,0x301,0x0}, {0x155,0x72,0x301,0x0}, {0x156,0x52,0x327,0x0}, {0x157,0x72,0x327,0x0},
+    {0x158,0x52,0x30c,0x0}, {0x159,0x72,0x30c,0x0}, {0x15a,0x53,0x301,0x0}, {0x15b,0x73,0x301,0x0},
+    {0x15c,0x53,0x302,0x0}, {0x15d,0x73,0x302,0x0}, {0x15e,0x53,0x327,0x0}, {0x15f,0x73,0x327,0x0},
+    {0x160,0x53,0x30c,0x0}, {0x161,0x73,0x30c,0x0}, {0x162,0x54,0x327,0x0}, {0x163,0x74,0x327,0x0},
+    {0x164,0x54,0x30c,0x0}, {0x165,0x74,0x30c,0x0}, {0x168,0x55,0x303,0x0}, {0x169,0x75,0x303,0x0},
+    {0x16a,0x55,0x304,0x0}, {0x16b,0x75,0x304,0x0}, {0x16c,0x55,0x306,0x0}, {0x16d,0x75,0x306,0x0},
+    {0x16e,0x55,0x30a,0x0}, {0x16f,0x75,0x30a,0x0}, {0x170,0x55,0x30b,0x0}, {0x171,0x75,0x30b,0x0},
+    {0x172,0x55,0x328,0x0}, {0x173,0x75,0x328,0x0}, {0x174,0x57,0x302,0x0}, {0x175,0x77,0x302,0x0},
+    {0x176,0x59,0x302,0x0}, {0x177,0x79,0x302,0x0}, {0x178,0x59,0x308,0x0}, {0x179,0x5a,0x301,0x0},
+    {0x17a,0x7a,0x301,0x0}, {0x17b,0x5a,0x307,0x0}, {0x17c,0x7a,0x307,0x0}, {0x17d,0x5a,0x30c,0x0},
+    {0x17e,0x7a,0x30c,0x0}, {0x1a0,0x4f,0x31b,0x0}, {0x1a1,0x6f,0x31b,0x0}, {0x1af,0x55,0x31b,0x0},
+    {0x1b0,0x75,0x31b,0x0}, {0x1cd,0x41,0x30c,0x0}, {0x1ce,0x61,0x30c,0x0}, {0x1cf,0x49,0x30c,0x0},
+    {0x1d0,0x69,0x30c,0x0}, {0x1d1,0x4f,0x30c,0x0}, {0x1d2,0x6f,0x30c,0x0}, {0x1d3,0x55,0x30c,0x0},
+    {0x1d4,0x75,0x30c,0x0}, {0x1d5,0x55,0x308,0x304}, {0x1d6,0x75,0x308,0x304}, {0x1d7,0x55,0x308,0x301},
+    {0x1d8,0x75,0x308,0x301}, {0x1d9,0x55,0x308,0x30c}, {0x1da,0x75,0x308,0x30c}, {0x1db,0x55,0x308,0x300},
+    {0x1dc,0x75,0x308,0x300}, {0x1de,0x41,0x308,0x304}, {0x1df,0x61,0x308,0x304}, {0x1e0,0x41,0x307,0x304},
+    {0x1e1,0x61,0x307,0x304}, {0x1e2,0xc6,0x304,0x0}, {0x1e3,0xe6,0x304,0x0}, {0x1e6,0x47,0x30c,0x0},
+    {0x1e7,0x67,0x30c,0x0}, {0x1e8,0x4b,0x30c,0x0}, {0x1e9,0x6b,0x30c,0x0}, {0x1ea,0x4f,0x328,0x0},
+    {0x1eb,0x6f,0x328,0x0}, {0x1ec,0x4f,0x328,0x304}, {0x1ed,0x6f,0x328,0x304}, {0x1ee,0x1b7,0x30c,0x0},
+    {0x1ef,0x292,0x30c,0x0}, {0x1f0,0x6a,0x30c,0x0}, {0x1f4,0x47,0x301,0x0}, {0x1f5,0x67,0x301,0x0},
+    {0x1f8,0x4e,0x300,0x0}, {0x1f9,0x6e,0x300,0x0}, {0x1fa,0x41,0x30a,0x301}, {0x1fb,0x61,0x30a,0x301},
+    {0x1fc,0xc6,0x301,0x0}, {0x1fd,0xe6,0x301,0x0}, {0x1fe,0xd8,0x301,0x0}, {0x1ff,0xf8,0x301,0x0},
+    {0x200,0x41,0x30f,0x0}, {0x201,0x61,0x30f,0x0}, {0x202,0x41,0x311,0x0}, {0x203,0x61,0x311,0x0},
+    {0x204,0x45,0x30f,0x0}, {0x205,0x65,0x30f,0x0}, {0x206,0x45,0x311,0x0}, {0x207,0x65,0x311,0x0},
+    {0x208,0x49,0x30f,0x0}, {0x209,0x69,0x30f,0x0}, {0x20a,0x49,0x311,0x0}, {0x20b,0x69,0x311,0x0},
+    {0x20c,0x4f,0x30f,0x0}, {0x20d,0x6f,0x30f,0x0}, {0x20e,0x4f,0x311,0x0}, {0x20f,0x6f,0x311,0x0},
+    {0x210,0x52,0x30f,0x0}, {0x211,0x72,0x30f,0x0}, {0x212,0x52,0x311,0x0}, {0x213,0x72,0x311,0x0},
+    {0x214,0x55,0x30f,0x0}, {0x215,0x75,0x30f,0x0}, {0x216,0x55,0x311,0x0}, {0x217,0x75,0x311,0x0},
+    {0x218,0x53,0x326,0x0}, {0x219,0x73,0x326,0x0}, {0x21a,0x54,0x326,0x0}, {0x21b,0x74,0x326,0x0},
+    {0x21e,0x48,0x30c,0x0}, {0x21f,0x68,0x30c,0x0}, {0x226,0x41,0x307,0x0}, {0x227,0x61,0x307,0x0},
+    {0x228,0x45,0x327,0x0}, {0x229,0x65,0x327,0x0}, {0x22a,0x4f,0x308,0x304}, {0x22b,0x6f,0x308,0x304},
+    {0x22c,0x4f,0x303,0x304}, {0x22d,0x6f,0x303,0x304}, {0x22e,0x4f,0x307,0x0}, {0x22f,0x6f,0x307,0x0},
+    {0x230,0x4f,0x307,0x304}, {0x231,0x6f,0x307,0x304}, {0x232,0x59,0x304,0x0}, {0x233,0x79,0x304,0x0},
+    {0x1e00,0x41,0x325,0x0}, {0x1e01,0x61,0x325,0x0}, {0x1e02,0x42,0x307,0x0}, {0x1e03,0x62,0x307,0x0},
+    {0x1e04,0x42,0x323,0x0}, {0x1e05,0x62,0x323,0x0}, {0x1e06,0x42,0x331,0x0}, {0x1e07,0x62,0x331,0x0},
+    {0x1e08,0x43,0x327,0x301}, {0x1e09,0x63,0x327,0x301}, {0x1e0a,0x44,0x307,0x0}, {0x1e0b,0x64,0x307,0x0},
+    {0x1e0c,0x44,0x323,0x0}, {0x1e0d,0x64,0x323,0x0}, {0x1e0e,0x44,0x331,0x0}, {0x1e0f,0x64,0x331,0x0},
+    {0x1e10,0x44,0x327,0x0}, {0x1e11,0x64,0x327,0x0}, {0x1e12,0x44,0x32d,0x0}, {0x1e13,0x64,0x32d,0x0},
+    {0x1e14,0x45,0x304,0x300}, {0x1e15,0x65,0x304,0x300}, {0x1e16,0x45,0x304,0x301}, {0x1e17,0x65,0x304,0x301},
+    {0x1e18,0x45,0x32d,0x0}, {0x1e19,0x65,0x32d,0x0}, {0x1e1a,0x45,0x330,0x0}, {0x1e1b,0x65,0x330,0x0},
+    {0x1e1c,0x45,0x327,0x306}, {0x1e1d,0x65,0x327,0x306}, {0x1e1e,0x46,0x307,0x0}, {0x1e1f,0x66,0x307,0x0},
+    {0x1e20,0x47,0x304,0x0}, {0x1e21,0x67,0x304,0x0}, {0x1e22,0x48,0x307,0x0}, {0x1e23,0x68,0x307,0x0},
+    {0x1e24,0x48,0x323,0x0}, {0x1e25,0x68,0x323,0x0}, {0x1e26,0x48,0x308,0x0}, {0x1e27,0x68,0x308,0x0},
+    {0x1e28,0x48,0x327,0x0}, {0x1e29,0x68,0x327,0x0}, {0x1e2a,0x48,0x32e,0x0}, {0x1e2b,0x68,0x32e,0x0},
+    {0x1e2c,0x49,0x330,0x0}, {0x1e2d,0x69,0x330,0x0}, {0x1e2e,0x49,0x308,0x301}, {0x1e2f,0x69,0x308,0x301},
+    {0x1e30,0x4b,0x301,0x0}, {0x1e31,0x6b,0x301,0x0}, {0x1e32,0x4b,0x323,0x0}, {0x1e33,0x6b,0x323,0x0},
+    {0x1e34,0x4b,0x331,0x0}, {0x1e35,0x6b,0x331,0x0}, {0x1e36,0x4c,0x323,0x0}, {0x1e37,0x6c,0x323,0x0},
+    {0x1e38,0x4c,0x323,0x304}, {0x1e39,0x6c,0x323,0x304}, {0x1e3a,0x4c,0x331,0x0}, {0x1e3b,0x6c,0x331,0x0},
+    {0x1e3c,0x4c,0x32d,0x0}, {0x1e3d,0x6c,0x32d,0x0}, {0x1e3e,0x4d,0x301,0x0}, {0x1e3f,0x6d,0x301,0x0},
+    {0x1e40,0x4d,0x307,0x0}, {0x1e41,0x6d,0x307,0x0}, {0x1e42,0x4d,0x323,0x0}, {0x1e43,0x6d,0x323,0x0},
+    {0x1e44,0x4e,0x307,0x0}, {0x1e45,0x6e,0x307,0x0}, {0x1e46,0x4e,0x323,0x0}, {0x1e47,0x6e,0x323,0x0},
+    {0x1e48,0x4e,0x331,0x0}, {0x1e49,0x6e,0x331,0x0}, {0x1e4a,0x4e,0x32d,0x0}, {0x1e4b,0x6e,0x32d,0x0},
+    {0x1e4c,0x4f,0x303,0x301}, {0x1e4d,0x6f,0x303,0x301}, {0x1e4e,0x4f,0x303,0x308}, {0x1e4f,0x6f,0x303,0x308},
+    {0x1e50,0x4f,0x304,0x300}, {0x1e51,0x6f,0x304,0x300}, {0x1e52,0x4f,0x304,0x301}, {0x1e53,0x6f,0x304,0x301},
+    {0x1e54,0x50,0x301,0x0}, {0x1e55,0x70,0x301,0x0}, {0x1e56,0x50,0x307,0x0}, {0x1e57,0x70,0x307,0x0},
+    {0x1e58,0x52,0x307,0x0}, {0x1e59,0x72,0x307,0x0}, {0x1e5a,0x52,0x323,0x0}, {0x1e5b,0x72,0x323,0x0},
+    {0x1e5c,0x52,0x323,0x304}, {0x1e5d,0x72,0x323,0x304}, {0x1e5e,0x52,0x331,0x0}, {0x1e5f,0x72,0x331,0x0},
+    {0x1e60,0x53,0x307,0x0}, {0x1e61,0x73,0x307,0x0}, {0x1e62,0x53,0x323,0x0}, {0x1e63,0x73,0x323,0x0},
+    {0x1e64,0x53,0x301,0x307}, {0x1e65,0x73,0x301,0x307}, {0x1e66,0x53,0x30c,0x307}, {0x1e67,0x73,0x30c,0x307},
+    {0x1e68,0x53,0x323,0x307}, {0x1e69,0x73,0x323,0x307}, {0x1e6a,0x54,0x307,0x0}, {0x1e6b,0x74,0x307,0x0},
+    {0x1e6c,0x54,0x323,0x0}, {0x1e6d,0x74,0x323,0x0}, {0x1e6e,0x54,0x331,0x0}, {0x1e6f,0x74,0x331,0x0},
+    {0x1e70,0x54,0x32d,0x0}, {0x1e71,0x74,0x32d,0x0}, {0x1e72,0x55,0x324,0x0}, {0x1e73,0x75,0x324,0x0},
+    {0x1e74,0x55,0x330,0x0}, {0x1e75,0x75,0x330,0x0}, {0x1e76,0x55,0x32d,0x0}, {0x1e77,0x75,0x32d,0x0},
+    {0x1e78,0x55,0x303,0x301}, {0x1e79,0x75,0x303,0x301}, {0x1e7a,0x55,0x304,0x308}, {0x1e7b,0x75,0x304,0x308},
+    {0x1e7c,0x56,0x303,0x0}, {0x1e7d,0x76,0x303,0x0}, {0x1e7e,0x56,0x323,0x0}, {0x1e7f,0x76,0x323,0x0},
+    {0x1e80,0x57,0x300,0x0}, {0x1e81,0x77,0x300,0x0}, {0x1e82,0x57,0x301,0x0}, {0x1e83,0x77,0x301,0x0},
+    {0x1e84,0x57,0x308,0x0}, {0x1e85,0x77,0x308,0x0}, {0x1e86,0x57,0x307,0x0}, {0x1e87,0x77,0x307,0x0},
+    {0x1e88,0x57,0x323,0x0}, {0x1e89,0x77,0x323,0x0}, {0x1e8a,0x58,0x307,0x0}, {0x1e8b,0x78,0x307,0x0},
+    {0x1e8c,0x58,0x308,0x0}, {0x1e8d,0x78,0x308,0x0}, {0x1e8e,0x59,0x307,0x0}, {0x1e8f,0x79,0x307,0x0},
+    {0x1e90,0x5a,0x302,0x0}, {0x1e91,0x7a,0x302,0x0}, {0x1e92,0x5a,0x323,0x0}, {0x1e93,0x7a,0x323,0x0},
+    {0x1e94,0x5a,0x331,0x0}, {0x1e95,0x7a,0x331,0x0}, {0x1e96,0x68,0x331,0x0}, {0x1e97,0x74,0x308,0x0},
+    {0x1e98,0x77,0x30a,0x0}, {0x1e99,0x79,0x30a,0x0}, {0x1e9b,0x17f,0x307,0x0}, {0x1ea0,0x41,0x323,0x0},
+    {0x1ea1,0x61,0x323,0x0}, {0x1ea2,0x41,0x309,0x0}, {0x1ea3,0x61,0x309,0x0}, {0x1ea4,0x41,0x302,0x301},
+    {0x1ea5,0x61,0x302,0x301}, {0x1ea6,0x41,0x302,0x300}, {0x1ea7,0x61,0x302,0x300}, {0x1ea8,0x41,0x302,0x309},
+    {0x1ea9,0x61,0x302,0x309}, {0x1eaa,0x41,0x302,0x303}, {0x1eab,0x61,0x302,0x303}, {0x1eac,0x41,0x323,0x302},
+    {0x1ead,0x61,0x323,0x302}, {0x1eae,0x41,0x306,0x301}, {0x1eaf,0x61,0x306,0x301}, {0x1eb0,0x41,0x306,0x300},
+    {0x1eb1,0x61,0x306,0x300}, {0x1eb2,0x41,0x306,0x309}, {0x1eb3,0x61,0x306,0x309}, {0x1eb4,0x41,0x306,0x303},
+    {0x1eb5,0x61,0x306,0x303}, {0x1eb6,0x41,0x323,0x306}, {0x1eb7,0x61,0x323,0x306}, {0x1eb8,0x45,0x323,0x0},
+    {0x1eb9,0x65,0x323,0x0}, {0x1eba,0x45,0x309,0x0}, {0x1ebb,0x65,0x309,0x0}, {0x1ebc,0x45,0x303,0x0},
+    {0x1ebd,0x65,0x303,0x0}, {0x1ebe,0x45,0x302,0x301}, {0x1ebf,0x65,0x302,0x301}, {0x1ec0,0x45,0x302,0x300},
+    {0x1ec1,0x65,0x302,0x300}, {0x1ec2,0x45,0x302,0x309}, {0x1ec3,0x65,0x302,0x309}, {0x1ec4,0x45,0x302,0x303},
+    {0x1ec5,0x65,0x302,0x303}, {0x1ec6,0x45,0x323,0x302}, {0x1ec7,0x65,0x323,0x302}, {0x1ec8,0x49,0x309,0x0},
+    {0x1ec9,0x69,0x309,0x0}, {0x1eca,0x49,0x323,0x0}, {0x1ecb,0x69,0x323,0x0}, {0x1ecc,0x4f,0x323,0x0},
+    {0x1ecd,0x6f,0x323,0x0}, {0x1ece,0x4f,0x309,0x0}, {0x1ecf,0x6f,0x309,0x0}, {0x1ed0,0x4f,0x302,0x301},
+    {0x1ed1,0x6f,0x302,0x301}, {0x1ed2,0x4f,0x302,0x300}, {0x1ed3,0x6f,0x302,0x300}, {0x1ed4,0x4f,0x302,0x309},
+    {0x1ed5,0x6f,0x302,0x309}, {0x1ed6,0x4f,0x302,0x303}, {0x1ed7,0x6f,0x302,0x303}, {0x1ed8,0x4f,0x323,0x302},
+    {0x1ed9,0x6f,0x323,0x302}, {0x1eda,0x4f,0x31b,0x301}, {0x1edb,0x6f,0x31b,0x301}, {0x1edc,0x4f,0x31b,0x300},
+    {0x1edd,0x6f,0x31b,0x300}, {0x1ede,0x4f,0x31b,0x309}, {0x1edf,0x6f,0x31b,0x309}, {0x1ee0,0x4f,0x31b,0x303},
+    {0x1ee1,0x6f,0x31b,0x303}, {0x1ee2,0x4f,0x31b,0x323}, {0x1ee3,0x6f,0x31b,0x323}, {0x1ee4,0x55,0x323,0x0},
+    {0x1ee5,0x75,0x323,0x0}, {0x1ee6,0x55,0x309,0x0}, {0x1ee7,0x75,0x309,0x0}, {0x1ee8,0x55,0x31b,0x301},
+    {0x1ee9,0x75,0x31b,0x301}, {0x1eea,0x55,0x31b,0x300}, {0x1eeb,0x75,0x31b,0x300}, {0x1eec,0x55,0x31b,0x309},
+    {0x1eed,0x75,0x31b,0x309}, {0x1eee,0x55,0x31b,0x303}, {0x1eef,0x75,0x31b,0x303}, {0x1ef0,0x55,0x31b,0x323},
+    {0x1ef1,0x75,0x31b,0x323}, {0x1ef2,0x59,0x300,0x0}, {0x1ef3,0x79,0x300,0x0}, {0x1ef4,0x59,0x323,0x0},
+    {0x1ef5,0x79,0x323,0x0}, {0x1ef6,0x59,0x309,0x0}, {0x1ef7,0x79,0x309,0x0}, {0x1ef8,0x59,0x303,0x0},
+    {0x1ef9,0x79,0x303,0x0},
+};
+bool isCombiningMark(unsigned int cp) {
+    return (cp >= 0x0300 && cp <= 0x036f)
+           || (cp >= 0x0483 && cp <= 0x0489)
+           || (cp >= 0x1ab0 && cp <= 0x1aff)
+           || (cp >= 0x1dc0 && cp <= 0x1dff)
+           || (cp >= 0x20d0 && cp <= 0x20ff)
+           || (cp >= 0xfe20 && cp <= 0xfe2f);
+}
+// Lop ket hop chuan cua dau Latin/tieng Viet: cham/cedilla duoi
+// (220/202) dung truoc dau tren (230), horn (216) truoc ca hai;
+// dau phu khac mac dinh 230 nhu phan lon dau tren.
+int combiningClass(unsigned int cp) {
+    if (!isCombiningMark(cp)) return 0;
+    if (cp >= 0x0334 && cp <= 0x0338) return 1; // overlay
+    if (cp == 0x0321 || cp == 0x0322 || cp == 0x0327
+        || cp == 0x0328 || cp == 0x1dd0)
+        return 202;
+    if (cp == 0x031b) return 216; // horn tieng Viet
+    if ((cp >= 0x0316 && cp <= 0x0319)
+        || (cp >= 0x031c && cp <= 0x0320)
+        || (cp >= 0x0323 && cp <= 0x0326)
+        || (cp >= 0x0329 && cp <= 0x0333)
+        || cp == 0x0339 || cp == 0x033a || cp == 0x033c
+        || cp == 0x0347 || cp == 0x0348
+        || cp == 0x034d || cp == 0x034e
+        || cp == 0x0353 || cp == 0x0354 || cp == 0x0356
+        || (cp >= 0x1ab5 && cp <= 0x1aba) || cp == 0x1abd
+        || cp == 0x1abe || (cp >= 0x1abf && cp <= 0x1ac0)
+        || cp == 0x1ac3 || cp == 0x1ac4 || cp == 0x1aca
+        || cp == 0x1dc2 || cp == 0x1dca || cp == 0x1dcf
+        || cp == 0x1df9 || cp == 0x1dfd || cp == 0x1dff
+        || cp == 0x20e8 || (cp >= 0x20ec && cp <= 0x20ef)
+        || (cp >= 0xfe27 && cp <= 0xfe2d))
+        return 220;
+    if (cp == 0x0315 || cp == 0x031a || cp == 0x0358) return 232;
+    if (cp == 0x0345) return 240;
+    return 230;
+}
+juce::String slotNameKey(const juce::String& text) {
+    const auto norm = normalizedSlotName(text);
+    juce::String collapsed;
+    bool lastSpace = false;
+    for (int i = 0; i < norm.length(); ++i) {
+        const auto ch = norm[i];
+        if (ch == ' ') {
+            if (!lastSpace) collapsed += ch;
+            lastSpace = true;
+        } else {
+            collapsed += norm.substring(i, i + 1);
+            lastSpace = false;
+        }
+    }
+    std::vector<unsigned int> cps;
+    for (int i = 0; i < collapsed.length(); ++i) {
+        const auto cp = (unsigned int) collapsed[i];
+        const LatinDecomp* found = nullptr;
+        if ((cp >= 0x00c0 && cp <= 0x024f)
+            || (cp >= 0x1e00 && cp <= 0x1eff)) {
+            size_t lo = 0;
+            size_t hi = sizeof(kLatinDecomp) / sizeof(kLatinDecomp[0]);
+            while (lo < hi) {
+                const size_t mid = (lo + hi) / 2;
+                if (kLatinDecomp[mid].cp < cp) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo < sizeof(kLatinDecomp) / sizeof(kLatinDecomp[0])
+                && kLatinDecomp[lo].cp == cp)
+                found = &kLatinDecomp[lo];
+        }
+        if (found != nullptr) {
+            for (auto part : found->part)
+                if (part != 0) cps.push_back(part);
+        } else {
+            cps.push_back(cp);
+        }
+    }
+    // Sap xep on dinh dau to hop theo lop ket hop trong tung cum
+    // sau chu goc, khong vuot qua chu goc/khoang trang.
+    for (size_t i = 1; i < cps.size(); ++i) {
+        if (!isCombiningMark(cps[i])) continue;
+        size_t j = i;
+        while (j > 0 && isCombiningMark(cps[j - 1])
+               && combiningClass(cps[j - 1]) > combiningClass(cps[j])) {
+            std::swap(cps[j - 1], cps[j]);
+            --j;
+        }
+    }
+    juce::String out;
+    for (auto cp : cps)
+        out += juce::String::charToString((juce::juce_wchar) cp);
+    return out;
+}
+// Ten o chua dau to hop mo coi dau ten/sau khoang trang (vong P,
+// dong bo AudioTypes/Capture/Menu P): khong co chu goc de bam,
+// hien nhu rong/dau cham vong ma chon duoc; tieng Viet decomposed
+// sau chu goc van hop le.
+bool slotNameHasOrphanCombining(const juce::String& text) {
+    const auto norm = normalizedSlotName(text);
+    for (int i = 0; i < norm.length(); ++i) {
+        if (!isCombiningMark((unsigned int) norm[i])) continue;
+        if (i == 0 || norm[i - 1] == ' ' || norm[i - 1] == '\t')
+            return true;
+    }
+    return false;
+}
 bool hasField(const juce::var& g, const juce::String& k) {
     auto* dyn = g.getDynamicObject();
     return dyn != nullptr && dyn->hasProperty(k);
@@ -1107,6 +1584,7 @@ bool validateSlotEntry(const juce::var& s, int i, juce::String* error) {
     if (!name.isString() || name.toString().length() > 1024
         || normalizedSlotName(name.toString()).isEmpty()
         || normalizedSlotName(name.toString()).length() > 64
+        || slotNameHasOrphanCombining(name.toString())
         || hasControlChars(name.toString()))
         return fail(slotLabel + juce::String::fromUTF8(" thiếu tên hợp lệ"));
     auto snap = s.getProperty("snapshot", juce::var());
@@ -1466,6 +1944,26 @@ std::map<juce::String, juce::String> legacyCfgKv(const juce::String& text) {
     }
     return kv;
 }
+// Format vo hinh/VS/noncharacter moi mat phang (mien vong O):
+// trong so legacy thi bo qua, trong ten/id hasControlChars chan.
+bool isFormatCodePoint(unsigned int cp) {
+    return cp == 0x00ad || cp == 0x034f || cp == 0x061c
+           || cp == 0x115f || cp == 0x1160
+           || cp == 0x17b4 || cp == 0x17b5
+           || (cp >= 0x180b && cp <= 0x180f)
+           || (cp >= 0x200b && cp <= 0x200f)
+           || (cp >= 0x2028 && cp <= 0x202e)
+           || (cp >= 0x2060 && cp <= 0x206f)
+           || cp == 0x2800 || cp == 0x3164
+           || (cp >= 0xfe00 && cp <= 0xfe0f) || cp == 0xfeff
+           || cp == 0xffa0 || (cp >= 0xfff0 && cp <= 0xfffc)
+           || (cp >= 0xfdd0 && cp <= 0xfdef)
+           || (cp & 0xfffe) == 0xfffe
+           || (cp >= 0x1bca0 && cp <= 0x1bca3)
+           || (cp >= 0x1d173 && cp <= 0x1d17a)
+           || cp == 0xe0001 || (cp >= 0xe0020 && cp <= 0xe00ff)
+           || (cp >= 0xe0100 && cp <= 0xe01ef);
+}
 // Parse so tron chuoi nhu SettingsStore::legacyParseNum: "--1",
 // "1abc", "1.2.3", "NaN", "Infinity" bi tu choi, khong lay tien to.
 bool legacyCfgParseNum(const juce::String& text, double& value) {
@@ -1484,22 +1982,32 @@ bool legacyCfgParseNum(const juce::String& text, double& value) {
     const auto trimmed = cleaned.trim();
     if (trimmed.length() > 64) return false;
     auto t = trimmed.replace(",", ".");
-    // Bo format vo hinh/VS con sot khoi so (hasControlChars chan o
-    // ten/id, o so thi bo qua nhu Stage5 N): quet codepoint BMP.
+    // Bo format vo hinh/VS/noncharacter con sot khoi so
+    // (hasControlChars chan o ten/id, o so thi bo qua): vong O
+    // quet codepoint UTF-8 that ke ca astral (tag/VS U+E00xx/
+    // U+E01xx dan tu tai lieu), khong chi BMP nhu vong N. Chuoi
+    // JUCE hop le nen giai ma thang, byte la giu nguyen de vong
+    // quet so duoi chan.
     {
+        const auto utf8 = t.toUTF8();
+        const auto* p = (const unsigned char*) utf8.getAddress();
+        const size_t n = utf8.sizeInBytes() - 1;
         juce::String kept;
-        for (int k = 0; k < t.length(); ++k) {
-            const auto ch = t[k];
-            if (ch == 0x00ad || ch == 0x034f || ch == 0x061c
-                || ch == 0x17b4 || ch == 0x17b5 || ch == 0x180e
-                || (ch >= 0x200b && ch <= 0x200f)
-                || (ch >= 0x202a && ch <= 0x202e)
-                || ch == 0x2060 || (ch >= 0x2066 && ch <= 0x206f)
-                || ch == 0x2800 || ch == 0x3164 || ch == 0xfeff
-                || (ch >= 0xfe00 && ch <= 0xfe0f) || ch == 0xffa0
-                || (ch >= 0xfff9 && ch <= 0xfffb))
-                continue;
-            kept += juce::String::charToString(ch);
+        for (size_t i = 0; i < n;) {
+            const unsigned char c = p[i];
+            unsigned int cp = c;
+            size_t len = 1;
+            if ((c & 0xe0) == 0xc0) { cp = c & 0x1f; len = 2; }
+            else if ((c & 0xf0) == 0xe0) { cp = c & 0x0f; len = 3; }
+            else if ((c & 0xf8) == 0xf0) { cp = c & 0x07; len = 4; }
+            if (i + len > n) {
+                kept += juce::String::fromUTF8(p + i, (int) (n - i));
+                break;
+            }
+            for (size_t k = 1; k < len; ++k)
+                cp = (cp << 6) | (p[i + k] & 0x3f);
+            if (!isFormatCodePoint(cp)) appendCodePointUtf8(kept, cp);
+            i += len;
         }
         t = kept;
     }
@@ -1538,8 +2046,12 @@ bool legacyCfgUsable(const std::map<juce::String, juce::String>& kv,
                      const char* key, juce::String& out) {
     auto it = kv.find(key);
     if (it == kv.end() || it->second.length() > 1024) return false;
-    out = it->second.trim();
-    return normalizedSlotName(out).isNotEmpty()
+    // Vong O: khoang trang Unicode o bien/trong gia tri chuan hoa
+    // ve dau cach thuong + trim that, placeholder "(...)" sau
+    // NBSP khong lot, id/friendly khong giu NBSP o bien lam Main
+    // lookup khong ra.
+    out = normalizedSlotName(it->second);
+    return out.isNotEmpty()
            && !out.startsWithChar('(')
            && out.length() <= 256 && !hasControlChars(out);
 }
@@ -1553,9 +2065,10 @@ bool ConfigSnapshotStore::validate(const juce::var& root, juce::String* error) {
         auto s = (*slots.getArray())[(size_t)i];
         if (s.isVoid() || s.isUndefined()) continue;
         if (!validateSlotEntry(s, i, error)) return false;
-        // Vong N: trung ten so tren ban chuan hoa khoang trang
-        // Unicode, "Dan cuoi" NBSP khong gia mao ten dau cach thuong.
-        const auto nm = normalizedSlotName(
+        // Vong N/O: trung ten so tren khoa chuan hoa khoang trang
+        // Unicode + gom khoang trang lien tiep, "Dan cuoi" NBSP
+        // hay hai dau cach khong gia mao ten dau cach thuong.
+        const auto nm = slotNameKey(
             s.getProperty("name", "").toString());
         for (auto& seen : names)
             if (seen.equalsIgnoreCase(nm)) {
@@ -1618,7 +2131,7 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
     bool driverKnown = false;
     auto driverIt = kv.find("Driver");
     if (driverIt != kv.end()) {
-        const auto d = driverIt->second.trim();
+        const auto d = normalizedSlotName(driverIt->second);
         if (d.equalsIgnoreCase("WinMM")) { backend = 1; driverKnown = true; }
         else if (d.equalsIgnoreCase("WASAPI")) {
             backend = (baseBackend == 2 || baseBackend == 3) ? baseBackend : 2;
@@ -1707,7 +2220,9 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
         auto it = kv.find("In" + juce::String(c + 1) + "Cal");
         // Khoa co mat nhung gia tri rong = chua khai, giu nen/Cal
         // chung nhu Cal rong; chi gia tri co noi dung ma hong moi ve 0.
-        if (it == kv.end() || it->second.trim().isEmpty()) continue;
+        if (it == kv.end()
+            || normalizedSlotName(it->second).isEmpty())
+            continue;
         double v = 0;
         dev->setProperty("calOffsetCh" + juce::String(c),
                          legacyCfgParseNum(it->second, v)
@@ -1804,7 +2319,11 @@ ConfigSnapshotStore::Document ConfigSnapshotStore::load() const {
         juce::String slotError;
         bool ok = validateSlotEntry(s, i, &slotError);
         if (ok) {
-            const auto nm = s.getProperty("name", "").toString().trim();
+            // Vong O: load cuu o dung cung khoa trung ten voi
+            // validate(), khong cuu hai o trung khoa roi lan luu
+            // sau validate ca root that bai.
+            const auto nm = slotNameKey(
+                s.getProperty("name", "").toString());
             for (auto& seen : names)
                 if (seen.equalsIgnoreCase(nm)) {
                     ok = false;
@@ -2932,8 +3451,13 @@ bool configSnapshotSelfTest(juce::String& log) {
                           juce::String::fromUTF8("Mic\xef\xb8\x8fGia"));
         check(juce::String::fromUTF8("variation selector trong friendlyIn bị từ chối"),
               !store.saveSlot(4, "VsAn", vs, &error));
+        // Vong O sua ca kiem vong N: sau cac lan file hong root da
+        // reset, phai luu ten goc truoc thi ten NBSP moi trung that.
+        check(juce::String::fromUTF8("lưu tên ô gốc trước ca trùng khoảng trắng"),
+              store.saveSlot(4, juce::String::fromUTF8("Dàn cưới"),
+                             sampleSnapshot("dup-base", 0), &error));
         check(juce::String::fromUTF8("tên ô trùng khoảng trắng Unicode bị từ chối"),
-              !store.saveSlot(4, juce::String::fromUTF8("Dàn\xc2\xa0cưới"),
+              !store.saveSlot(5, juce::String::fromUTF8("Dàn\xc2\xa0cưới"),
                               sampleSnapshot("dup-in", 0), &error));
         juce::var legacyN;
         check(juce::String::fromUTF8("cfg legacy Cal dấu trừ Unicode áp đúng"),
@@ -2943,6 +3467,54 @@ bool configSnapshotSelfTest(juce::String& log) {
                   legacyN, &error)
                   && (double) legacyN.getProperty("device", juce::var())
                              .getProperty("calOffsetCh0", 999.0) == -2.5);
+    }
+    {   // Vong O: format Menu O bi tu choi, trung ten hai dau
+        // cach/dau to hop dung dau bi chan, so legacy tag astral
+        // parse dung.
+        auto fmtO = sampleSnapshot("fmt-o", 0);
+        fmtO.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic\xe1\x85\x9fGia"));
+        check(juce::String::fromUTF8("hangul filler U+115F trong friendlyIn bị từ chối"),
+              !store.saveSlot(4, "FormatO", fmtO, &error));
+        check(juce::String::fromUTF8("tên ô trùng hai dấu cách bị từ chối"),
+              !store.saveSlot(5, juce::String::fromUTF8("Dàn  cưới"),
+                              sampleSnapshot("dup-o", 0), &error));
+        check(juce::String::fromUTF8("tên ô bắt đầu dấu tổ hợp bị từ chối"),
+              !store.saveSlot(4, juce::String::fromUTF8("\xcc\x80Dàn"),
+                              sampleSnapshot("comb-o", 0), &error));
+        juce::var legacyO;
+        check(juce::String::fromUTF8("cfg legacy Cal tag astral áp đúng"),
+              ConfigSnapshotStore::importLegacyCfgV0630(
+                  sampleSnapshot("legacy-o", 0),
+                  juce::String::fromUTF8("In1Cal=2\xf3\xa0\x81\xa1,5\n"),
+                  legacyO, &error)
+                  && (double) legacyO.getProperty("device", juce::var())
+                             .getProperty("calOffsetCh0", 999.0) == 2.5);
+    }
+    {   // Vong P: toan tu vo hinh U+2061 bi tu choi, dau to hop
+        // mo coi sau khoang trang bi chan, ten precomposed trung
+        // decomposed, so legacy toan tu vo hinh parse dung.
+        auto fmtP = sampleSnapshot("fmt-p", 0);
+        fmtP.getProperty("device", juce::var()).getDynamicObject()
+            ->setProperty("friendlyIn",
+                          juce::String::fromUTF8("Mic\xe2\x81\xa1Gia"));
+        check(juce::String::fromUTF8("toán tử vô hình U+2061 trong friendlyIn bị từ chối"),
+              !store.saveSlot(4, "FormatP", fmtP, &error));
+        check(juce::String::fromUTF8("tên ô dấu tổ hợp mồ côi sau khoảng trắng bị từ chối"),
+              !store.saveSlot(4, juce::String::fromUTF8("Dan \xcc\x80" "cuoi"),
+                              sampleSnapshot("comb-p", 0), &error));
+        check(juce::String::fromUTF8("tên ô decomposed trùng precomposed bị từ chối"),
+              !store.saveSlot(5, juce::String::fromUTF8("Da\xcc\x80n cu\xcc\x9bo\xcc\x9b\xcc\x81i"),
+                              sampleSnapshot("dup-p", 0), &error));
+        juce::var legacyP;
+        check(juce::String::fromUTF8("cfg legacy Cal toán tử vô hình áp đúng"),
+              ConfigSnapshotStore::importLegacyCfgV0630(
+                  sampleSnapshot("legacy-p", 0),
+                  juce::String::fromUTF8("In1Cal=2\xe2\x81\xa1,5\n"),
+                  legacyP, &error)
+                  && (double) legacyP.getProperty("device", juce::var())
+                             .getProperty("calOffsetCh0", 999.0) == 2.5);
     }
     dir.deleteRecursively();
     log += allOk ? "SELFTEST PASS config-snapshot\n" : "SELFTEST FAIL config-snapshot\n";

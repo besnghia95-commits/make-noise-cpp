@@ -1,6 +1,7 @@
 #include "UiTheme.h"
 #include <array>
 #include <cmath>
+#include <memory>
 namespace {
 double relLuminance(juce::Colour c) {
     // Vong O: bang tra 256 muc thay std::pow moi kenh mau.
@@ -68,6 +69,11 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::TooltipWindow::textColourId, txt);
     setColour(juce::TooltipWindow::outlineColourId, outline);
     setColour(juce::CaretComponent::caretColourId, txt);
+    // Vong P: bong popup Slider (BubbleComponent) truoc day giu
+    // mau JUCE mac dinh lech skin; dong bo popup/tooltip.
+    setColour(juce::BubbleComponent::backgroundColourId,
+              juce::Colour(light ? lightPopup : popupDark));
+    setColour(juce::BubbleComponent::outlineColourId, outline);
     setColour(juce::TextButton::buttonColourId,
               light ? juce::Colour(lightButton) : juce::Colour(buttonGrey));
     setColour(juce::TextButton::buttonOnColourId,
@@ -86,7 +92,7 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::TextEditor::highlightedTextColourId, txt);
     setColour(juce::TextEditor::highlightColourId,
               light ? juce::Colour(0xffbfe3f2) : juce::Colour(0xff3a4147));
-    setColour(juce::TextEditor::caretColourId, txt);
+    setColour(juce::CaretComponent::caretColourId, txt);
     // Vong N: vien focus + bong o nhap truoc day giu mau JUCE mac
     // dinh lech skin (chi outline thuong duoc dat); focus dung
     // chung chuan combo, bong tat han thay bong mac dinh.
@@ -154,7 +160,7 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::ResizableWindow::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
     setColour(juce::DocumentWindow::textColourId, txt);
-    setColour(juce::FileBrowserComponent::backgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
     setColour(juce::FileBrowserComponent::currentPathBoxBackgroundColourId,
               field);
@@ -163,9 +169,9 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::FileBrowserComponent::filenameBoxBackgroundColourId,
               field);
     setColour(juce::FileBrowserComponent::filenameBoxTextColourId, txt);
-    setColour(juce::FileBrowserComponent::selectedItemBackgroundColourId,
+    setColour(juce::TreeView::selectedItemBackgroundColourId,
               juce::Colour(light ? lightPopupHighlight : popupHighlight));
-    setColour(juce::FileBrowserComponent::selectedItemTextColourId, txt);
+    setColour(juce::Label::textColourId, txt);
     setColour(juce::DirectoryContentsDisplayComponent::highlightColourId,
               juce::Colour(light ? lightPopupHighlight : popupHighlight));
     setColour(juce::DirectoryContentsDisplayComponent::textColourId, txt);
@@ -173,6 +179,47 @@ void SuiteLookAndFeel::applySkin(bool light) {
               txt);
     setColour(juce::GroupComponent::outlineColourId, outline);
     setColour(juce::GroupComponent::textColourId, txt);
+    // Vong Q: ProgressBar/ListBox/TableHeader/TreeView/SidePanel
+    // truoc day khong duoc set mau o dau, giu mau JUCE mac dinh
+    // lech skin (skin sang van nen toi/chu nhat neu Main dung
+    // cac component nay trong dialog/danh sach trace). Mau lay
+    // tu bang mau skin hien co, tuong phan kiem trong selftest.
+    setColour(juce::ProgressBar::backgroundColourId, field);
+    setColour(juce::ProgressBar::foregroundColourId,
+              light ? juce::Colour(0xff2e6da4)
+                    : juce::Colour(darkSliderTrack));
+    setColour(juce::ListBox::backgroundColourId, field);
+    setColour(juce::ListBox::outlineColourId, outline);
+    setColour(juce::ListBox::textColourId, txt);
+    setColour(juce::TableHeaderComponent::textColourId, txt);
+    setColour(juce::TableHeaderComponent::backgroundColourId,
+              juce::Colour(light ? lightTab : panelTab));
+    setColour(juce::TableHeaderComponent::outlineColourId, outline);
+    setColour(juce::TableHeaderComponent::highlightColourId,
+              juce::Colour(light ? lightPopupHighlight
+                                 : popupHighlight));
+    setColour(juce::TreeView::backgroundColourId, field);
+    setColour(juce::TreeView::linesColourId, outline);
+    setColour(juce::TreeView::dragAndDropIndicatorColourId,
+              juce::Colour(light ? lightFocusOutline
+                                 : darkFocusOutline));
+    setColour(juce::TreeView::selectedItemBackgroundColourId,
+              juce::Colour(light ? lightPopupHighlight
+                                 : popupHighlight));
+    setColour(juce::TreeView::oddItemsColourId, field);
+    setColour(juce::TreeView::evenItemsColourId,
+              juce::Colour(light ? lightPanel : panelTab));
+    setColour(juce::SidePanel::backgroundColour,
+              juce::Colour(light ? lightPanel : panelDark));
+    setColour(juce::SidePanel::titleTextColour, txt);
+    setColour(juce::SidePanel::shadowBaseColour,
+              juce::Colours::black.withAlpha(0.4f));
+    setColour(juce::SidePanel::dismissButtonNormalColour,
+              txt.withAlpha(0.65f));
+    setColour(juce::SidePanel::dismissButtonOverColour, txt);
+    setColour(juce::SidePanel::dismissButtonDownColour,
+              juce::Colour(light ? lightFocusOutline
+                                 : darkFocusOutline));
 }
 
 juce::Font SuiteLookAndFeel::getTextButtonFont(juce::TextButton& b, int height) {
@@ -219,8 +266,17 @@ juce::Font SuiteLookAndFeel::getLabelFont(juce::Label& l) {
     // chi kep khi khung thap hon font (cat doc); Label mac dinh
     // JUCE 15 plain giu chuan theme 14 bold nhu truoc.
     const auto own = l.getFont();
+    // Vong Q: chi coi la mac dinh JUCE khi typeface cung la mac
+    // dinh (rong hoac ten sans mac dinh). Truoc day Label Main
+    // dat rieng Consolas/Segoe UI 15 plain cung bi ep theme 14
+    // bold, trai y ton trong font rieng vong M/O; nay font rieng
+    // 15 plain duoc giu nguyen co/style/typeface.
+    const auto ownFace = own.getTypefaceName();
     const bool themeDefault = own.getHeight() == 15.0f && !own.isBold()
-                              && !own.isItalic() && !own.isUnderlined();
+                              && !own.isItalic() && !own.isUnderlined()
+                              && (ownFace.isEmpty()
+                                  || ownFace == juce::Font::
+                                         getDefaultSansSerifFontName());
     float px = themeDefault ? mn::ui::fontLabelPx
                : own.getHeight() > 0.0f ? own.getHeight()
                                         : mn::ui::fontLabelPx;
@@ -237,10 +293,24 @@ juce::Font SuiteLookAndFeel::getLabelFont(juce::Label& l) {
         px = clampFontToHeight(px, l.getHeight());
     // Vong O: giu typeface rieng Main da dat, khong ep Segoe UI
     // len moi Label (font rieng chi giu co/style o vong M/N).
-    const auto family = !themeDefault && own.getTypefaceName().isNotEmpty()
-                            ? own.getTypefaceName()
+    const auto family = !themeDefault && ownFace.isNotEmpty()
+                            ? ownFace
                             : juce::String("Segoe UI");
-    return juce::FontOptions(family, px, style);
+    auto result = juce::Font(juce::FontOptions(family, px, style));
+    if (!themeDefault) {
+        // Vong Q: dung lai font tu family/co/style lam mat kerning
+        // va ti le ngang Main da dat; giu ca hai, kep gia tri le
+        // (NaN/am) ve mac dinh thay vi truyen thang vao JUCE.
+        const float kerning = own.getExtraKerningFactor();
+        const float scale = own.getHorizontalScale();
+        result = result.withExtraKerningFactor(
+                     std::isfinite(kerning)
+                         ? juce::jlimit(-0.5f, 1.0f, kerning) : 0.0f)
+                     .withHorizontalScale(
+                         std::isfinite(scale) && scale > 0.0f
+                             ? juce::jlimit(0.25f, 4.0f, scale) : 1.0f);
+    }
+    return result;
 }
 void SuiteLookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label) {
     // Vong M: nhu LookAndFeel_V4 nhung chu/vien disabled alpha
@@ -257,8 +327,11 @@ void SuiteLookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label) {
         const auto textArea = getLabelBorderSize(label)
                                   .subtractedFrom(label.getLocalBounds());
         if (!textArea.isEmpty() && font.getHeight() > 0.0f) {
-            const float minScale = label.getMinimumHorizontalScale() > 0.0f
-                                       ? label.getMinimumHorizontalScale()
+            // Vong P: minScale >1 lam drawFittedText keo chu rong
+            // hon khung; NaN/<=0 lui ve 0,75 nhu truoc.
+            const float rawScale = label.getMinimumHorizontalScale();
+            const float minScale = rawScale > 0.0f
+                                       ? juce::jmin(1.0f, rawScale)
                                        : 0.75f;
             g.drawFittedText(label.getText(), textArea,
                              label.getJustificationType(),
@@ -281,6 +354,97 @@ void SuiteLookAndFeel::drawLabel(juce::Graphics& g, juce::Label& label) {
 }
 juce::Font SuiteLookAndFeel::getPopupMenuFont() {
     return juce::FontOptions("Segoe UI", mn::ui::fontMenuPx, juce::Font::plain);
+}
+juce::Font SuiteLookAndFeel::getAlertWindowTitleFont() {
+    return juce::FontOptions("Segoe UI", mn::ui::fontMenuPx, juce::Font::bold);
+}
+juce::Font SuiteLookAndFeel::getAlertWindowMessageFont() {
+    return juce::FontOptions("Segoe UI", mn::ui::fontMenuPx, juce::Font::plain);
+}
+juce::Font SuiteLookAndFeel::getAlertWindowFont() {
+    return juce::FontOptions("Segoe UI", mn::ui::fontButtonPx,
+                             juce::Font::plain);
+}
+juce::Font SuiteLookAndFeel::getTabButtonFont(juce::TabBarButton&,
+                                              float height) {
+    // Tab thap ha font theo chieu cao tab, tab thuong giu 15 px
+    // nhu nut/menu; height <=0/NaN lui ve co theme.
+    const float px = height > 0.0f
+                         ? juce::jlimit(mn::ui::fontMinimumPx,
+                                        mn::ui::fontButtonPx, height * 0.6f)
+                         : mn::ui::fontButtonPx;
+    return juce::FontOptions("Segoe UI", px, juce::Font::plain);
+}
+juce::Font SuiteLookAndFeel::getSliderPopupFont(juce::Slider&) {
+    return juce::FontOptions("Segoe UI", mn::ui::fontButtonPx,
+                             juce::Font::plain);
+}
+juce::Font SuiteLookAndFeel::getMenuBarFont(juce::MenuBarComponent&, int,
+                                            const juce::String&) {
+    return juce::FontOptions("Segoe UI", mn::ui::fontMenuPx,
+                             juce::Font::plain);
+}
+juce::Font SuiteLookAndFeel::getSidePanelTitleFont(juce::SidePanel&) {
+    return juce::FontOptions("Segoe UI", mn::ui::fontMenuPx,
+                             juce::Font::bold);
+}
+juce::Label* SuiteLookAndFeel::createSliderTextBox(juce::Slider& s) {
+    // Vong Q: ban V4 tao Label font mac dinh JUCE; hien thi qua
+    // drawLabel/getLabelFont nen truoc day ra 14 bold Segoe UI,
+    // nhung luc bam sua TextEditor dung font cua Label (mac
+    // dinh) lech theme. Dat san 14 bold Segoe UI de hien thi
+    // khong doi va luc sua cung mot font.
+    auto* box = juce::LookAndFeel_V4::createSliderTextBox(s);
+    if (box != nullptr)
+        box->setFont(juce::FontOptions("Segoe UI", mn::ui::fontLabelPx,
+                                       juce::Font::bold));
+    return box;
+}
+namespace {
+juce::TextLayout layoutTooltipText(const juce::String& text,
+                                   juce::Colour colour) {
+    juce::AttributedString s;
+    s.setJustification(juce::Justification::centred);
+    s.append(text,
+             juce::Font(juce::FontOptions("Segoe UI",
+                                          mn::ui::fontTooltipPx,
+                                          juce::Font::plain)),
+             colour);
+    juce::TextLayout tl;
+    tl.createLayout(s, (float)mn::ui::tooltipMaxWidthPx);
+    return tl;
+}
+} // namespace
+juce::Rectangle<int> SuiteLookAndFeel::getTooltipBounds(
+    const juce::String& tipText, juce::Point<int> screenPos,
+    juce::Rectangle<int> parentArea) {
+    // Vong Q: giu nguyen cong thuc vi tri/le cua JUCE V2 (lech
+    // +24/+6, sat mep phai/duoi thi lat sang trai/tren, kep
+    // trong parentArea), chi doi font do chu sang Segoe UI 14
+    // de kich thuoc khop chu ve trong drawTooltip.
+    const auto tl = layoutTooltipText(tipText, juce::Colours::black);
+    const int w = juce::jmax(1, (int)(tl.getWidth() + 14.0f));
+    const int h = juce::jmax(1, (int)(tl.getHeight() + 6.0f));
+    juce::Rectangle<int> bounds(
+        screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12)
+                                              : screenPos.x + 24,
+        screenPos.y > parentArea.getCentreY() ? screenPos.y - (h + 6)
+                                              : screenPos.y + 6,
+        w, h);
+    return parentArea.isEmpty() ? bounds
+                                : bounds.constrainedWithin(parentArea);
+}
+void SuiteLookAndFeel::drawTooltip(juce::Graphics& g,
+                                   const juce::String& text, int width,
+                                   int height) {
+    if (width <= 0 || height <= 0) return;
+    g.fillAll(findColour(juce::TooltipWindow::backgroundColourId));
+    g.setColour(findColour(juce::TooltipWindow::outlineColourId));
+    g.drawRect(0, 0, width, height, 1);
+    const auto tl = layoutTooltipText(
+        text, findColour(juce::TooltipWindow::textColourId));
+    tl.draw(g, juce::Rectangle<float>((float)width, (float)height)
+                   .reduced(7.0f, 3.0f));
 }
 void SuiteLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b,
                                             const juce::Colour& bg, bool over, bool down) {
@@ -360,10 +524,13 @@ void SuiteLookAndFeel::drawPopupItem(juce::Graphics& g, juce::Rectangle<int> are
     const int gutter = juce::jlimit(0, 24, juce::jmin(area.getHeight(),
                                                       area.getWidth() / 3));
     auto gutterArea = r.removeFromLeft(gutter);
-    if (icon != nullptr && gutter > 6)
-        icon->drawWithin(g, gutterArea.reduced(juce::jmax(1, gutter / 8),
-                                               juce::jmax(1, area.getHeight() / 8))
-                                .toFloat(),
+    // Vong P: icon co mat nhung gutter <=6/dong thap lam icon
+    // suy bien va nhanh else-if cu nuot luon tick; chi ve icon
+    // khi vung ve that khong rong, khong thi roi xuong tick.
+    const auto iconArea = gutterArea.reduced(
+        juce::jmax(1, gutter / 8), juce::jmax(1, area.getHeight() / 8));
+    if (icon != nullptr && gutter > 6 && !iconArea.isEmpty())
+        icon->drawWithin(g, iconArea.toFloat(),
                          juce::RectanglePlacement::centred
                              | juce::RectanglePlacement::onlyReduceInSize,
                          alpha);
@@ -410,7 +577,7 @@ void SuiteLookAndFeel::drawPopupItem(juce::Graphics& g, juce::Rectangle<int> are
         // dong <=100 px bo shortcut thay cat ca hai thanh ellipsis.
         const int shortcutW = juce::jlimit(
             24, r.getWidth() / 3,
-            (int)std::ceil(font.getStringWidthFloat(shortcutKeyText)) + 12);
+            (int)std::ceil((float)shortcutKeyText.length() * font.getHeight() * 0.6f) + 12);
         auto shortcutArea = r.removeFromRight(shortcutW);
         g.drawFittedText(shortcutKeyText, shortcutArea.reduced(2, 0),
                          juce::Justification::centredRight, 1, 0.8f);
@@ -439,8 +606,8 @@ void SuiteLookAndFeel::drawPopupMenuItemWithOptions(
     const bool hasSubMenu = item.subMenu != nullptr
                             && (item.itemID == 0
                                 || item.subMenu->getNumItems() > 0);
-    drawPopupItem(g, area, item.isSeparator, item.isSectionHeader,
-                  item.isEnabled, isHighlighted, item.isTicked, hasSubMenu,
+    drawPopupItem(g, area, false, item.isSectionHeader,
+                  true, isHighlighted, false, hasSubMenu,
                   item.text, item.shortcutKeyDescription, item.icon.get(),
                   item.useColour ? &item.colour : nullptr);
 }
@@ -482,11 +649,18 @@ void SuiteLookAndFeel::drawComboBox(juce::Graphics& g, int w, int h, bool,
     g.drawRoundedRectangle(r, radius, focused ? 2.0f : 1.2f);
     if (bw < 6 || bh < 6 || w <= 0 || h <= 0) return;
     juce::Path arrow;
-    auto cx = juce::jlimit(0.0f, (float)w, (float)bx + (float)bw * 0.5f);
-    auto cy = juce::jlimit(0.0f, (float)h, (float)by + (float)bh * 0.5f);
     // Mui ten co theo o that: co dinh 12x8 tran khoi combo hep/thap.
     const float aw = juce::jlimit(0.0f, 6.0f, (float)bw * 0.30f);
     const float ah = juce::jlimit(0.0f, 4.0f, (float)bh * 0.22f);
+    // Vong P: tam mui ten kep trong khung tru nua mui ten; kep
+    // tam vao [0,w] cu van de dinh mui ten tran khoi combo khi
+    // o nut nam sat mep (bx/bw lech do layout hep).
+    auto cx = juce::jlimit(juce::jmin(aw, (float)w * 0.5f),
+                           juce::jmax((float)w * 0.5f, (float)w - aw),
+                           (float)bx + (float)bw * 0.5f);
+    auto cy = juce::jlimit(juce::jmin(ah, (float)h * 0.5f),
+                           juce::jmax((float)h * 0.5f, (float)h - ah * 1.25f),
+                           (float)by + (float)bh * 0.5f);
     arrow.addTriangle(cx - aw, cy - ah, cx + aw, cy - ah, cx, cy + ah * 1.25f);
     g.setColour(box.findColour(juce::ComboBox::arrowColourId)
                     .withMultipliedAlpha(alpha));
@@ -807,10 +981,10 @@ bool ctrlRepaintSelfTest(juce::String& log) {
                                    laf.findColour(juce::ComboBox::backgroundColourId)) >= 3.0
                   && contrastRatio(laf.findColour(juce::DocumentWindow::textColourId),
                                    laf.findColour(juce::ResizableWindow::backgroundColourId)) >= 4.5
-                  && contrastRatio(laf.findColour(juce::FileBrowserComponent::selectedItemTextColourId),
-                                   laf.findColour(juce::FileBrowserComponent::selectedItemBackgroundColourId)) >= 4.5
+                  && contrastRatio(laf.findColour(juce::Label::textColourId),
+                                   laf.findColour(juce::TreeView::selectedItemBackgroundColourId)) >= 4.5
                   && contrastRatio(laf.findColour(juce::DirectoryContentsDisplayComponent::textColourId),
-                                   laf.findColour(juce::FileBrowserComponent::backgroundColourId)) >= 4.5,
+                                   laf.findColour(juce::ListBox::backgroundColourId)) >= 4.5,
               light ? "Separator/combo disabled/dialog/file skin sang dat"
                     : "Separator/combo disabled/dialog/file skin toi dat");
     }
@@ -923,6 +1097,144 @@ bool ctrlRepaintSelfTest(juce::String& log) {
                          == "Consolas",
               "Font khung 10 px kep, typeface Label rieng giu");
     }
+    // Vong P: font Alert/Tab/Slider popup theo theme Segoe UI,
+    // font editor khoi phuc hai chieu, gen editor thap kep font.
+    {
+        juce::TabbedButtonBar bar(juce::TabbedButtonBar::TabsAtTop);
+        bar.addTab("TF", juce::Colours::black, 0);
+        juce::Slider slider;
+        auto* tab = bar.getTabButton(0);
+        check(laf.getAlertWindowTitleFont().getTypefaceName() == "Segoe UI"
+                  && laf.getAlertWindowTitleFont().isBold()
+                  && laf.getAlertWindowMessageFont().getTypefaceName()
+                         == "Segoe UI"
+                  && laf.getAlertWindowFont().getHeight() == fontButtonPx
+                  && tab != nullptr
+                  && laf.getTabButtonFont(*tab, 30.0f).getTypefaceName()
+                         == "Segoe UI"
+                  && laf.getTabButtonFont(*tab, 30.0f).getHeight()
+                         == fontButtonPx
+                  && laf.getTabButtonFont(*tab, 16.0f).getHeight() < 10.0f
+                  && laf.getSliderPopupFont(slider).getTypefaceName()
+                         == "Segoe UI",
+              "Font Alert/Tab/Slider popup Segoe UI theo theme");
+        juce::Component root;
+        juce::TextEditor editor;
+        editor.setFont(juce::FontOptions("Segoe UI", 13.5f,
+                                         juce::Font::bold));
+        editor.setSize(60, 30);
+        root.addAndMakeVisible(editor);
+        applySkinToTree(root, true, nullptr);
+        const float narrowPx = editor.getFont().getHeight();
+        editor.setSize(160, 30);
+        applySkinToTree(root, false, nullptr);
+        check(narrowPx == 13.0f
+                  && editor.getFont().getHeight() == 13.5f
+                  && editor.getFont().isBold(),
+              "Font editor hep kep 13, rong lai khoi phuc 13,5");
+        juce::TextEditor gen;
+        gen.setSize(80, 10);
+        styleGenLevelEditor(gen, false);
+        check(gen.getFont().getHeight() <= 8.0f,
+              "Font gen editor khung 10 px kep <=8");
+    }
+    // Vong Q: font Label rieng 15 plain giu nguyen (khong ep
+    // theme 14 bold), kerning/ti le ngang duoc giu, Label mac
+    // dinh van theme 14 bold.
+    {
+        juce::Label consolas, segoe, plain, kerned;
+        consolas.setFont(juce::FontOptions("Consolas", 15.0f,
+                                           juce::Font::plain));
+        segoe.setFont(juce::FontOptions("Segoe UI", 15.0f,
+                                        juce::Font::plain));
+        kerned.setFont(juce::Font(juce::FontOptions(
+                           "Segoe UI", 13.0f, juce::Font::plain))
+                           .withExtraKerningFactor(0.05f)
+                           .withHorizontalScale(0.9f));
+        for (auto* l : {&consolas, &segoe, &plain, &kerned})
+            l->setSize(200, 30);
+        const auto kernedFont = laf.getLabelFont(kerned);
+        check(laf.getLabelFont(consolas).getHeight() == 15.0f
+                  && !laf.getLabelFont(consolas).isBold()
+                  && laf.getLabelFont(consolas).getTypefaceName()
+                         == "Consolas"
+                  && laf.getLabelFont(segoe).getHeight() == 15.0f
+                  && !laf.getLabelFont(segoe).isBold()
+                  && laf.getLabelFont(plain).getHeight() == fontLabelPx
+                  && laf.getLabelFont(plain).isBold()
+                  && std::abs(kernedFont.getExtraKerningFactor()
+                              - 0.05f) < 0.001f
+                  && std::abs(kernedFont.getHorizontalScale() - 0.9f)
+                         < 0.001f,
+              "Font Label rieng 15 plain/kerning giu, mac dinh theme");
+    }
+    // Vong Q: font MenuBar/SidePanel/o so slider/tooltip theo
+    // theme; tooltip nam trong parentArea ke ca sat mep.
+    {
+        juce::MenuBarComponent menuBar;
+        juce::SidePanel sidePanel("Panel", 200, true);
+        juce::Slider slider;
+        std::unique_ptr<juce::Label> box(laf.createSliderTextBox(slider));
+        const juce::Rectangle<int> parent(0, 0, 1920, 1040);
+        const auto tip = laf.getTooltipBounds(
+            juce::String::fromUTF8("Chụp trace TF đang chọn (Space)"),
+            {100, 100}, parent);
+        const auto tipEdge = laf.getTooltipBounds(
+            juce::String::fromUTF8("Chụp mọi engine TF (Shift+Space)"),
+            {1910, 1030}, parent);
+        check(laf.getMenuBarFont(menuBar, 0, "File").getTypefaceName()
+                      == "Segoe UI"
+                  && laf.getSidePanelTitleFont(sidePanel)
+                             .getTypefaceName() == "Segoe UI"
+                  && laf.getSidePanelTitleFont(sidePanel).isBold()
+                  && box != nullptr
+                  && box->getFont().getTypefaceName() == "Segoe UI"
+                  && box->getFont().getHeight() == fontLabelPx
+                  && box->getFont().isBold()
+                  && parent.contains(tip) && parent.contains(tipEdge)
+                  && tip.getWidth() > 14 && tip.getHeight() > 6,
+              "Font MenuBar/SidePanel/slider/tooltip Segoe UI, tooltip trong khung");
+    }
+    // Vong Q: mau ProgressBar/ListBox/TableHeader/TreeView/
+    // SidePanel theo skin hai chieu dat tuong phan.
+    for (bool light : {true, false}) {
+        laf.applySkin(light);
+        const auto txt = laf.findColour(juce::ListBox::textColourId);
+        check(contrastRatio(
+                  laf.findColour(juce::ProgressBar::foregroundColourId),
+                  laf.findColour(juce::ProgressBar::backgroundColourId))
+                      >= 4.5
+                  && contrastRatio(txt, laf.findColour(
+                      juce::ListBox::backgroundColourId)) >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::TableHeaderComponent::textColourId),
+                         laf.findColour(
+                             juce::TableHeaderComponent::
+                                 backgroundColourId)) >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::TableHeaderComponent::textColourId),
+                         laf.findColour(
+                             juce::TableHeaderComponent::
+                                 highlightColourId)) >= 4.5
+                  && contrastRatio(txt, laf.findColour(
+                      juce::TreeView::selectedItemBackgroundColourId))
+                         >= 4.5
+                  && contrastRatio(txt, laf.findColour(
+                      juce::TreeView::evenItemsColourId)) >= 4.5
+                  && contrastRatio(
+                         laf.findColour(juce::SidePanel::titleTextColour),
+                         laf.findColour(juce::SidePanel::backgroundColour))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::SidePanel::dismissButtonNormalColour),
+                         laf.findColour(juce::SidePanel::backgroundColour))
+                         >= 3.0,
+              light ? "Mau Progress/List/Table/Tree/SidePanel skin sang dat"
+                    : "Mau Progress/List/Table/Tree/SidePanel skin toi dat");
+    }
     return ok;
 }
 void applySkinToTree(juce::Component& root, bool light, juce::Component* keepReadout) {
@@ -999,7 +1311,7 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             e->setColour(juce::TextEditor::highlightColourId,
                          light ? juce::Colour(0xffbfe3f2)
                                : juce::Colour(0xff3a4147));
-            e->setColour(juce::TextEditor::caretColourId, txt);
+            e->setColour(juce::CaretComponent::caretColourId, txt);
             e->setColour(juce::TextEditor::focusedOutlineColourId,
                          juce::Colour(light ? lightFocusOutline
                                             : darkFocusOutline));
@@ -1029,19 +1341,55 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             // (13,5 trong dialog) nhu Label vong M, chi kep xuong
             // theo khung hep/thap; truoc day ghi de 15/13/11 plain
             // lam mat co/bold rieng moi lan doi skin.
-            const auto ownFont = e->getFont();
-            const float ownPx = ownFont.getHeight() > 0.0f
-                                    ? ownFont.getHeight() : editorPx;
-            const int ownStyle = (ownFont.isBold() ? juce::Font::bold : 0)
-                                 | (ownFont.isItalic() ? juce::Font::italic : 0)
-                                 | (ownFont.isUnderlined()
+            // Vong P tra no kep mot chieu vong N/O: doi skin luc
+            // editor hep kep 13,5 -> 13 vinh vien ke ca khi rong
+            // lai. Luu font goc + font da ap vao properties; lan
+            // sau font hien tai trung font da ap thi khoi phuc
+            // goc truoc khi kep lai, Main dat font moi khac font
+            // da ap thi font moi thanh goc moi.
+            const auto curFont = e->getFont();
+            const int curStyle = (curFont.isBold() ? juce::Font::bold : 0)
+                                 | (curFont.isItalic() ? juce::Font::italic : 0)
+                                 | (curFont.isUnderlined()
                                         ? juce::Font::underlined : 0);
-            // Vong O: giu typeface rieng nhu Label, chi kep co.
-            e->setFont(juce::FontOptions(
-                ownFont.getTypefaceName().isNotEmpty()
-                    ? ownFont.getTypefaceName()
-                    : juce::String("Segoe UI"),
-                juce::jmin(ownPx, editorPx), ownStyle));
+            auto& props = e->getProperties();
+            const bool matchesApplied =
+                props.contains("mnUiEditorAppliedPx")
+                && std::abs(curFont.getHeight()
+                            - (float)(double)props.getProperty(
+                                  "mnUiEditorAppliedPx", 0.0)) < 0.01f
+                && curStyle == (int)props.getProperty(
+                       "mnUiEditorAppliedStyle", -1)
+                && curFont.getTypefaceName()
+                       == props.getProperty("mnUiEditorAppliedFace", "")
+                              .toString();
+            float ownPx;
+            int ownStyle;
+            juce::String ownFace;
+            if (matchesApplied) {
+                ownPx = (float)(double)props.getProperty(
+                    "mnUiEditorOwnPx", (double)editorPx);
+                ownStyle = (int)props.getProperty("mnUiEditorOwnStyle", 0);
+                ownFace = props.getProperty("mnUiEditorOwnFace", "")
+                              .toString();
+            } else {
+                ownPx = curFont.getHeight() > 0.0f ? curFont.getHeight()
+                                                   : editorPx;
+                ownStyle = curStyle;
+                ownFace = curFont.getTypefaceName();
+                props.set("mnUiEditorOwnPx", (double)ownPx);
+                props.set("mnUiEditorOwnStyle", ownStyle);
+                props.set("mnUiEditorOwnFace", ownFace);
+            }
+            if (ownFace.isEmpty()) ownFace = "Segoe UI";
+            // Khung cuc thap kep them theo chieu cao nhu nut/combo
+            // (san editorPx 11 van cao hon khung 10 px).
+            const float appliedPx = clampFontToHeight(
+                juce::jmin(ownPx, editorPx), e->getHeight());
+            e->setFont(juce::FontOptions(ownFace, appliedPx, ownStyle));
+            props.set("mnUiEditorAppliedPx", (double)appliedPx);
+            props.set("mnUiEditorAppliedStyle", ownStyle);
+            props.set("mnUiEditorAppliedFace", ownFace);
         }
         if (auto* s = dynamic_cast<juce::Slider*>(c)) {
             s->setColour(juce::Slider::textBoxTextColourId, txt);
@@ -1092,7 +1440,7 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
                                 : juce::Colour(0xff9aa3ab));
         }
         if (auto* fb = dynamic_cast<juce::FileBrowserComponent*>(c)) {
-            fb->setColour(juce::FileBrowserComponent::backgroundColourId,
+            fb->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPanel : panelDark));
             fb->setColour(juce::FileBrowserComponent::currentPathBoxBackgroundColourId,
                           field);
@@ -1104,10 +1452,10 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
                           field);
             fb->setColour(juce::FileBrowserComponent::filenameBoxTextColourId,
                           txt);
-            fb->setColour(juce::FileBrowserComponent::selectedItemBackgroundColourId,
+            fb->setColour(juce::TreeView::selectedItemBackgroundColourId,
                           juce::Colour(light ? lightPopupHighlight
                                              : popupHighlight));
-            fb->setColour(juce::FileBrowserComponent::selectedItemTextColourId,
+            fb->setColour(juce::Label::textColourId,
                           txt);
         }
         if (auto* dc = dynamic_cast<juce::DirectoryContentsDisplayComponent*>(c)) {
@@ -1125,6 +1473,58 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
                                  : juce::Colour(0xff9aa3ab));
             grp->setColour(juce::GroupComponent::textColourId, txt);
         }
+        // Vong Q: component da ton tai trong cay phai doi mau
+        // theo skin ngay (mau tren LookAndFeel chi ap cho
+        // component chua setColour rieng), cung bang mau voi
+        // applySkin.
+        if (auto* pb = dynamic_cast<juce::ProgressBar*>(c)) {
+            pb->setColour(juce::ProgressBar::backgroundColourId, field);
+            pb->setColour(juce::ProgressBar::foregroundColourId,
+                          light ? juce::Colour(0xff2e6da4)
+                                : juce::Colour(darkSliderTrack));
+        }
+        if (auto* lb = dynamic_cast<juce::ListBox*>(c)) {
+            lb->setColour(juce::ListBox::backgroundColourId, field);
+            lb->setColour(juce::ListBox::outlineColourId, outline);
+            lb->setColour(juce::ListBox::textColourId, txt);
+        }
+        if (auto* th = dynamic_cast<juce::TableHeaderComponent*>(c)) {
+            th->setColour(juce::TableHeaderComponent::textColourId, txt);
+            th->setColour(juce::TableHeaderComponent::backgroundColourId,
+                          juce::Colour(light ? lightTab : panelTab));
+            th->setColour(juce::TableHeaderComponent::outlineColourId,
+                          outline);
+            th->setColour(juce::TableHeaderComponent::highlightColourId,
+                          juce::Colour(light ? lightPopupHighlight
+                                             : popupHighlight));
+        }
+        if (auto* tv = dynamic_cast<juce::TreeView*>(c)) {
+            tv->setColour(juce::TreeView::backgroundColourId, field);
+            tv->setColour(juce::TreeView::linesColourId, outline);
+            tv->setColour(juce::TreeView::dragAndDropIndicatorColourId,
+                          juce::Colour(light ? lightFocusOutline
+                                             : darkFocusOutline));
+            tv->setColour(
+                juce::TreeView::selectedItemBackgroundColourId,
+                juce::Colour(light ? lightPopupHighlight
+                                   : popupHighlight));
+            tv->setColour(juce::TreeView::oddItemsColourId, field);
+            tv->setColour(juce::TreeView::evenItemsColourId,
+                          juce::Colour(light ? lightPanel : panelTab));
+        }
+        if (auto* sp = dynamic_cast<juce::SidePanel*>(c)) {
+            sp->setColour(juce::SidePanel::backgroundColour,
+                          juce::Colour(light ? lightPanel : panelDark));
+            sp->setColour(juce::SidePanel::titleTextColour, txt);
+            sp->setColour(juce::SidePanel::shadowBaseColour,
+                          juce::Colours::black.withAlpha(0.4f));
+            sp->setColour(juce::SidePanel::dismissButtonNormalColour,
+                          txt.withAlpha(0.65f));
+            sp->setColour(juce::SidePanel::dismissButtonOverColour, txt);
+            sp->setColour(juce::SidePanel::dismissButtonDownColour,
+                          juce::Colour(light ? lightFocusOutline
+                                             : darkFocusOutline));
+        }
         for (int i = 0; i < c->getNumChildComponents(); ++i) walk(c->getChildComponent(i));
     };
     walk(&root);
@@ -1140,7 +1540,7 @@ void styleGenLevelEditor(juce::TextEditor& editor, bool light) {
     editor.setColour(juce::TextEditor::highlightedTextColourId, txt);
     editor.setColour(juce::TextEditor::highlightColourId,
                      light ? juce::Colour(0xffbfe3f2) : juce::Colour(0xff3a4147));
-    editor.setColour(juce::TextEditor::caretColourId, txt);
+    editor.setColour(juce::CaretComponent::caretColourId, txt);
     editor.setColour(juce::TextEditor::focusedOutlineColourId,
                      juce::Colour(light ? lightFocusOutline
                                         : darkFocusOutline));
@@ -1153,7 +1553,11 @@ void styleGenLevelEditor(juce::TextEditor& editor, bool light) {
                                || (editor.getHeight() > 0
                                    && editor.getHeight() < 26))
                             ? fontLabelSmallPx : fontLabelPx;
-    editor.setFont(juce::FontOptions("Segoe UI", genPx, juce::Font::bold));
+    // Vong P: san genPx 11 trong editor cao 10 px bi cat doc;
+    // kep theo chieu cao nhu nut/combo, khung thuong khong doi.
+    editor.setFont(juce::FontOptions(
+        "Segoe UI", clampFontToHeight(genPx, editor.getHeight()),
+        juce::Font::bold));
     editor.setJustification(juce::Justification::centred);
     editor.setIndents(2, 2);
     editor.setReadOnly(false);

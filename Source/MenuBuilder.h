@@ -16,12 +16,13 @@
 // tên mục rỗng/toàn khoảng trắng bị bỏ (không mục giả); danh sách động
 // bị chặn đúng miền handler Main (Oct 130-134, Weighting 140-144,
 // FFT 150-153, tab 340-348) nên id không tràn sang nhóm khác.
-// Disabled thật (vòng E/F/G/H/I/J/L/M/N): Capture All cần engine CỦA VIEW
+// Disabled thật (vòng E/F/G/H/I/J/L/M/N/O/P): Capture All cần engine CỦA VIEW
 // đang xem đang chạy (handler chụp theo view); Capture đơn/Delay
 // Finder/Polarity handler dùng engine ĐANG CHỌN nên khi Main nạp
 // selEngineIdx (>=0) còn cần engine chọn nằm trong số đã khai của
-// view/TF, Capture đơn/Delay còn cần thẻ engine chọn đang chạy
-// (selEngineRunning, Main nạp), Delay/Polarity cần TF đang chạy
+// view/TF, Capture đơn còn cần thẻ ĐÚNG VIEW đang chạy
+// (TF: selEngineRunning; Spectrum: selSpecRunning, Main nạp),
+// Delay cần thẻ TF chọn đang chạy, Delay/Polarity cần TF đang chạy
 // (tfRunning), Đặt lại trung bình phổ/Peak Hold cần Spectrum đã khai
 // (handler chỉ phổ), Xóa Peak handler reset engine đang chọn nên
 // còn cần chọn trong Spectrum đã khai, Giao Thoa/
@@ -76,6 +77,12 @@ struct MenuState {
     // false là thông tin thẻ chọn dừng thật), Capture All/Polarity
     // giữ mở.
     bool selEngineRunning=true;
+    // Vòng O: thẻ Spectrum đang chọn (cùng chỉ số selEngineIdx) có
+    // đang chạy thật không (Main kế nạp specCardRunning[sel] &&
+    // meters.running). Capture đơn ở Spectrum View chụp Spectrum
+    // engine chọn, không phải TF card cùng chỉ số, nên gate theo
+    // trường này; mặc định true giữ gate vòng N tới khi Main nạp.
+    bool selSpecRunning=true;
     // Vòng M: trace đang chọn có khớp loại view đang xem không
     // (Main kế nạp kindAt(sel)==(tfView?kindTF:kindSpectrum)).
     // Mặc định true giữ gate vòng L; false + TF đang chọn chưa khai
@@ -100,7 +107,12 @@ juce::PopupMenu buildMenu(int which, const MenuState& st);
 // theo engine chọn/trace chọn lệch loại view/selEngineIdx âm hỏng/
 // nhãn format Main M-variation selector/thẻ chọn dừng chưa nạp idx/
 // nhãn động hậu tố không đụng nhãn gốc/khoảng trắng Unicode/hậu tố
-// nhãn dài đổi lượt không treo).
+// nhãn dài đổi lượt không treo/format vòng O/dấu tổ hợp đầu nhãn/
+// gộp khoảng trắng trong nhãn/Capture Spectrum theo thẻ Spectrum/
+// nhãn động đang chọn rỗng có nhãn dự phòng/toán tử vô hình
+// U+2061-2064/dấu tổ hợp mồ côi sau khoảng trắng/cụm dấu dài hơn
+// trần cắt/tiền tố format dài hơn 1024/nhãn dự phòng động không
+// giả mạo nhãn thật).
 // Vòng K: số đếm engine kẹp 0..4, tab kẹp 0..9999; cleanLabel cắt
 // trần 1024 ký tự sau trim + vệ sinh zero-width/tách dòng; Window
 // thêm Di chuyển tab (311, handler Main đã có) và dòng 349 báo chưa
@@ -127,6 +139,23 @@ juce::PopupMenu buildMenu(int which, const MenuState& st);
 // selEngineIdx còn -1; nhãn động Oct/Weighting/FFT hậu tố duy
 // nhất không đụng nhãn gốc mục khác, hậu tố nhãn dài/Window đổi
 // theo lượt thử không lặp vô hạn khi đụng nhãn gốc có sẵn.
+// Vòng O: cleanLabel vệ sinh thêm format miền vòng N/O
+// (U+115F/U+1160/U+FFFC/U+FDD0-U+FDEF/xFFFE-xFFFF mọi mặt phẳng/
+// tag chưa gán U+E0080-U+E00FF + U+180B-U+180D/U+180F/U+2065/
+// U+FFF0-U+FFF8), bỏ dấu tổ hợp đứng đầu nhãn (nhãn toàn dấu
+// tổ hợp coi như rỗng), gộp khoảng trắng trong nhãn thành một
+// dấu cách, cắt nhãn dài không tách chữ gốc khỏi dấu tổ hợp;
+// thêm selSpecRunning cho Capture đơn Spectrum View theo thẻ
+// Spectrum đang chọn (không theo TF card cùng chỉ số); nhãn
+// động đang chọn rỗng/toàn format/chỉ phím tắt hiện nhãn dự
+// phòng "Mục N" có tick thay vì mất dấu đang chọn.
+// Vòng P: cleanLabel vệ sinh thêm toán tử vô hình U+2061-U+2064,
+// bỏ dấu tổ hợp mồ côi sau khoảng trắng (phân rã sau chữ gốc
+// giữ), không cắt trần 1024 trước vệ sinh nên tiền tố format
+// dài trong trần quét 8192 không làm mất chữ thật phía sau;
+// cắt nhãn cụm chữ+dấu dài hơn trần không còn mỗi "…"; nhãn dự
+// phòng động là nhãn sinh ra, không vào tập nhãn gốc nên không
+// giả mạo mục thật tên "Mục N" (dự phòng nhận hậu tố duy nhất).
 bool menuBuilderSelfTest(juce::String& log);
 void showMenu(int which, juce::Component* target, const MenuState& st,
               std::function<void(int)> onId);

@@ -19,7 +19,7 @@ namespace mn {
 // se lam tran FFT float, EMA TF/Spectrum hong vinh vien va RMS
 // meter vo nghia. Kep +/-4 (+12 dBFS) giu headroom that, chan
 // huge-finite; NaN/inf thanh 0 nhu sanitizeSample.
-// kMaxInputSample/clampInputSample: dinh nghia duy nhat o AudioTypes.h
+// kMaxInputSample/clampInputSample: dinh nghia duy nhat o AudioTypes.h.
 inline bool inputSampleBad(float v){
  return !std::isfinite(v)||std::abs(v)>kMaxInputSample;}
 class AudioEngine{
@@ -391,7 +391,13 @@ public:
    // TF live chi khi dang chay that, da co callback stereo, thiet bi
    // chua mat, va ca Mea lan Ref deu tick Use. Stop/Close/rut USB/
    // bo tick -> frame cu khong con usable (khong ve nhu live).
+   // Callback dung qua nguong meterStale (rut USB/treo driver ma
+   // backend chua bao lost) cung khong usable (vong P, nhu scope
+   // vong O/Spectrum freshness 600ms): TF/LiveIR dong bang khong
+   // con valid nhu dang do. Chua co callback nao cua luot chay
+   // (last/start deu 0) meterStale=false nhu cu.
    return streamRunning.load()&&seenCallback.load()
+     &&!meterStale()
      &&!(backend&&backend->deviceLost())
      &&mea>=0&&mea<=7&&ref>=0&&ref<=7&&mea!=ref
      &&mea<actualInputChannels.load()&&ref<actualInputChannels.load()

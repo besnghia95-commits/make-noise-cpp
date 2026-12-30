@@ -166,7 +166,13 @@ inline bool isZeroGuidIdentity(const juce::String& id){
 // selector (U+FE00..U+FE0F/U+E0100..U+E01EF), hangul filler
 // (U+115F/U+1160), object replacement (U+FFFC), noncharacter
 // (U+FDD0..U+FDEF va xFFFE/xFFFF moi mat phang), tag chua gan
-// (U+E0080..U+E00FF) hai backend N ve sinh/chan rieng.
+// (U+E0080..U+E00FF) hai backend N ve sinh/chan rieng, va
+// format Main/Menu/Config/Capture/WASAPI/WinMM O con sot
+// Mongolian variation selector (U+180B..U+180D/U+180F), U+2065
+// chua gan, specials (U+FFF0..U+FFF8) hai backend O ve sinh/chan
+// rieng, va toan tu vo hinh Menu/Config/Main/WASAPI/WinMM P con
+// sot (U+2061..U+2064 function application/invisible times/
+// separator/plus) hai backend P ve sinh/chan rieng.
 // WASAPI/WinMM ve sinh ten tai nguon (WASAPI kep 256, WinMM
 // szPname 32); AudioTypes gom cung mien o hasControlChar de ghep
 // cap/validate/openMulti (ke ca ASIO) chan truoc khi dong stream
@@ -188,6 +194,9 @@ inline bool isInvisibleOrControlChar(int c){
   ||(c>=0xFDD0&&c<=0xFDEF)
   ||(c<=0x10FFFF&&(c&0xFFFE)==0xFFFE)
   ||(c>=0xFE00&&c<=0xFE0F)||(c>=0xE0100&&c<=0xE01EF)
+  ||(c>=0x180B&&c<=0x180D)||c==0x180F||c==0x2065
+  ||(c>=0x2061&&c<=0x2064)
+  ||(c>=0xFFF0&&c<=0xFFF8)
   ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF);}
 // Khoang trang Unicode (NBSP U+00A0, ogham U+1680,
 // U+2000..U+200A, narrow U+202F, medium U+205F, ideographic
@@ -204,6 +213,29 @@ inline bool isUnicodeSpaceChar(int c){
 inline bool hasUnicodeSpaceChar(const juce::String& s){
  for(auto ch:s) if(isUnicodeSpaceChar((int)ch)) return true;
  return false;}
+// Dau to hop chinh (tieng Viet U+0300..U+036F + mien phu
+// WASAPI/WinMM O): mo coi dau chuoi/sau khoang trang (WinMM ca
+// sau dau hai cham phan ten identity) khong co chu goc de bam,
+// hien nhu rong/dau cham vong ma van chon duoc, hai backend O ve
+// sinh thanh khoang trang khi doc va chan tho o validate; sau chu
+// goc la tieng Viet phan ra that, giu. Suffix chi dau to hop
+// khong tinh ky tu that o hasIdSuffix/identity legacy/ten WinMM.
+inline bool isCombiningMarkChar(int c){
+ return (c>=0x0300&&c<=0x036F)
+  ||(c>=0x0483&&c<=0x0489)
+  ||(c>=0x1AB0&&c<=0x1AFF)
+  ||(c>=0x1DC0&&c<=0x1DFF)
+  ||(c>=0x20D0&&c<=0x20FF)
+  ||(c>=0xFE20&&c<=0xFE2F);}
+inline bool hasOrphanCombiningMark(const juce::String& s,
+                                   bool colonSeparator=false){
+ bool atStartOrSpace=true;
+ for(auto ch:s){int c=(int)ch;
+  if(isCombiningMarkChar(c)&&atStartOrSpace) return true;
+  atStartOrSpace=c==' '||c=='\t'||c=='\r'||c=='\n'
+   ||(colonSeparator&&c==':')
+   ||isUnicodeSpaceChar(c)||isInvisibleOrControlChar(c);}
+ return false;}
 // Id/identity dang "<prefix>:<suffix>": suffix phai co ky tu that,
 // khong chi khoang trang/ky tu vo hinh ("asio:", "wasapi-in: ",
 // "asio:<zero-width>" la rong gia, khong thanh identity manh/
@@ -212,7 +244,8 @@ inline bool hasIdSuffix(const juce::String& s,const char* prefix){
  if(!s.startsWith(prefix)) return false;
  for(auto c:s.fromFirstOccurrenceOf(":",false,false))
   if(c>' '&&!isInvisibleOrControlChar((int)c)
-     &&!isUnicodeSpaceChar((int)c)) return true;
+     &&!isUnicodeSpaceChar((int)c)
+     &&!isCombiningMarkChar((int)c)) return true;
  return false;}
 inline bool validWinMmIdentity(const juce::String& identity);
 // Identity manh phai dung backend cua chinh thiet bi: WinMM mang
@@ -265,7 +298,8 @@ inline bool samePhysicalDevice(const DeviceInfo& a,const DeviceInfo& b){
   &&!isZeroGuidIdentity(d.identity)
   &&[&]{for(auto c:d.identity.fromFirstOccurrenceOf(":",false,false)){
          if(c>' '&&!isInvisibleOrControlChar((int)c)
-            &&!isUnicodeSpaceChar((int)c)) return true;}
+            &&!isUnicodeSpaceChar((int)c)
+            &&!isCombiningMarkChar((int)c)) return true;}
         return false;}();};
  if(hwId(a)&&hwId(b)) return a.identity==b.identity;
  // WinMM khong con identity wMid/wPid (ba86420): chi khop ten chat +
@@ -518,7 +552,9 @@ inline bool canonicalWinMmIndex(const juce::String& s,const char* prefix){
  return t.length()==1||t[0]!='0';}
 inline bool validWinMmIdentity(const juce::String& identity){
  if(!identity.startsWith("winmm:")) return false;
- if(hasControlChar(identity)) return false;
+ if(hasControlChar(identity)||hasUnicodeSpaceChar(identity)
+    ||hasOrphanCombiningMark(identity,true)
+    ||identity.contains("  ")) return false;
  auto rest=identity.substring(6);
  auto mid=rest.upToFirstOccurrenceOf(":",false,false);
  auto tail=rest.fromFirstOccurrenceOf(":",false,false);
@@ -531,11 +567,17 @@ inline bool validWinMmIdentity(const juce::String& identity){
    &&t.getIntValue()<=65535;};
  // Phan ten sau dau ":" thu hai neu co phai co chu that: backend
  // luon ghi ten caps (fallback WinMM khi rong), "winmm:1:2:" va
- // ten toan khoang trang la dang gia khac chuoi cung model.
+ // ten toan khoang trang la dang gia khac chuoi cung model. Phan
+ // ten khoang trang dau/cuoi cung chan nhu WinMM P trim ten caps
+ // khi doc ("winmm:1:2: Line" khong gia mao "Line"); ten chua
+ // ": " o giua van hop le.
  bool nameOk=!tail.contains(":")
-  ||[&]{for(auto c:tail.fromFirstOccurrenceOf(":",false,false))
+  ||[&]{auto name=tail.fromFirstOccurrenceOf(":",false,false);
+        if(name.trim()!=name) return false;
+        for(auto c:name)
          if(c>' '&&!isInvisibleOrControlChar((int)c)
-            &&!isUnicodeSpaceChar((int)c)) return true;
+            &&!isUnicodeSpaceChar((int)c)
+            &&!isCombiningMarkChar((int)c)) return true;
         return false;}();
  return word(mid)&&word(pid)&&nameOk;}
 inline bool validDeviceIdIdentity(const DeviceInfo& d,bool input){
@@ -576,6 +618,40 @@ inline bool validDeviceIdIdentity(const DeviceInfo& d,bool input){
  // hien thi van cho phep nhu hai backend N.
  if(hasUnicodeSpaceChar(d.id)||hasUnicodeSpaceChar(d.identity)
     ||hasUnicodeSpaceChar(d.name)) return false;
+ // Dau to hop mo coi tho trong ten/id/identity/note khong khop
+ // ten/identity da ve sinh WASAPI/WinMM O phat ra (ke ca ASIO:
+ // suffix chi dau to hop la rong gia o hasIdSuffix); tieng Viet
+ // phan ra sau chu goc van qua. WinMM ca sau dau hai cham phan
+ // ten identity/ten caps.
+ bool winMm=d.backend==BackendKind::WinMM;
+ if(hasOrphanCombiningMark(d.id)||hasOrphanCombiningMark(d.note)
+    ||hasOrphanCombiningMark(d.name,winMm)
+    ||hasOrphanCombiningMark(d.identity,winMm)) return false;
+ // Khoang trang lien tiep trong ten friendly/caps da gop mot dau
+ // cach khi doc WASAPI/WinMM O (ke ca ASIO ten listed qua
+ // AudioEngine cleanText cung chuan), cfg ten khoang trang doi
+ // khong khop ten that; identity WinMM chua ten caps da gop nen
+ // khoang trang doi cung chan, identity WASAPI da chan moi khoang
+ // trang o nhanh duoi. Note chi hien thi van cho phep.
+ if(d.name.contains("  ")) return false;
+ if(winMm&&d.identity.contains("  ")) return false;
+ // Khoang trang dau/cuoi trong ten WASAPI/WinMM khong khop ten
+ // friendly/caps da trim khi doc WASAPI/WinMM P (" Line" khong
+ // gia mao "Line" tren UI ma cfg khac nhau), chan o day nhu hai
+ // backend P validate. Ten ASIO chua chan: AudioEngine P
+ // cleanText chua trim ten listed, chan ngay se loai ca endpoint
+ // ASIO ten dau/cuoi khoang trang thay vi lam sach; cho
+ // AudioEngine trim roi vong sau chan ca ASIO. Identity khoang
+ // trang dau/cuoi chan moi backend: identity listed luon dang
+ // canonical wasapi:{guid}/winmm:<mid>:<pid>:<ten>/asio:<driver>
+ // hoac rong (WASAPI), identity legacy/toan khoang trang dau/cuoi
+ // khong khop identity that luc open (phan ten identity WinMM
+ // trim rieng o validWinMmIdentity). Note chi hien thi van cho
+ // phep khoang trang dau/cuoi nhu hai backend P.
+ if((d.backend==BackendKind::WasapiShared
+     ||d.backend==BackendKind::WasapiExclusive||winMm)
+    &&d.name.trim()!=d.name) return false;
+ if(d.identity.trim()!=d.identity) return false;
  // Tien to identity da biet phai o dang canonical chu thuong backend
  // ghi ra: "WASAPI:{guid}"/"WinMM:1:2:X" la dang cu/gia khac chuoi
  // cung identity, chan de Refresh chon lai (so cung chiec WASAPI o

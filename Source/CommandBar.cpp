@@ -15,6 +15,9 @@ CommandBar::CommandBar() {
         // nhan nut rut ngan theo be rong khong doi ten that.
         buttons[i].setTitle(names[i]);
         buttons[i].setTooltip(tips[i]);
+        // Vong P: mo ta accessibility = tooltip day du kem phim
+        // tat, doc man hinh khong chi nghe nhan rut ngan/pico.
+        buttons[i].setDescription(tips[i]);
         addAndMakeVisible(buttons[i]);
     }
     applySkin(false);

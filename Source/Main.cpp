@@ -34,6 +34,21 @@
  #include <windows.h>
 #endif
 
+// Successor vong P tren nen vong O cf5fe70f: sanitize log chan
+// toan tu vo hinh U+2061-2064 (dong bo Menu/Config P) va khoang
+// trang Unicode (NBSP/ogham/U+2000-200A/U+202F/U+205F/U+3000,
+// dau to hop sau chung la mo coi), cat tran giu cum chu+dau da
+// vua mot phan thay vi lui ca cum, dem PASS/FAIL nhan bullet
+// "- "/"* ", ngoac tron bao va dau bang sau marker, ma crash
+// anh DLL hong (NOT_MZ/LE_FORMAT/PROTECT) va lec lenh dang dump.
+// Successor vong O tren nen vong N 29c20620: sanitize log dong
+// bo format vong O (Mongolian VS U+180B-180D/U+180F, U+2065,
+// specials U+FFF0-FFF8 nhu Menu/Config/Capture O), dau to hop mo
+// coi dau dong/sau khoang trang thanh '?' (tieng Viet phan ra sau
+// chu goc giu nguyen), cat tran khong tach chu goc khoi dau to
+// hop cua no, dem PASS/FAIL nhan [PASS]/phay/cham phay/ngoac mo,
+// ma crash het bo nho dang dump, hoa mtime dump co tick moi hon
+// dump khong tick cung ngay/gio.
 // Successor vong N tren nen vong M d22df6db: sanitize log chan
 // variation selector/hangul filler/object replacement/
 // noncharacter/tag con lai, hoa mtime dump khong ngay va staging
@@ -274,45 +289,82 @@ static size_t utf8SafeLimit(const std::string& text, size_t limit) {
 // o maxBytes khong dut giua ky tu UTF-8 + "...".
 static std::string sanitizeForLog(const std::string& text,
                                   size_t maxBytes) {
+    // Giai ma mot ky tu UTF-8 hop le tai pos (khong overlong/
+    // surrogate/tren U+10FFFF); tra false neu byte rac/cat dut.
+    auto decodeUtf8 = [&text](size_t pos, unsigned long& cp,
+                              size_t& seq) {
+        const unsigned char c = (unsigned char) text[pos];
+        seq = 0;
+        cp = 0;
+        if (c >= 0xC2 && c <= 0xDF) { seq = 2; cp = c & 0x1F; }
+        else if (c >= 0xE0 && c <= 0xEF) { seq = 3; cp = c & 0x0F; }
+        else if (c >= 0xF0 && c <= 0xF4) { seq = 4; cp = c & 0x07; }
+        if (seq == 0 || pos + seq > text.size()) return false;
+        for (size_t k = 1; k < seq; ++k) {
+            const unsigned char cc = (unsigned char) text[pos + k];
+            if ((cc & 0xC0) != 0x80) return false;
+            cp = (cp << 6) | (cc & 0x3F);
+        }
+        return (seq == 2 && cp >= 0x80)
+            || (seq == 3 && cp >= 0x800
+                && !(cp >= 0xD800 && cp <= 0xDFFF))
+            || (seq == 4 && cp >= 0x10000 && cp <= 0x10FFFF);
+    };
+    // Dau to hop chinh (tieng Viet U+0300-036F + mien phu nhu
+    // Menu/Config O): sau chu goc la tieng Viet phan ra hop le,
+    // dung dau/sau khoang trang thi khong co chu de bam, hien
+    // dau cham vong/gia mao chu truoc.
+    auto isCombining = [](unsigned long cp) {
+        return (cp >= 0x0300 && cp <= 0x036F)
+            || (cp >= 0x0483 && cp <= 0x0489)
+            || (cp >= 0x1AB0 && cp <= 0x1AFF)
+            || (cp >= 0x1DC0 && cp <= 0x1DFF)
+            || (cp >= 0x20D0 && cp <= 0x20FF)
+            || (cp >= 0xFE20 && cp <= 0xFE2F);
+    };
     std::string out;
     const size_t limit = utf8SafeLimit(
         text, text.size() < maxBytes ? text.size() : maxBytes);
     out.reserve(limit + 3);
+    // Vi tri trong out cua chu goc cuoi cung (cum chu+dau dang
+    // mo): cat tran dung truoc dau to hop thi lui ca cum nhu
+    // cutLabel Menu O, khong de chu thieu dau thanh chu khac.
+    size_t lastBaseOutPos = std::string::npos;
+    bool lastClusterHasCombining = false;
     for (size_t i = 0; i < limit;) {
         const unsigned char c = (unsigned char) text[i];
         if (c < 0x80) {
-            out += (c >= 0x20 && c != 0x7f) ? (char) c : '?';
+            const bool printable = c >= 0x20 && c != 0x7f;
+            if (printable && c != ' ')
+                lastBaseOutPos = out.size();
+            else
+                lastBaseOutPos = std::string::npos;
+            lastClusterHasCombining = false;
+            out += printable ? (char) c : '?';
             ++i;
             continue;
         }
-        size_t seq = 0;
         unsigned long cp = 0;
-        if (c >= 0xC2 && c <= 0xDF) { seq = 2; cp = c & 0x1F; }
-        else if (c >= 0xE0 && c <= 0xEF) { seq = 3; cp = c & 0x0F; }
-        else if (c >= 0xF0 && c <= 0xF4) { seq = 4; cp = c & 0x07; }
-        bool valid = seq > 0 && i + seq <= text.size();
-        if (valid) {
-            for (size_t k = 1; k < seq; ++k) {
-                const unsigned char cc =
-                    (unsigned char) text[i + k];
-                if ((cc & 0xC0) != 0x80) { valid = false; break; }
-                cp = (cp << 6) | (cc & 0x3F);
-            }
+        size_t seq = 0;
+        if (!decodeUtf8(i, cp, seq)) {
+            out += '?';
+            lastBaseOutPos = std::string::npos;
+            lastClusterHasCombining = false;
+            ++i;
+            continue;
         }
-        if (valid) {
-            // Overlong, surrogate UTF-16 va tren U+10FFFF khong
-            // phai UTF-8 hop le.
-            valid = (seq == 2 && cp >= 0x80)
-                 || (seq == 3 && cp >= 0x800
-                     && !(cp >= 0xD800 && cp <= 0xDFFF))
-                 || (seq == 4 && cp >= 0x10000 && cp <= 0x10FFFF);
-        }
-        if (!valid) { out += '?'; ++i; continue; }
         if (i + seq > limit) break; // cat giua ky tu: bo, co "..."
         const bool bad = (cp >= 0x80 && cp <= 0x9F)
                       || cp == 0x00AD || cp == 0x034F
                       || cp == 0x061C || cp == 0x17B4
                       || cp == 0x17B5 || cp == 0x180E
+                      || (cp >= 0x180B && cp <= 0x180D)
+                      || cp == 0x180F
+                      || (cp >= 0xFFF0 && cp <= 0xFFF8)
+                      || cp == 0x00A0 || cp == 0x1680
+                      || (cp >= 0x2000 && cp <= 0x200A)
+                      || cp == 0x202F || cp == 0x205F
+                      || cp == 0x3000
                       || cp == 0x2800 || cp == 0x3164
                       || cp == 0xFFA0
                       || (cp >= 0x1BCA0 && cp <= 0x1BCA3)
@@ -328,15 +380,42 @@ static std::string sanitizeForLog(const std::string& text,
                       || (cp >= 0x200B && cp <= 0x200F)
                       || cp == 0x2028 || cp == 0x2029
                       || (cp >= 0x202A && cp <= 0x202E)
-                      || cp == 0x2060
-                      || (cp >= 0x2066 && cp <= 0x206F)
+                      || (cp >= 0x2060 && cp <= 0x206F)
                       || (cp >= 0xFFF9 && cp <= 0xFFFB)
                       || cp == 0xFEFF;
-        if (bad) out += '?';
-        else out.append(text, i, seq);
+        if (bad) {
+            out += '?';
+            lastBaseOutPos = std::string::npos;
+            lastClusterHasCombining = false;
+        } else if (isCombining(cp)
+                   && lastBaseOutPos == std::string::npos) {
+            out += '?'; // dau mo coi: khong chu goc de bam
+        } else {
+            if (isCombining(cp))
+                lastClusterHasCombining = true;
+            else {
+                lastBaseOutPos = out.size();
+                lastClusterHasCombining = false;
+            }
+            out.append(text, i, seq);
+        }
         i += seq;
     }
-    if (text.size() > limit) out += "...";
+    if (text.size() > limit) {
+        // Tran cat dung truoc dau to hop cua chu cuoi chua co
+        // dau nao: lui ca cum thay vi giu chu thieu dau. Cum da
+        // vua mot dau thi giu phan do (nhu cutLabel Menu P, cum
+        // dai hon tran khong lui ve rong).
+        unsigned long nextCp = 0;
+        size_t nextSeq = 0;
+        if (limit < text.size()
+            && decodeUtf8(limit, nextCp, nextSeq)
+            && isCombining(nextCp)
+            && !lastClusterHasCombining
+            && lastBaseOutPos != std::string::npos)
+            out.resize(lastBaseOutPos);
+        out += "...";
+    }
     return out;
 }
 
@@ -459,6 +538,11 @@ static bool crashDumpNameNewerOnTie(const std::string& a,
         if (xn.size() != yn.size()) return xn.size() > yn.size();
         return xn > yn;
     };
+    // Dump co tick (vong G) tao sau dump khong tick (vong F)
+    // cung ngay/gio, ke ca tick 0: so ten chuoi de ban khong
+    // tick thang ('.' > '-') va don ban moi hon.
+    if ((segA.size() >= 4) != (segB.size() >= 4))
+        return segA.size() >= 4;
     const std::string tickA = segA.size() >= 4 ? segA[3] : "0";
     const std::string tickB = segB.size() >= 4 ? segB[3] : "0";
     if (tickA != tickB) return numericGreater(tickA, tickB);
@@ -678,6 +762,7 @@ static bool crashCodeWorthDumpValue(unsigned long code) {
         case 0xC0000005UL: // STATUS_ACCESS_VIOLATION
         case 0xC0000006UL: // STATUS_IN_PAGE_ERROR
         case 0xC0000008UL: // STATUS_INVALID_HANDLE
+        case 0xC0000017UL: // STATUS_NO_MEMORY
         case 0xC000001DUL: // STATUS_ILLEGAL_INSTRUCTION
         case 0xC0000025UL: // STATUS_NONCONTINUABLE_EXCEPTION
         case 0xC0000026UL: // STATUS_INVALID_DISPOSITION
@@ -692,8 +777,16 @@ static bool crashCodeWorthDumpValue(unsigned long code) {
         case 0xC0000094UL: // STATUS_INTEGER_DIVIDE_BY_ZERO
         case 0xC0000095UL: // STATUS_INTEGER_OVERFLOW
         case 0xC0000096UL: // STATUS_PRIVILEGED_INSTRUCTION
+        case 0xC000009AUL: // STATUS_INSUFFICIENT_RESOURCES
+        case 0xC00000AAUL: // STATUS_INSTRUCTION_MISALIGNMENT
         case 0xC00000FDUL: // STATUS_STACK_OVERFLOW
         case 0xC000007BUL: // STATUS_INVALID_IMAGE_FORMAT
+        case 0xC000012DUL: // STATUS_COMMITMENT_LIMIT
+        case 0xC000012CUL: // STATUS_INVALID_IMAGE_NOT_MZ
+        case 0xC000012EUL: // STATUS_INVALID_IMAGE_LE_FORMAT
+        case 0xC000012FUL: // STATUS_INVALID_IMAGE_WIN_16
+        case 0xC0000130UL: // STATUS_INVALID_IMAGE_WIN_64
+        case 0xC0000131UL: // STATUS_INVALID_IMAGE_PROTECT
         case 0xC0000135UL: // STATUS_DLL_NOT_FOUND
         case 0xC0000138UL: // STATUS_ORDINAL_NOT_FOUND
         case 0xC0000139UL: // STATUS_ENTRYPOINT_NOT_FOUND
@@ -737,7 +830,9 @@ static void countPassFailLines(const std::string& segment,
                 && (line[len] == ' ' || line[len] == '\t'
                     || line[len] == ':' || line[len] == '.'
                     || line[len] == ')' || line[len] == ']'
-                    || line[len] == '-'));
+                    || line[len] == '-' || line[len] == ','
+                    || line[len] == ';' || line[len] == '('
+                    || line[len] == '='));
     };
     for (size_t pos = 0; pos <= segment.size();) {
         const size_t nl = segment.find('\n', pos);
@@ -755,6 +850,21 @@ static void countPassFailLines(const std::string& segment,
         } else {
             const size_t last = line.find_last_not_of(" \t\r");
             line = line.substr(first, last - first + 1);
+        }
+        // Dang "[PASS] ..." mot so suite/log ngoai in: bo mot
+        // ngoac vuong mo o dau, marker van phai dung sau do
+        // ("[PASSING]" khong dem vi sau PASS la chu).
+        if (!line.empty() && (line[0] == '[' || line[0] == '('))
+            line.erase(0, 1);
+        // Bullet "- PASS ..."/"* FAIL ..." cua log ngoai: bo
+        // bullet + khoang trang sau no, marker van phai dung
+        // ngay sau ("- PASSING" khong dem vi sau PASS la chu).
+        if (line.size() > 2 && (line[0] == '-' || line[0] == '*')
+            && (line[1] == ' ' || line[1] == '\t')) {
+            const size_t afterBullet =
+                line.find_first_not_of(" \t", 1);
+            if (afterBullet != std::string::npos)
+                line.erase(0, afterBullet);
         }
         if (hasMarker(line, "PASS")
             || hasMarker(line, "SELFTEST PASS"))

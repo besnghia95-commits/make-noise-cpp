@@ -85,22 +85,30 @@ inline bool parseGenLevelDb(const juce::String& text,double& out){
  if(text.length()>128)return false;
  // Dan tu tai lieu/web: dau tru Unicode U+2212, gach noi
  // U+2010..U+2015, khoang trang Unicode (NBSP/ogham/en-em/
- // narrow/medium/ideographic, cung mien WASAPI/WinMM/
- // AudioTypes vong N/O) va ky tu format vo hinh (them
- // object replacement/noncharacter/tag chua gán vong N/O)
+ // narrow/medium/ideographic, tach dong/doan U+2028/U+2029
+ // vong Q, cung mien WASAPI/WinMM/AudioTypes) va ky tu
+ // format vo hinh (them object replacement/noncharacter/tag
+ // chua gan, Mongolian VS/specials, dau to hop mo coi/sau so
+ // gom U+0483..U+0489 dong bo AudioTypes vong Q)
  // truoc day bi tu choi du muc doc ro rang. Chuan hoa ve
  // ASCII/bo format truoc khi parse, van chan ky tu la.
  juce::String clean;
  for(int k=0;k<text.length();++k){juce::juce_wchar c=text[k];
   if(c==0x2212||(c>=0x2010&&c<=0x2015))clean+="-";
   else if(c==0x00A0||c==0x1680||(c>=0x2000&&c<=0x200A)
+   ||c==0x2028||c==0x2029
    ||c==0x202F||c==0x205F||c==0x3000)clean+=" ";
   else if(c==0x00AD||c==0x034F||c==0x061C||c==0x115F||c==0x1160
    ||c==0x17B4||c==0x17B5||c==0x180E
    ||(c>=0x200B&&c<=0x200F)||(c>=0x202A&&c<=0x202E)
    ||(c>=0x2060&&c<=0x206F)||c==0x2800||c==0x3164
-   ||(c>=0xFE00&&c<=0xFE0F)||c==0xFEFF||c==0xFFA0||c==0xFFFC
-   ||(c>=0xFFF9&&c<=0xFFFB)||(c>=0xFDD0&&c<=0xFDEF)
+   ||(c>=0x180B&&c<=0x180D)||c==0x180F
+   ||(c>=0x0300&&c<=0x036F)||(c>=0x0483&&c<=0x0489)
+   ||(c>=0x1AB0&&c<=0x1AFF)
+   ||(c>=0x1DC0&&c<=0x1DFF)||(c>=0x20D0&&c<=0x20FF)
+   ||(c>=0xFE00&&c<=0xFE0F)||(c>=0xFE20&&c<=0xFE2F)
+   ||c==0xFEFF||c==0xFFA0||c==0xFFFC
+   ||(c>=0xFFF0&&c<=0xFFFB)||(c>=0xFDD0&&c<=0xFDEF)
    ||(c&0xFFFE)==0xFFFE
    ||(c>=0x1BCA0&&c<=0x1BCA3)||(c>=0x1D173&&c<=0x1D17A)
    ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF)
@@ -324,11 +332,28 @@ struct Generator {
             case 2:return 3.01;case 3:return 0.0;case 4:return 3.01;
             case 7:return 4.69;              // SMPTE 4:1: 5/sqrt(8,5)
             default:return kPinkCrestDb;} }  // Pink/PinkSweep/WAV-chua-nap
+    // Crest that theo tan so/sr: Square PolyBLEP crest tang
+    // theo f/sr (bu gain vong O), SMPTE sr thap bo thanh 7k
+    // nen crest la sine 3,01 thay 4,69. UI/Trim/canh bao truoc
+    // khi phat phai dung ban nay; crestForType(t) khong sr chi
+    // la crest danh nghia (Square 0 dB o tan thap).
+    static double crestDb(int t,double freqHz,double sr){
+        int ct=clampGenType(t);
+        if(ct==3) return squareCrestDb(freqHz,sr);
+        if(ct==7&&std::isfinite(sr)&&sr>=8000.0&&sr<=384000.0
+           &&7000.0>0.45*sr) return 3.01;
+        return crestDb(ct);
+    }
     double crestForType(int t) const {
         int ct=clampGenType(t);
         if(ct==5){ auto w=acquireWav();
                    return w?sanitizeCrestDb(w->crestDb):kPinkCrestDb; }
         return crestDb(ct);
+    }
+    double crestForType(int t,double freqHz,double sr) const {
+        int ct=clampGenType(t);
+        if(ct==5) return crestForType(ct);
+        return crestDb(ct,freqHz,sr);
     }
     float next(double sr){
         bool wantOn=on.load();
@@ -380,10 +405,13 @@ struct Generator {
         if(!std::isfinite(bpLow)) bpLow=0;
         if(!std::isfinite(bpBand)) bpBand=0;
         std::shared_ptr<const WavData> wav;
-        double crest=crestDb(t);
-        // Square tan cao: crest that sau bu gain PolyBLEP (xem
-        // squarePolyBlepGain), khong phai 0 dB o moi tan so.
-        if(t==3) crest=squareCrestDb(f,sr);
+        // Crest that theo f/sr nhu crestForType(t,f,sr) phia
+        // UI/Trim: Square PolyBLEP tang theo f/sr, SMPTE sr
+        // thap bo thanh 7k crest 3,01. Ban vong P next() van
+        // cap SMPTE sr thap theo 4,69 danh nghia: muc -3,5 dB
+        // o 8 kHz bi kep ve -4,79 va co capped bat du peak
+        // that chi -0,49 dBFS, lech so UI bao truoc khi phat.
+        double crest=crestDb(t,f,sr);
         if(t==5){ wav=acquireWav();
                   if(wav) crest=sanitizeCrestDb(wav->crestDb); }
         cachedCrest=crest;
@@ -477,7 +505,7 @@ struct Generator {
                   // sr thap (<~15,6k): 7kHz vuot 0,45*sr, phat thang
                   // se alias thanh tan so gia. Bo thanh 7k, chuan hoa
                   // lai RMS=1 bang 60Hz don (crest 3,01 thay 4,69,
-                  // tran cap dung crest 4,69 van an toan hon).
+                  // tran cap o tren dung crestDb(t,f,sr) nay).
                   if(7000.0<=0.45*sr){ double b=std::sin(phase7k);
                       s=(4.0*a+b)/std::sqrt((16.0+1.0)/2.0); }
                   else s=a*1.41421356;

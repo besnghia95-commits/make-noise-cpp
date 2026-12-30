@@ -1,32 +1,40 @@
 #include "Backends.h"
-// WinMM successor vong N (caps/identity con lai theo AudioTypes N
-// fbf41868 + Backends N 72708e46, nen vong M e15f1792, xep sau
-// WASAPI vong N c9abfbbd):
-// - Ky tu format vo hinh khop Main/Menu/Config/WASAPI N (variation
-//   selector U+FE00-U+FE0F/U+E0100-U+E01EF, hangul filler
-//   U+115F/U+1160, object replacement U+FFFC, noncharacter
-//   U+FDD0-U+FDEF va xFFFE/xFFFF moi mat phang, tag chua gan
-//   U+E0080-U+E00FF) ve sinh thanh dau cach khi doc ten
-//   caps/identity (ten toan filler ve fallback WinMM), chan o
-//   validate ten/identity/id/note cfg.
-// - Khoang trang Unicode (NBSP U+00A0, ogham U+1680,
-//   U+2000-U+200A, narrow U+202F, medium U+205F, ideographic
-//   U+3000) chuan hoa thanh khoang trang thuong khi doc ten caps
-//   (ten toan khoang trang Unicode ve fallback WinMM); cfg
-//   ten/id/identity chua chung khong khop duoc ten da ve sinh/
-//   id/identity that nen chan o validate truoc khi dong stream
-//   cu. Note chi hien thi nen van cho phep khoang trang Unicode.
-// Giu nguyen vong E-M: format vo hinh L/K/M ve sinh/chan, validate
-// ten/identity rong/tran szPname 32/identity 50, kenh cheo
-// khac 0 chan, latency mirror kep moi buffer o framesPerBuffer,
-// caps rate chi khai khi bit dwFormats dung kenh + query
-// QUERY|DIRECT exact (ALLOCATED giu theo bit), rate cfg da khai
-// phai chua rate chon/trung/khong ho tro/dai >64 chan, thu mono
-// bit mono, phat mono khong khai rate, In1 khong downmix, ten caps
-// ve sinh fallback WinMM, id/identity chuan hoa chat, wMid/wPid
-// khac nhau chan cung, identity model-only + mo ho bi chan,
-// latency can duoi khong cong queue stale sau stop/lost, stall
-// tinh tu Start.
+// WinMM successor vong P (caps/identity con lai theo AudioTypes P
+// 741bb22a + Backends P 241ba8a1, nen vong O b8e4b059, xep sau
+// WASAPI vong P 22bdb967):
+// - Toan tu vo hinh U+2061-U+2064 (function application/invisible
+//   times/separator/plus, khop Menu/Config/Main/WASAPI P) ve sinh
+//   thanh dau cach khi doc ten caps/identity, chan o validate
+//   ten/identity/id/note cfg nhu format vong L/M/N/O. AudioTypes
+//   vong P chua gom mien nay nen backend van chan rieng.
+// - Bo ban sao cuc bo dau to hop, dung chung isCombiningMarkChar/
+//   hasOrphanCombiningMark AudioTypes vong P (nen O bien dich voi
+//   hop dong P ambiguous hasOrphanCombiningMark); dau mo coi sau
+//   ky tu format them cua backend van chan qua chinh ky tu do.
+// - Ten ve sinh bo khoang trang dau/cuoi (gom khoang trang sinh
+//   tu ve sinh format/dau mo coi dau ten): ten driver " Line"
+//   truoc day liet ke nguyen khoang trang dau, gia mao "Line"
+//   tren UI ma cfg khac nhau; nay trim khi doc, cfg ten/phan ten
+//   identity chua khoang trang dau/cuoi khong khop ten da trim
+//   luc open nen chan o validate truoc khi dong stream cu.
+// - Cum chu+dau dai hon tran cat 256 khong lui ve rong: mot chu
+//   goc + hang tram dau to hop truoc day cat roi lui ca cum ve
+//   rong/fallback mat ten that; nay chi lui ca cum khi con noi
+//   dung that phia truoc, cum chiem tron tran giu phan da cat
+//   nhu cutLabel Menu vong P.
+// Giu nguyen vong E-O: format vo hinh L/K/M/N/O ve sinh/chan,
+// khoang trang Unicode chuan hoa/chan cfg ten/id/identity (note
+// chi hien thi van cho phep khoang trang doi/Unicode), gop khoang
+// trang lien tiep ten caps, validate ten/identity rong/tran
+// szPname 32/identity 50, kenh cheo khac 0 chan, latency mirror
+// kep moi buffer o framesPerBuffer, caps rate chi khai khi bit
+// dwFormats dung kenh + query QUERY|DIRECT exact (ALLOCATED giu
+// theo bit), rate cfg da khai phai chua rate chon/trung/khong
+// ho tro/dai >64 chan, thu mono bit mono, phat mono khong khai
+// rate, In1 khong downmix, ten caps ve sinh fallback WinMM,
+// id/identity chuan hoa chat, wMid/wPid khac nhau chan cung,
+// identity model-only + mo ho bi chan, latency can duoi khong
+// cong queue stale sau stop/lost, stall tinh tu Start.
 #if JUCE_WINDOWS
 #include <windows.h>
 #include <mmsystem.h>
@@ -93,6 +101,9 @@ bool isDeviceNameControl(juce::juce_wchar c){
   ||(c<=0x10FFFF&&(c&0xFFFE)==0xFFFE) // noncharacter xFFFE/xFFFF
   ||(c>=0xFE00&&c<=0xFE0F)        // variation selector
   ||(c>=0xE0100&&c<=0xE01EF)
+  ||(c>=0x180B&&c<=0x180D)||c==0x180F // format vong O
+  ||c==0x2065||(c>=0xFFF0&&c<=0xFFF8)
+  ||(c>=0x2061&&c<=0x2064)        // toan tu vo hinh (vong P)
   ||c==0xFEFF;                    // BOM giua chuoi
 }
 bool hasDeviceNameControl(const juce::String& s){
@@ -100,29 +111,55 @@ bool hasDeviceNameControl(const juce::String& s){
   if(isDeviceNameControl(s[i])) return true;
  return false;
 }
-// Vong N: khoang trang Unicode khong phai khoang trang thuong
+// Vong N/O: khoang trang Unicode khong phai khoang trang thuong
 // trong doi chieu cfg/id/identity exact; ten caps chuan hoa ve
 // khoang trang thuong khi doc, cfg chua chung khong khop duoc
-// ten da ve sinh/id/identity that.
-bool isUnicodeSpaceChar(juce::juce_wchar c){
- return c==0x00A0||c==0x1680
-  ||(c>=0x2000&&c<=0x200A)
-  ||c==0x202F||c==0x205F||c==0x3000;
-}
-bool hasUnicodeSpaceChar(const juce::String& s){
- for(int i=0;i<s.length();++i)
-  if(isUnicodeSpaceChar(s[i])) return true;
- return false;
-}
+// ten da ve sinh/id/identity that. Dung chung
+// isUnicodeSpaceChar/hasUnicodeSpaceChar AudioTypes vong O.
+// Vong P: dau to hop dung chung isCombiningMarkChar/
+// hasOrphanCombiningMark AudioTypes vong P (tieng Viet
+// U+0300-U+036F + mien phu). Mo coi dau chuoi/sau khoang trang/
+// sau dau hai cham phan ten identity (colonSeparator=true o
+// validate) khong co chu goc de bam; sau chu goc la tieng Viet
+// phan ra that, giu.
 juce::String sanitizeDeviceName(const juce::String& raw){
- juce::String clean;
  // szPname chi 32 ky tu nhung helper dung ca cho ten cfg/identity:
- // kep 256 nhu WASAPI I, ten khong lo khong phinh cfg/UI/status.
- for(int i=0;i<raw.length()&&i<256;++i){
+ // kep 256 nhu WASAPI, ten khong lo khong phinh cfg/UI/status.
+ // Dem codepoint de gop khoang trang lien tiep va lui cum
+ // chu+dau to hop o bien cat ma khong quet chuoi khong lo.
+ juce::juce_wchar buf[256];
+ int count=0,scanned=0;
+ bool truncated=false,nextIsCombining=false;
+ for(int i=0;i<raw.length();++i){
+  if(++scanned>8192) break; // ten tho khong lo khong quet het
   auto c=raw[i];
-  clean+=(isDeviceNameControl(c)||isUnicodeSpaceChar(c))
-   ?juce::juce_wchar(' '):c;
+  if(count>=256){
+   truncated=true;
+   nextIsCombining=isCombiningMarkChar((int)c);
+   break;
+  }
+  bool space=isDeviceNameControl(c)||isUnicodeSpaceChar((int)c)
+   ||c==' '||c=='\t'||c=='\r'||c=='\n'
+   ||(isCombiningMarkChar((int)c)
+      &&(count==0||buf[count-1]==' '||buf[count-1]==':'));
+  if(space){
+   // Gop khoang trang lien tiep thanh mot dau cach; bo khoang
+   // trang dau (vong P trim) de " Line" khong gia mao "Line".
+   if(count>0&&buf[count-1]!=' ') buf[count++]=' ';
+  }else buf[count++]=c;
  }
+ if(truncated&&nextIsCombining){
+  // Cat dung truoc dau to hop cua chu cuoi: lui ca cum chu+dau
+  // thay vi giu chu mat dau thanh chu khac, tru khi cum chiem
+  // tron tran cat (vong P: giu phan da cat, khong lui ve rong).
+  int start=count;
+  while(start>0&&isCombiningMarkChar((int)buf[start-1])) --start;
+  if(start>0&&buf[start-1]!=' ') --start;
+  if(start>0) count=start;
+ }
+ while(count>0&&buf[count-1]==' ') --count; // trim cuoi (vong P)
+ juce::String clean;
+ for(int i=0;i<count;++i) clean+=buf[i];
  return clean;
 }
 juce::String winMmIdentity(WORD mid,WORD pid,const juce::String& name){
@@ -165,6 +202,15 @@ bool winMmIdentityNameTooLong(const juce::String& identity){
  auto tail=identity.substring(6).fromFirstOccurrenceOf(":",false,false);
  return tail.contains(":")
   &&tail.fromFirstOccurrenceOf(":",false,false).length()>32;
+}
+// Phan ten identity chua khoang trang dau/cuoi khong khop ten
+// caps da trim (vong P); ten chua ": " o giua van hop le.
+bool winMmIdentityNameUntrimmed(const juce::String& identity){
+ if(!identity.startsWith("winmm:")) return false;
+ auto tail=identity.substring(6).fromFirstOccurrenceOf(":",false,false);
+ if(!tail.contains(":")) return false;
+ auto name=tail.fromFirstOccurrenceOf(":",false,false);
+ return name.trim()!=name;
 }
 bool parseWinMmId(const juce::String& s,const char* prefix,UINT maxDev,UINT& out){
  if(!s.startsWith(prefix)) return false;
@@ -1517,6 +1563,11 @@ private:
   // Vong N: ten/id/identity chua khoang trang Unicode khong khop
   // ten caps da chuan hoa/id/identity that, chan o day; note chi
   // hien thi nen khong chan khoang trang Unicode.
+  // Vong O: ten/identity khoang trang doi va dau to hop mo coi
+  // (ke ca note/id) khong khop ten/identity da gop/ve sinh luc
+  // open, chan o day; tieng Viet phan ra sau chu goc giu.
+  // Vong P: ten/phan ten identity khoang trang dau/cuoi khong
+  // khop ten caps da trim, chan o day.
   if(cfg.input.id.length()>1024||cfg.output.id.length()>1024
      ||cfg.input.name.trim().isEmpty()
      ||cfg.output.name.trim().isEmpty()
@@ -1541,6 +1592,22 @@ private:
      ||hasUnicodeSpaceChar(cfg.output.identity)
      ||hasUnicodeSpaceChar(cfg.input.id)
      ||hasUnicodeSpaceChar(cfg.output.id)
+     ||cfg.input.name.contains("  ")
+     ||cfg.output.name.contains("  ")
+     ||cfg.input.identity.contains("  ")
+     ||cfg.output.identity.contains("  ")
+     ||cfg.input.name.trim()!=cfg.input.name
+     ||cfg.output.name.trim()!=cfg.output.name
+     ||winMmIdentityNameUntrimmed(cfg.input.identity)
+     ||winMmIdentityNameUntrimmed(cfg.output.identity)
+     ||hasOrphanCombiningMark(cfg.input.name,true)
+     ||hasOrphanCombiningMark(cfg.output.name,true)
+     ||hasOrphanCombiningMark(cfg.input.identity,true)
+     ||hasOrphanCombiningMark(cfg.output.identity,true)
+     ||hasOrphanCombiningMark(cfg.input.id,true)
+     ||hasOrphanCombiningMark(cfg.output.id,true)
+     ||hasOrphanCombiningMark(cfg.input.note,true)
+     ||hasOrphanCombiningMark(cfg.output.note,true)
      ||!validDeviceIdIdentity(cfg.input,true)
      ||!validDeviceIdIdentity(cfg.output,false))
    return juce::Result::fail(U("WinMM ID/identity thiết bị sai định dạng "

@@ -20,6 +20,11 @@ inline constexpr float fontEditorPx = 15.0f;
 inline constexpr float fontEditorNarrowPx = 13.0f;
 inline constexpr float fontEditorTinyPx = 11.0f;
 inline constexpr float fontMenuPx = 15.0f;
+// Vong Q: tooltip truoc day giu font mac dinh JUCE (typeface
+// mac dinh, co nho hon nhan) lech theme; chuan hoa Segoe UI
+// bang co nhan, wrap toi da 400 px nhu JUCE.
+inline constexpr float fontTooltipPx = 14.0f;
+inline constexpr int tooltipMaxWidthPx = 400;
 inline constexpr float fontReadoutPx = 19.0f;
 inline constexpr int buttonNarrowWidthPx = 76;
 inline constexpr int buttonTinyWidthPx = 56;
@@ -110,6 +115,28 @@ struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
     juce::Font getComboBoxFont(juce::ComboBox&) override;
     juce::Font getLabelFont(juce::Label&) override;
     juce::Font getPopupMenuFont() override;
+    // Vong P: font Alert/Tab/Slider popup truoc day giu typeface
+    // mac dinh JUCE (Verdana rong hon Segoe UI), lech theme va co
+    // the cat nut/nhan tieng Viet; dong bo Segoe UI nhu menu/nut.
+    juce::Font getAlertWindowTitleFont() override;
+    juce::Font getAlertWindowMessageFont() override;
+    juce::Font getAlertWindowFont() override;
+    juce::Font getTabButtonFont(juce::TabBarButton&, float height) override;
+    juce::Font getSliderPopupFont(juce::Slider&) override;
+    // Vong Q: cac duong font con lai truoc day giu typeface mac
+    // dinh JUCE lech theme: thanh menu, tieu de SidePanel, o so
+    // slider khi sua (hien thi qua drawLabel/getLabelFont, luc
+    // sua TextEditor dung font cua Label) va tooltip. Co chu
+    // theo chuan theme menu/nhan, khong doi bo cuc.
+    juce::Font getMenuBarFont(juce::MenuBarComponent&, int,
+                              const juce::String&) override;
+    juce::Font getSidePanelTitleFont(juce::SidePanel&) override;
+    juce::Label* createSliderTextBox(juce::Slider&) override;
+    juce::Rectangle<int> getTooltipBounds(const juce::String&,
+                                          juce::Point<int>,
+                                          juce::Rectangle<int>) override;
+    void drawTooltip(juce::Graphics&, const juce::String&, int,
+                     int) override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool over, bool down) override;
     void drawPopupMenuBackground(juce::Graphics&, int, int) override;
