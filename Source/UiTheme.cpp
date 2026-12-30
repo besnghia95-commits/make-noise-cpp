@@ -1676,7 +1676,7 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             int ownStyle;
             juce::String ownFace;
             if (matchesApplied) {
-                ownPx = (float)(double)(props.contains("mnUiEditorOwnPx") ? props["mnUiEditorOwnPx"] : juce::var((double))editorPx);
+                ownPx = (float)(double)(props.contains("mnUiEditorOwnPx") ? props["mnUiEditorOwnPx"] : juce::var((double)editorPx));
                 ownStyle = (int)(props.contains("mnUiEditorOwnStyle") ? props["mnUiEditorOwnStyle"] : juce::var(0));
                 ownFace = (props.contains("mnUiEditorOwnFace") ? props["mnUiEditorOwnFace"] : juce::var(""))
                               .toString();
