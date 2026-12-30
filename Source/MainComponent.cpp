@@ -86,6 +86,109 @@ static juce::File appDataOrLegacy(const char* n){auto f=appDataFile(n);return f.
 static void runtimeLog(const juce::String&msg){auto f=appDataFile("runtime.log");if(f.getSize()>1048576){auto old=f.getSiblingFile("runtime.old.log");old.deleteFile();f.moveFileTo(old);}f.appendText(juce::Time::getCurrentTime().toISO8601(true)+" "+msg+"\n");}
 static bool writeAtomicText(const juce::File& f,const juce::String& txt){auto tmp=f.getSiblingFile(f.getFileName()+".tmp");auto old=f.getSiblingFile(f.getFileName()+".old");try{if(!tmp.replaceWithText(txt)){tmp.deleteFile();return false;}old.deleteFile();if(f.existsAsFile()&&!f.moveFileTo(old)){tmp.deleteFile();return false;}if(!tmp.moveFileTo(f)){if(old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}old.deleteFile();return true;}catch(...){if(!f.existsAsFile()&&old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}}
 
+
+// --- Nap them trace .trf/.srf/CSV (CaptureStore vong E) ---
+// Parse vao scratch truoc, chi ap vao ban sao thu cua CaptureStore:
+// file sai loai/hong thi Data Bar + folder/archive giu nguyen tuyet doi,
+// khong nap do dang roi moi bao loi. Skipped do CaptureStore dem trong
+// chuoi canh bao; khoi CSV hong rieng duoc Main dem them o day.
+struct ImportedCaptureTrace{
+ mn::TFFrame frame;juce::String meta;int kind=mn::CaptureStore::kindTF;
+ int colour=0;double delayMs=std::numeric_limits<double>::quiet_NaN();
+ double offset=0.0;bool visible=true;juce::String stamp;};
+static void collectImportedTraces(const mn::CaptureStore&scratch,
+    std::vector<ImportedCaptureTrace>&out){
+ for(size_t i=0;i<scratch.history.size();++i){
+  ImportedCaptureTrace t;t.frame=scratch.history[i];
+  t.meta=i<scratch.histMeta.size()?scratch.histMeta[i]:juce::String();
+  t.kind=scratch.kindAt((int)i);t.colour=scratch.colourAt((int)i);
+  t.delayMs=i<scratch.histDelayMs.size()?scratch.histDelayMs[i]
+   :std::numeric_limits<double>::quiet_NaN();
+  t.offset=scratch.offsetAt((int)i);
+  t.visible=i>=scratch.histVisible.size()||scratch.histVisible[i];
+  t.stamp=i<scratch.histStamp.size()?scratch.histStamp[i]:juce::String();
+  out.push_back(std::move(t));}}
+static void appendCaptureWarning(juce::String&warning,const juce::String&part){
+ if(part.isEmpty())return;
+ if(warning.isNotEmpty())warning+="; ";
+ warning+=part;}
+static bool parseImportedCaptureFile(const juce::File&file,const juce::String&text,
+    int fallbackKind,std::vector<ImportedCaptureTrace>&out,
+    juce::String&warning,juce::String&error){
+ out.clear();warning.clear();error.clear();
+ const auto ext=file.getFileExtension().toLowerCase();
+ if(ext==".trf"||ext==".srf"){
+  const int expected=ext==".trf"?mn::CaptureStore::kindTF
+                                :mn::CaptureStore::kindSpectrum;
+  mn::CaptureStore scratch;juce::String err;
+  if(!scratch.parseTraceFile(text,expected,&err)){error=err;return false;}
+  collectImportedTraces(scratch,out);warning=err;return !out.empty();}
+ if(ext!=".csv"&&ext!=".txt"){
+  error=juce::String::fromUTF8("Chỉ nạp trace .trf (TF), .srf (Spectrum) hoặc .csv");
+  return false;}
+ // CSV export tat ca tron hai loai: moi khoi "# ten" tu nhan dien loai
+ // theo nhan [TF]/[Spectrum] trong ten; CSV ngoai khong nhan thi theo
+ // view hien tai. Khoi hong bi dem skipped, khoi tot van nap duoc.
+ juce::String body=text;
+ if(body.startsWithChar((juce::juce_wchar)0xFEFF))body=body.substring(1);
+ struct Block{juce::String name;juce::String text;bool hasContent=false;};
+ std::vector<Block> blocks;
+ for(const auto&raw:juce::StringArray::fromLines(body)){
+  const auto line=raw.trim();
+  if(line.startsWith("#")){
+   blocks.push_back(Block());blocks.back().name=line.substring(1).trim();
+   blocks.back().text=raw+"\n";blocks.back().hasContent=true;continue;}
+  if(blocks.empty())blocks.push_back(Block());
+  blocks.back().text+=raw+"\n";
+  if(line.isNotEmpty())blocks.back().hasContent=true;}
+ int skippedBlocks=0;juce::String firstError;
+ for(const auto&block:blocks){
+  if(!block.hasContent)continue;
+  int kind=fallbackKind;
+  if(block.name.startsWith("[Spectrum]"))kind=mn::CaptureStore::kindSpectrum;
+  else if(block.name.startsWith("[TF]"))kind=mn::CaptureStore::kindTF;
+  mn::CaptureStore scratch;juce::String err;
+  if(scratch.parseTraceCsv(block.text,kind,&err)){
+   // CSV ngoai khong ten khoi: dat ten theo file thay vi "[TF] CSV" chung.
+   if(block.name.isEmpty())
+    for(size_t i=0;i<scratch.histMeta.size();++i)
+     scratch.histMeta[i]=mn::CaptureStore::kindLabel(kind)
+      +juce::String::fromUTF8(" Import CSV: ")+file.getFileName();
+   collectImportedTraces(scratch,out);
+   appendCaptureWarning(warning,err);}
+  else{
+   ++skippedBlocks;
+   if(firstError.isEmpty())firstError=err;}}
+ if(out.empty()){
+  error=firstError.isNotEmpty()?firstError
+   :juce::String::fromUTF8("File CSV không có trace hợp lệ - giữ nguyên Data Bar");
+  return false;}
+ if(skippedBlocks>0)
+  appendCaptureWarning(warning,juce::String::fromUTF8("Đã bỏ qua ")
+   +juce::String(skippedBlocks)
+   +juce::String::fromUTF8(" khối CSV không có trace hợp lệ"));
+ return true;}
+static bool applyImportedCaptureTraces(mn::CaptureStore&capture,
+    std::vector<int>&traceFolder,std::vector<bool>&traceArchived,
+    const std::vector<ImportedCaptureTrace>&imported,int&evicted){
+ evicted=0;
+ mn::CaptureStore trial=capture;
+ auto folders=traceFolder;auto archived=traceArchived;
+ folders.resize(trial.history.size(),-1);
+ archived.resize(trial.history.size(),false);
+ for(const auto&t:imported){
+  if(!trial.addToHistory(t.frame,t.meta,t.kind,t.colour,t.delayMs,t.stamp))
+   return false; // ban sao thu bi bo, capture goc khong doi
+  trial.setOffset((int)trial.history.size()-1,t.offset);
+  trial.setVisible((int)trial.history.size()-1,t.visible);
+  folders.push_back(-1);archived.push_back(false);
+  while(folders.size()>trial.history.size()){
+   folders.erase(folders.begin());archived.erase(archived.begin());
+   ++evicted;}}
+ capture=std::move(trial);
+ traceFolder=std::move(folders);traceArchived=std::move(archived);
+ return true;}
+
 static void launchSaveText(std::shared_ptr<juce::FileChooser>& ch,const juce::String& name,const juce::String& ext,const juce::String& txt,juce::Label& info,const juce::String& suffix){
  ch=std::make_shared<juce::FileChooser>(juce::String::fromUTF8("Chọn nơi lưu file"),juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(name),"*"+ext);
  juce::Component::SafePointer<juce::Label> safe(&info);
@@ -3076,12 +3179,33 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;genBox.setSelectedId(1,juce::dontSendNotification);genLevelEditor.setText("-24 dB",juce::dontSendNotification);
   engine.setGeneratorAndReleaseHold(0,1000,-24.0);
   engine.setPinkEnabled(true,-24.0);updateButtons();};
- analyzeButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang phân tích..."),juce::dontSendNotification);
-  juce::Thread::launch([this]{ auto summary=engine.analyzeLoopback().summary;
-   juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
- goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang chạy golden..."),juce::dontSendNotification);
-  juce::Thread::launch([this]{ auto summary=engine.goldenSelfTest().summary+"\n"+engine.spectrumGolden()+"\n"+engine.tfGolden();
-   juce::MessageManager::callAsync([this,summary]{analyzing=false;result.setText(summary,juce::dontSendNotification);updateButtons();}); }); };
+ analyzeButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang phân tích..."),juce::dontSendNotification); updateButtons();
+  // analyzeLoopbackAsync: thread chi giu shared_ptr analyzer, khong
+  // cham this/engine sau khi khoi dong; done chay tren thread phan
+  // tich nen chi marshal summary ve UI qua SafePointer (component
+  // huy giua chung thi bo ket qua, khong UAF). analyzing la atomic
+  // member: chi reset tren UI thread khi con component; neu component
+  // da huy thi khong con ai doc no.
+  juce::Component::SafePointer<MainComponent> safe(this);
+  bool started=engine.analyzeLoopbackAsync([safe](mn::LoopbackResult r){
+   auto summary=r.summary;
+   juce::MessageManager::callAsync([safe,summary]{
+    if(!safe)return;
+    safe->analyzing=false;safe->result.setText(summary,juce::dontSendNotification);safe->updateButtons();});});
+  if(!started){analyzing=false;
+   result.setText(juce::String::fromUTF8("Phân tích: chưa khởi động được thread phân tích"),juce::dontSendNotification);
+   updateButtons();} };
+ goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang chạy golden..."),juce::dontSendNotification); updateButtons();
+  // Golden dung analyzer/engine cuc bo ngay trong thread, khong
+  // capture this/engine; ket qua marshal ve UI qua SafePointer.
+  juce::Component::SafePointer<MainComponent> safe(this);
+  juce::Thread::launch([safe]{
+   mn::LoopbackAnalyzer la; mn::SpectrumEngine se; se.prepare(48000);
+   mn::TFEngine te; te.prepare(48000);
+   auto summary=la.goldenSelfTest().summary+"\n"+juce::String(se.goldenSelfTest())+"\n"+juce::String(te.goldenSelfTest());
+   juce::MessageManager::callAsync([safe,summary]{
+    if(!safe)return;
+    safe->analyzing=false;safe->result.setText(summary,juce::dontSendNotification);safe->updateButtons();});}); };
  // Khung chuan Suite: menu/tab, Data 10%, centre, Ctrl 10%, Command 10 nut.
  const char* menuNames[7]={"File","Config","Options","View","Command","Window","Help"}; for(int i=0;i<7;++i){menuButtons[i].setButtonText(menuNames[i]);addAndMakeVisible(menuButtons[i]);menuButtons[i].setColour(juce::TextButton::buttonColourId,juce::Colour(0xffa5a5a5));menuButtons[i].setColour(juce::TextButton::textColourOffId,juce::Colours::black);menuButtons[i].onClick=[this,i]{showMenu(i);};}
  addAndMakeVisible(tabButton);tabButton.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff202326));tabButton.setColour(juce::TextButton::textColourOffId,juce::Colours::white);
@@ -3175,8 +3299,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   micCorrButton.setButtonText(U("Nạp Mic Correction CSV"));
   micCorrButton.setTooltip(U("Nạp đường cong hiệu chuẩn mic Hz,dB, áp vào Spectrum + TF Magnitude"));
   micCorrClearButton.setButtonText(U("Tắt Mic Correction"));
-  importCsvButton.setButtonText(U("Import CSV trace"));
-  importCsvButton.setTooltip(U("Nạp trace CSV Hz,Magnitude[,Phase,Coherence] vào Capture"));
+  importCsvButton.setButtonText(U("Import trace (.trf/.srf/.csv)"));
+  importCsvButton.setTooltip(U("Nạp thêm trace: .trf đúng TF, .srf đúng Spectrum, CSV theo nhãn [TF]/[Spectrum] hoặc view hiện tại; lỗi giữ nguyên Data Bar"));
   cohBlankBox.addItemList({U("Coherence blanking tắt"),"Blanking <50%",
    "Blanking <70%","Blanking <90%"},1);
   cohBlankBox.setSelectedId(1,juce::dontSendNotification);
@@ -3251,28 +3375,54 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     juce::dontSendNotification);};
   importCsvButton.onClick=[this]{
    importChooser=std::make_shared<juce::FileChooser>(
-    juce::String::fromUTF8("Chọn trace CSV (Hz,Magnitude,Phase,Coherence)"),
-    juce::File(),"*.csv;*.txt");
+    juce::String::fromUTF8("Chọn trace .trf (TF), .srf (Spectrum) hoặc CSV"),
+    juce::File(),"*.trf;*.srf;*.csv;*.txt");
    importChooser->launchAsync(
     juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,
     [this,chooser=importChooser](const juce::FileChooser& fc){auto f=fc.getResult();(void)chooser;
-     if(!f.existsAsFile())return;
-     juce::String err;mn::TFFrame frame;
-     if(mn::parseTraceCsv(f.loadFileAsString(),frame,err)){
-      bool noCoh=true;
-      for(double v:frame.coherence)if(v>0)noCoh=false;
-      if(!capture.addToHistory(frame,"[TF] "+juce::String::fromUTF8("Import CSV: ")
-       +f.getFileName()+" "+juce::Time::getCurrentTime().toString(true,true))){
-       result.setText(juce::String::fromUTF8("Import CSV lỗi: trace toàn NaN/không có Magnitude hợp lệ"),
-        juce::dontSendNotification);return;}
-      rebuildTraceList();saveSettings();repaint();
-      result.setText(juce::String::fromUTF8("Đã import trace ")+f.getFileName()
-       +" ("+juce::String((int)frame.centerHz.size())
-       +juce::String::fromUTF8(" điểm) vào Capture")
-       +(noCoh?juce::String::fromUTF8("; file không có Coherence hợp lệ (để trống/0), Auto PEQ/Giao Thoa sẽ loại vùng này")
-              :juce::String()),juce::dontSendNotification);}
-     else result.setText(juce::String::fromUTF8("Import CSV lỗi: ")+err,
-      juce::dontSendNotification);});};
+     if(f==juce::File())return; // huy chon: giu nguyen, khong bao loi
+     auto fail=[this](const juce::String&err){
+      result.setText(juce::String::fromUTF8("Import trace lỗi: ")+err,
+       juce::dontSendNotification);};
+     if(!f.existsAsFile()){
+      fail(juce::String::fromUTF8("không thấy file ")+f.getFullPathName()
+       +juce::String::fromUTF8(" - giữ nguyên Data Bar"));return;}
+     if(f.getSize()>64*1024*1024){
+      fail(juce::String::fromUTF8("file quá lớn (>64 MB) - giữ nguyên Data Bar"));
+      return;}
+     std::vector<ImportedCaptureTrace> imported;
+     juce::String warning,err;
+     const int fallbackKind=tfView?mn::CaptureStore::kindTF
+                                  :mn::CaptureStore::kindSpectrum;
+     if(!parseImportedCaptureFile(f,f.loadFileAsString(),fallbackKind,
+                                  imported,warning,err)){
+      fail(err.isNotEmpty()?err
+       :juce::String::fromUTF8("file không có trace hợp lệ - giữ nguyên Data Bar"));
+      return;}
+     syncTraceMeta();int evicted=0;
+     if(!applyImportedCaptureTraces(capture,traceFolder,traceArchived,
+                                    imported,evicted)){
+      fail(juce::String::fromUTF8("trace trong file không hợp lệ - giữ nguyên Data Bar"));
+      return;}
+     int tfCount=0,specCount=0;bool noCoh=true;
+     for(const auto&t:imported){
+      if(t.kind==mn::CaptureStore::kindTF)++tfCount;else ++specCount;
+      for(double v:t.frame.coherence)
+       if(std::isfinite(v)&&v>0)noCoh=false;}
+     rebuildTraceList();saveSettings();repaint();
+     result.setText(juce::String::fromUTF8("Đã nạp thêm ")
+      +juce::String((int)imported.size())
+      +juce::String::fromUTF8(" trace từ ")+f.getFileName()
+      +" (TF "+juce::String(tfCount)+", Spectrum "+juce::String(specCount)
+      +juce::String::fromUTF8("); tổng ")
+      +juce::String((int)capture.history.size())+" trace"
+      +(evicted>0?juce::String::fromUTF8("; lịch sử tối đa 32 nên ")
+        +juce::String(evicted)
+        +juce::String::fromUTF8(" trace cũ nhất đã bị đẩy ra"):juce::String())
+      +(warning.isNotEmpty()?juce::String::fromUTF8(" — cảnh báo: ")+warning
+                            :juce::String())
+      +(noCoh?juce::String::fromUTF8("; không có Coherence hợp lệ, Auto PEQ/Giao Thoa sẽ loại vùng này")
+             :juce::String()),juce::dontSendNotification);});};
   for(auto*c:{(juce::Component*)&micCorrButton,(juce::Component*)&micCorrClearButton,
               (juce::Component*)&importCsvButton,(juce::Component*)&cohBlankBox,
               (juce::Component*)&gdButton,(juce::Component*)&unwrapButton,
@@ -3487,7 +3637,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   if(!autoFile.existsAsFile())autoFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
   juce::String szsErr;
   if(autoFile.existsAsFile()){
-   if(capture.parseSessionSzs(autoFile.loadFileAsString(),&szsErr)){
+   if(capture.loadSessionSzsFile(autoFile,&szsErr)){
     syncTraceMeta();rebuildTraceList();
     if(!capture.history.empty())result.setText(juce::String::fromUTF8("Đã nạp Phiên tự lưu ")
      +juce::String((int)capture.history.size())
@@ -3616,7 +3766,7 @@ MainComponent::~MainComponent(){juce::LookAndFeel::setDefaultLookAndFeel(nullptr
   auto autoDir=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Make Noise");autoDir.createDirectory();
   auto autoFile=autoDir.getChildFile("NghiaRTA-autosave.szs");
   auto legacyFile=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("NghiaRTA-autosave.szs");
-  {bool ok=false;try{ok=writeAtomicText(autoFile,capture.serializeSessionSzs());}catch(...){} (void)ok;legacyFile.deleteFile();}}
+  {bool ok=false;try{juce::String szsErr;ok=capture.saveSessionSzsAtomic(autoFile,&szsErr);}catch(...){} if(ok)legacyFile.deleteFile();}}
  stopTimer(); engine.close();}
 void MainComponent::setMode(int m){if(m!=mode)engine.invalidateSweepRecord(4);mode=m;for(int i=0;i<3;++i)modeButtons[i].setToggleState(i==m,juce::dontSendNotification);
  if(m==0){} else if(m==1){result.setText(juce::String::fromUTF8("Impulse: Live IR từ TF phức (cửa sổ tần số + zero-pad), đỉnh trực tiếp ms/m, Coh thấp sẽ cảnh báo, chưa có TF thì trống"),juce::dontSendNotification);}
@@ -3971,13 +4121,12 @@ void MainComponent::exportTraces(bool all){
  if(!all&&(sel<0||sel>=(int)capture.history.size()))return;
  if(all&&capture.history.empty())return;
  juce::String txt;
- auto one=[&](int idx){auto&fr=capture.history[(size_t)idx];
-  txt+="# "+(idx<(int)capture.histMeta.size()?capture.histMeta[(size_t)idx]:juce::String())+"\n";
-  txt+="Hz,Magnitude_dB,Phase_deg,Coherence\n";
-  for(size_t i=0;i<fr.centerHz.size();++i)
-   txt+=csvNum(fr.centerHz[i],2)+","+csvNum(fr.magDb[i],3)+","
-       +csvNum(fr.phaseDeg[i],2)+","+csvNum(fr.coherence[i],4)+"\n";};
- if(all)for(size_t i=0;i<capture.history.size();++i)one((int)i);else one(sel);
+ if(all)for(size_t i=0;i<capture.history.size();++i)
+  txt+=capture.serializeTraceCsv((int)i);
+ else txt=capture.serializeTraceCsv(sel);
+ if(txt.isEmpty()){
+  result.setText(juce::String::fromUTF8("Export CSV lỗi: trace không hợp lệ"),
+   juce::dontSendNotification);return;}
  dataChooser=std::make_shared<juce::FileChooser>(
   juce::String::fromUTF8(all?"Export All Traces CSV":"Export Trace CSV"),
   juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
@@ -3986,9 +4135,10 @@ void MainComponent::exportTraces(bool all){
   |juce::FileBrowserComponent::canSelectFiles|juce::FileBrowserComponent::warnAboutOverwriting,
   [this,txt,chooser=dataChooser](const juce::FileChooser&fc){auto file=fc.getResult();(void)chooser;
    if(file==juce::File())return;
+   if(!file.hasFileExtension("csv"))file=file.withFileExtension("csv");
    bool ok=writeAtomicText(file,txt);
    result.setText(ok?juce::String::fromUTF8("Đã export ")+file.getFullPathName()
-                    :juce::String::fromUTF8("Export lỗi: không ghi được file"),
+                    :juce::String::fromUTF8("Export lỗi: không ghi được file, giữ file cũ"),
                   juce::dontSendNotification);});}
 void MainComponent::saveTraceAs(int idx){
  if(idx<0||idx>=(int)capture.history.size())return;
@@ -4269,6 +4419,8 @@ void MainComponent::showTraceMenu(int idx){
   for(int i=0;i<4;++i)col.addItem(100+i,U(n[i]),has,
    has&&tfColors[idx%4]==i);m.addSubMenu(U("Color"),col);}
  m.addItem(5,U("Save As CSV..."),has);
+ m.addItem(10,has?(capture.kindAt(idx)==mn::CaptureStore::kindTF
+   ?U("Save As .trf..."):U("Save As .srf...")):U("Save As .trf/.srf..."),has);
  m.addItem(6,U("Copy (ASCII)\tCtrl+D"),has);m.addSeparator();
  m.addItem(7,(has&&idx<(int)capture.histVisible.size()&&capture.histVisible[(size_t)idx])
    ?U("Hide Trace\tH"):U("Show Trace\tH"),has);
@@ -4295,6 +4447,28 @@ void MainComponent::showTraceMenu(int idx){
     case 3:averageTrace(idx);break;
     case 4:recaptureTrace(idx);break;
     case 5:saveTraceAs(idx);break;
+    case 10:{const bool isTf=capture.kindAt(idx)==mn::CaptureStore::kindTF;
+     const juce::String ext=isTf?".trf":".srf";
+     const juce::String txt=capture.serializeTraceFile(idx);
+     if(txt.isEmpty()){
+      result.setText(U("Lưu trace lỗi: trace không hợp lệ"),
+       juce::dontSendNotification);break;}
+     dataChooser=std::make_shared<juce::FileChooser>(
+      U(isTf?"Lưu trace TF .trf":"Lưu trace Spectrum .srf"),
+      juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+       .getChildFile("make-noise-trace"+ext),"*"+ext);
+     dataChooser->launchAsync(juce::FileBrowserComponent::saveMode
+      |juce::FileBrowserComponent::canSelectFiles
+      |juce::FileBrowserComponent::warnAboutOverwriting,
+      [this,txt,ext,chooser=dataChooser](const juce::FileChooser&fc){
+       auto file=fc.getResult();(void)chooser;
+       if(file==juce::File())return;
+       if(!file.hasFileExtension(ext))file=file.withFileExtension(ext);
+       const bool ok=writeAtomicText(file,txt);
+       result.setText(ok?juce::String::fromUTF8("Đã lưu trace ")
+          +file.getFullPathName()
+         :juce::String::fromUTF8("Lưu trace lỗi: không ghi được file, giữ file cũ"),
+        juce::dontSendNotification);});}break;
     case 6:copyTrace(idx);break;
     case 7:if(capture.toggleVisible(idx)){rebuildTraceList();saveSettings();repaint();}break;
     case 8:if(idx>=(int)traceArchived.size())break;traceArchived[(size_t)idx]=!traceArchived[(size_t)idx];
@@ -4303,7 +4477,7 @@ void MainComponent::showTraceMenu(int idx){
 void MainComponent::saveSessionSzs(){
  if(capture.history.empty()){
   result.setText(juce::String::fromUTF8("Chưa có trace để lưu Phiên"),juce::dontSendNotification);return;}
- juce::String snapshot=capture.serializeSessionSzs();int snapshotCount=(int)capture.history.size();
+ mn::CaptureStore snapshot=capture;int snapshotCount=(int)capture.history.size();
  dataChooser=std::make_shared<juce::FileChooser>(
   juce::String::fromUTF8("Lưu Phiên .szs"),
   juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
@@ -4313,11 +4487,14 @@ void MainComponent::saveSessionSzs(){
   [this,snapshot,snapshotCount,chooser=dataChooser](const juce::FileChooser&fc){auto file=fc.getResult();(void)chooser;
    if(file==juce::File())return;
    if(!file.hasFileExtension("szs"))file=file.withFileExtension("szs");
-   bool ok=writeAtomicText(file,snapshot);
+   juce::String err;
+   bool ok=snapshot.saveSessionSzsAtomic(file,&err);
    result.setText(ok?juce::String::fromUTF8("Đã lưu Phiên ")
       +juce::String(snapshotCount)
       +juce::String::fromUTF8(" trace: ")+file.getFullPathName()
-     :juce::String::fromUTF8("Lỗi lưu Phiên: không ghi được file"),
+     :juce::String::fromUTF8("Lỗi lưu Phiên: ")
+      +(err.isNotEmpty()?err
+        :juce::String::fromUTF8("không ghi được file, giữ file cũ")),
     juce::dontSendNotification);});}
 void MainComponent::loadSessionSzs(){
  dataChooser=std::make_shared<juce::FileChooser>(
@@ -4326,12 +4503,14 @@ void MainComponent::loadSessionSzs(){
  dataChooser->launchAsync(juce::FileBrowserComponent::openMode
   |juce::FileBrowserComponent::canSelectFiles,
   [this,chooser=dataChooser](const juce::FileChooser&fc){auto file=fc.getResult();(void)chooser;
-   if(file==juce::File()||!file.existsAsFile())return;
+   if(file==juce::File())return; // huy chon: giu nguyen
    juce::String err;
-   if(!capture.parseSessionSzs(file.loadFileAsString(),&err)){
+   mn::CaptureStore trial=capture;
+   if(!trial.loadSessionSzsFile(file,&err)){
     result.setText(err.isNotEmpty()?err
       :juce::String::fromUTF8("File Phiên không có trace hợp lệ - giữ nguyên Data Bar"),
      juce::dontSendNotification);return;}
+   capture=std::move(trial);
    traceFolder.assign(capture.history.size(),-1);
    traceArchived.assign(capture.history.size(),false);
    syncTraceMeta();rebuildTraceList();saveSettings();repaint();
@@ -4345,7 +4524,7 @@ void MainComponent::showDataMenu(){
  int sel=captureIdxBox.getSelectedId()-1;
  juce::String fingerprint=capture.serializeSessionSzs();
  juce::PopupMenu m;auto U=[](const char*s){return juce::String::fromUTF8(s);};
- m.addItem(1,U("Import Trace CSV...\tCtrl+O"));
+ m.addItem(1,U("Import Trace (.trf/.srf/.csv)...\tCtrl+O"));
  m.addItem(2,U("Export Trace CSV...\tCtrl+E"),has);
  m.addItem(3,U("Export All Traces CSV..."),has);
  m.addItem(11,U("Lưu Phiên .szs..."),has);
@@ -4625,6 +4804,10 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   check("SPL pause dt=0 baseline doi",splLiveDtSec(3000.0,lastMs,false)==0.0&&lastMs==3000.0);
   check("SPL live sau pause chi dt that",std::abs(splLiveDtSec(3050.0,lastMs,true)-0.05)<1e-9);
   check("SPL doi engine/kenh/thiet bi reset",splSourceChanged(1,0,"k",0,0,"k")&&splSourceChanged(0,1,"k",0,0,"k")&&splSourceChanged(0,0,"k2",0,0,"k")&&!splSourceChanged(0,0,"k",0,0,"k"));}
+ // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
+ // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
+ // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
+ {bool menuOk=mn::ui::menuBuilderSelfTest(log); ok=ok&&menuOk;}
  log+=ok?"SELFTEST PASS engine-card-visibility\n":"SELFTEST FAIL engine-card-visibility\n";
  return ok;}
 bool ioTickChannelSelfTest(juce::String& log){

@@ -1,4 +1,10 @@
 #include "Backends.h"
+// WinMM successor vong E (identity/position/gap/leak/status theo
+// AudioTypes 51096f83 + Backends 08626520): validate kind/rate/cap
+// mo ho truoc khi dong stream cu, In1 tuyet doi khong downmix mono,
+// identity model-only ghi ro, position nhay nguoc/doi unit danh gap,
+// lost co ly do+MMRESULT, latency capture+render queue, leak history
+// co tran. Khong doi AudioTypes/Backends.
 #if JUCE_WINDOWS
 #include <windows.h>
 #include <mmsystem.h>
@@ -94,6 +100,10 @@ struct WinMmState{
  std::atomic<bool> running{false};
  std::atomic<bool> opened{false};
  std::atomic<bool> lostFlag{false};
+ std::atomic<int> lostReason{0};      // ma ly do mat thiet bi (status)
+ std::atomic<int> lostMmResult{0};    // MMRESULT gan nhat neu co
+ std::atomic<uint64_t> droppedFramesTotal{0}; // frame bo uoc tinh cong don
+ int formatChannels=2;                // kenh format thu that (stride)
  std::atomic<bool> gapPending{false};
  std::atomic<uint32_t> generation{1};  // epoch 24-bit: bump moi stop/start/close (N3)
  std::atomic<int> inFlight{0};         // callback dang chay trong driver
@@ -152,6 +162,25 @@ struct WinMmState{
   if(worker.joinable()) worker.detach();
   // wakeEvent khong dong (xem tren): callback muon van SetEvent an toan.
  }
+ static const char* lostReasonText(int r){
+  switch(r){
+   case 1:return "lỗi AddBuffer/Write liên tiếp";
+   case 2:return "không còn buffer thu xếp được";
+   case 3:return "thiết bị tại index biến mất/đổi (cắm/rút USB)";
+   case 4:return "caps tại index đã đổi khi Start";
+   case 5:return "dừng bị kẹt (callback/worker chưa xong)";
+   case 6:return "đóng bị kẹt (worker/callback chưa xong)";
+   case 7:return "close gọi từ callback audio";
+   default:return "chưa rõ lý do";}
+ }
+ // Ghi ly do lan dau mat (khong ghi de ly do goc bang loi he qua).
+ bool markLost(int reason,int mmResult=0){
+  if(lostFlag.exchange(true)) return false;
+  lostReason.store(reason,std::memory_order_release);
+  lostMmResult.store(mmResult,std::memory_order_release);
+  gapPending.store(true,std::memory_order_release);
+  return true;
+ }
  void setStatus(const juce::String& s){
   std::lock_guard<std::mutex> lock(statusMutex);
   statusText=s;
@@ -160,12 +189,32 @@ struct WinMmState{
   juce::String s;
   { std::lock_guard<std::mutex> lock(statusMutex); s=statusText; }
   if(closedClean.load(std::memory_order_acquire)) return s;
-  if(opened.load(std::memory_order_acquire))
+  if(opened.load(std::memory_order_acquire)){
+   s+=running.load(std::memory_order_acquire)?U(" | đang chạy")
+                                             :U(" | đã mở, chưa chạy");
    s+=U(" | đệm ")+juce::String(framesPerBuffer)+"x"+juce::String(numBuffers)
-     +U(" frame (tổng đệm thu xếp hàng ")
-     +juce::String(framesPerBuffer*numBuffers)+")";
+     +U(" frame, latency ước tính ")+juce::String(latencyFrames())
+     +U(" frame (đệm thu xếp hàng + frame phát đang xếp, cận dưới, "
+        "không gồm đệm driver/USB)")
+     +U(" | identity chỉ là model (wMid/wPid+tên cắt 32), ghép cặp dựa tên, "
+        "không chứng minh cùng chiếc/clock");
+   if(!posBaselineValid.load(std::memory_order_acquire)
+      &&running.load(std::memory_order_acquire))
+    s+=U(" | position driver chưa xác lập (unit không hỗ trợ), "
+         "gap chỉ dựa exhaustion/stall");
+   if(stallGapReported.load(std::memory_order_acquire))
+    s+=U(" | capture stall (không callback thu quá ngưỡng), đã đếm xrun+gap");
+  }
   if(xrunCount.load()) s+=" | xrun "+juce::String((int64_t)xrunCount.load());
-  if(lostFlag.load()) s+=U(" | MẤT THIẾT BỊ (deviceLost)");
+  if(droppedFramesTotal.load())
+   s+=U(" | bỏ mẫu ước tính ít nhất ")
+     +juce::String((int64_t)droppedFramesTotal.load())+" frame";
+  if(lostFlag.load()){
+   s+=U(" | MẤT THIẾT BỊ (")+U(lostReasonText(lostReason.load()));
+   if(lostMmResult.load())
+    s+=", MMRESULT "+juce::String(lostMmResult.load());
+   s+=U(") — đóng rồi mở lại");
+  }
   if(closeAborted.load(std::memory_order_acquire))
    s+=U(" | ĐÓNG KẸT: thread/handle cũ còn bị chiếm, gọi đóng lại để thử lại"
         " khi callback/worker đã xong; mở thiết bị khác sẽ leak trạng thái"
@@ -176,8 +225,13 @@ struct WinMmState{
  // numBuffers): phan dem backend tu xep, KHONG gom dem driver/USB
  // cua WinMM (khong doc duoc), nen la can duoi cua do tre thu that.
  int latencyFrames() const{
-  return opened.load(std::memory_order_acquire)
-       ? framesPerBuffer*numBuffers : 0;
+  if(!opened.load(std::memory_order_acquire)) return 0;
+  uint64_t total=(uint64_t)framesPerBuffer*(uint64_t)numBuffers;
+  for(int i=0;i<numBuffers;++i)
+   if(outInUse[i].load(std::memory_order_acquire)
+      ||(outHdr[i].dwFlags&WHDR_INQUEUE))
+    total+=(uint64_t)(outHdr[i].dwBufferLength/4); // stereo 16-bit
+  return total>2147483647ull?2147483647:(int)total;
  }
 
  // dwInstance tro toi StateRef leak co chu y (nho, moi lan mo mot
@@ -264,7 +318,7 @@ struct WinMmState{
  }
 
  // ---- Worker: processBuffer + xep lai buffer + watchdog ----
- void noteIoError(const char* what,bool isInput){
+ void noteIoError(const char* what,bool isInput,int mmResult=0){
   // N2: loi chieu nay khong bi thanh cong chieu kia reset.
   auto& counter=isInput?consecutiveInErrors:consecutiveOutErrors;
   int errors=counter.fetch_add(1,std::memory_order_relaxed)+1;
@@ -273,7 +327,7 @@ struct WinMmState{
   // WinMM khong co notification mat thiet bi chuan: phat hien qua loi
   // AddBuffer/Write lien tiep o day va watchdog caps o duoi. Chua
   // chung minh tren may that (rut USB giua luc chay).
-  if(errors>=numBuffers&&!lostFlag.exchange(true)){
+  if(errors>=numBuffers&&markLost(1,mmResult)){
    setStatus(U("WinMM mất thiết bị: lỗi ")+U(what)
              +U(" liên tiếp — kiểm tra cáp/USB rồi mở lại thiết bị"));
   }
@@ -319,8 +373,7 @@ struct WinMmState{
    int v=st.load(std::memory_order_acquire);
    if(v==2||v==3) ++pendingOrProcessing;
   }
-  if(queuedInCount()==0&&pendingOrProcessing==0&&!lostFlag.exchange(true)){
-   gapPending.store(true,std::memory_order_release);
+  if(queuedInCount()==0&&pendingOrProcessing==0&&markLost(2)){
    setStatus(U("WinMM mất thiết bị: không còn buffer thu xếp được "
                "(stranded toàn bộ) — đóng/mở lại thiết bị"));
   }
@@ -380,7 +433,7 @@ struct WinMmState{
    return false;
   if(mt.wType==TIME_SAMPLES){ outPos=mt.u.sample; outUnit=TIME_SAMPLES; return true; }
   if(mt.wType==TIME_BYTES){
-   int nCh=config.inputChannelCount>0?config.inputChannelCount:1;
+   int nCh=formatChannels>0?formatChannels:1;
    outPos=mt.u.cb/(uint32_t)(nCh*2); outUnit=TIME_BYTES; return true;
   }
   return false; // unit khac: khong doan (7)
@@ -390,22 +443,48 @@ struct WinMmState{
  // xrun + nhay frameCounter bang so frame uoc tinh bi bo de
  // timestamp khong lien tuc gia. Chi worker goi sau drain.
  void checkDriverPosition(){
-  if(!running.load(std::memory_order_acquire)
-     ||!posBaselineValid.load(std::memory_order_acquire)) return;
+  if(!running.load(std::memory_order_acquire)) return;
   uint32_t raw=0; UINT unit=0;
   if(!driverPositionFrames(raw,unit)) return;
-  if(unit!=posUnit){ // doi unit: re-baseline, khong tinh dropped gia (7)
+  if(!posBaselineValid.load(std::memory_order_acquire)){
+   // Start chua doc duoc position: lap baseline khi doc duoc, khong
+   // tinh dropped cho khoang chua xac lap (status da ghi chua xac lap).
    posUnit=unit; posLastRaw=raw; posUnwrapped=raw;
-   posBaselineUnwrapped=raw; return;
+   posBaselineUnwrapped=raw;
+   posBaseline.store(raw,std::memory_order_release);
+   posBaselineValid.store(true,std::memory_order_release);
+   return;
   }
-  posUnwrapped+=(uint32_t)(raw-posLastRaw); // unwrap 32-bit (7)
+  if(unit!=posUnit){ // doi unit: re-baseline + gap, khong dropped gia
+   posUnit=unit; posLastRaw=raw; posUnwrapped=raw;
+   posBaselineUnwrapped=raw;
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+   setStatus(U("WinMM position driver đổi đơn vị — đã lập lại mốc, "
+               "gap đã đánh dấu, không tính frame bỏ giả"));
+   return;
+  }
+  uint32_t delta=(uint32_t)(raw-posLastRaw);
+  // Position nhay nguoc/reset driver: delta unwrap thanh ~2^32, khong
+  // duoc tinh hang ty frame bo. Nguong hop ly: 10 giay mau giua hai
+  // lan doc (worker doc moi iteration); vuot la reset/wrap bat thuong.
+  uint64_t maxDelta=config.sampleRate>0?(uint64_t)config.sampleRate*10:480000;
+  if((uint64_t)delta>maxDelta){
+   posLastRaw=raw; posUnwrapped=raw; posBaselineUnwrapped=raw;
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+   setStatus(U("WinMM position driver nhảy bất thường/reset — đã lập lại "
+               "mốc, gap đã đánh dấu, không tính frame bỏ giả"));
+   return;
+  }
+  posUnwrapped+=delta; // unwrap 32-bit (7)
   posLastRaw=raw;
   uint64_t driverFrames=posUnwrapped-posBaselineUnwrapped;
   uint64_t delivered=frameCounter.load(std::memory_order_acquire);
   // (3) pending/processing chua vao frameCounter + suc chua buffer
   // dang xep hang (current-fill khong doc duoc, tinh ca suc chua
   // la can tren nen dropped la can duoi, khong bao gia).
-  uint64_t pending=0; int nCh=config.inputChannelCount>0?config.inputChannelCount:1;
+  uint64_t pending=0; int nCh=formatChannels>0?formatChannels:1;
   for(int i=0;i<numBuffers;++i){
    int st=inState[i].load(std::memory_order_acquire);
    if(st==2||st==3) pending+=inHdr[i].dwBytesRecorded/(DWORD)(nCh*2);
@@ -417,6 +496,7 @@ struct WinMmState{
   // Ap dropped sau khi pending lien tuc xu ly het (drainIn), khong
   // nhay frameCounter truoc du lieu pending (3).
   pendingDroppedFrames.fetch_add(dropped,std::memory_order_relaxed);
+  droppedFramesTotal.fetch_add(dropped,std::memory_order_relaxed);
   posBaselineUnwrapped+=dropped; // khong dem lai cung dropped
   uint64_t now=(uint64_t)GetTickCount64();
   if(now-lastPosXrunMs.load(std::memory_order_relaxed)>100){
@@ -515,9 +595,7 @@ struct WinMmState{
    gone=true;
   // Index doi khi cam/rut thiet bi khac cung lam identity tai index
   // lech va watchdog bao mat: bao thu, khong doan thiet bi con dung.
-  if(gone&&!lostFlag.load(std::memory_order_acquire)
-     &&!lostFlag.exchange(true)){
-   gapPending.store(true,std::memory_order_release);
+  if(gone&&markLost(3)){
    setStatus(U("WinMM mất thiết bị: thiết bị tại index thu/phát đã biến mất "
                "hoặc đổi (cắm/rút USB) — mở lại thiết bị"));
   }
@@ -556,8 +634,20 @@ struct WinMmState{
  void processBuffer(int inIdx){
   uint32_t procGen=generation.load(std::memory_order_acquire)&0xFFFFFFu;
   WAVEHDR* hdr=&inHdr[inIdx];
-  int nCh=config.inputChannelCount; // 1..2, da chan o open, khong giam im lang
-  int frames=(int)(hdr->dwBytesRecorded/(DWORD)(nCh*2));
+  int nCh=config.inputChannelCount; // 1..2 yeu cau, da chan o open
+  int stride=formatChannels>0?formatChannels:nCh; // kenh format that
+  if(!hdr->lpData){
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+   return;
+  }
+  if(hdr->dwBytesRecorded%(DWORD)(stride*2)!=0){
+   // Byte le khong tron frame: phan le bi bo, danh gap ro thay vi
+   // cat im lang thanh du lieu lien tuc gia.
+   xrunCount.fetch_add(1,std::memory_order_relaxed);
+   gapPending.store(true,std::memory_order_release);
+  }
+  int frames=(int)(hdr->dwBytesRecorded/(DWORD)(stride*2));
   if(frames<=0) return;
   if(frames>framesPerBuffer){
    xrunCount.fetch_add(1,std::memory_order_relaxed);
@@ -572,7 +662,7 @@ struct WinMmState{
   std::fill(outR.begin(),outR.begin()+frames,0.0f);
   for(int i=0;i<frames;++i)
    for(int c=0;c<nCh;++c)
-    insBuf[c][(size_t)i]=src[i*nCh+c]/32768.0f;
+    insBuf[c][(size_t)i]=src[i*stride+c]/32768.0f;
   bool gap=gapPending.exchange(false,std::memory_order_acq_rel);
   double ts=(double)frameCounter.fetch_add((uint64_t)frames,
                                            std::memory_order_relaxed)
@@ -607,8 +697,8 @@ struct WinMmState{
   for(int i=0;i<frames;++i){
    // Sanitize finite truoc cast int16: NaN/inf -> 0, kep [-1,1];
    // cast thang NaN sang int la UB.
-   float l=juce::jlimit(-1.0f,1.0f,sanitizeSample(outL[(size_t)i]));
-   float r=juce::jlimit(-1.0f,1.0f,sanitizeSample(outR[(size_t)i]));
+   float l=limitSample(outL[(size_t)i]); // tran +/-0.99 hop dong chung
+   float r=limitSample(outR[(size_t)i]);
    dst[(size_t)i*2]=(int16_t)juce::jlimit(-32768,32767,(int)(l*32767.0f));
    dst[(size_t)i*2+1]=(int16_t)juce::jlimit(-32768,32767,(int)(r*32767.0f));
   }
@@ -626,10 +716,11 @@ struct WinMmState{
   outSubmitGen[idx].store(procGen,std::memory_order_release);
   outEventQueued[idx].store(false,std::memory_order_release);
   outSubmitMs[idx].store((uint64_t)timeGetTime(),std::memory_order_relaxed);
-  if(!outHandle
-     ||waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))!=MMSYSERR_NOERROR){
+  MMRESULT writeRc=outHandle?waveOutWrite(outHandle,&outHdr[idx],sizeof(WAVEHDR))
+                            :MMSYSERR_INVALHANDLE;
+  if(writeRc!=MMSYSERR_NOERROR){
    outInUse[idx].store(false,std::memory_order_release);
-   noteIoError("waveOutWrite",false);
+   noteIoError("waveOutWrite",false,(int)writeRc);
   }else{
    noteIoOk(false);
   }
@@ -705,8 +796,7 @@ struct WinMmState{
    return juce::Result::fail(U("WinMM đã mất thiết bị (deviceLost chốt) — "
                                "đóng rồi mở lại thiết bị, Start lại không xóa cờ mất"));
   if(!capsStillMatch()){
-   lostFlag.store(true,std::memory_order_release);
-   gapPending.store(true,std::memory_order_release);
+   markLost(4);
    setStatus(U("WinMM mất thiết bị: caps tại index thu/phát đã đổi "
                "(cắm/rút USB) — đóng/mở lại thiết bị"));
    return juce::Result::fail(U("WinMM thiết bị tại index đã đổi — "
@@ -817,7 +907,7 @@ struct WinMmState{
   if(inHandle) waveInStop(inHandle);
   if(outHandle) waveOutReset(outHandle);
   if(!waitQuiescent(drainTimeoutMs)){
-   lostFlag.store(true,std::memory_order_release);
+   markLost(5);
    setStatus(U("WinMM dừng bị kẹt: callback/worker chưa xong sau ")
              +juce::String(drainTimeoutMs)
              +U(" ms — giữ nguyên trạng thái, không hủy khi còn callback"));
@@ -838,7 +928,7 @@ struct WinMmState{
    generation.fetch_add(1,std::memory_order_acq_rel);
    if(inHandle) waveInStop(inHandle);
    closeAborted.store(true,std::memory_order_release);
-   lostFlag.store(true,std::memory_order_release);
+   markLost(7);
    setStatus(U("WinMM close() gọi từ callback audio — không hỗ trợ, "
                "giữ trạng thái, đóng lại từ thread ngoài để thử lại"));
    return false;
@@ -874,7 +964,7 @@ struct WinMmState{
   }
   if(!workerFinished||!waitInFlightZero(drainTimeoutMs)){
    closeAborted.store(true,std::memory_order_release);
-   lostFlag.store(true,std::memory_order_release);
+   markLost(6);
    setStatus(U("WinMM đóng bị kẹt: worker/callback chưa xong — "
                "giữ trạng thái, thread/handle/thiết bị cũ còn bị chiếm — gọi đóng lại để thử lại khi đã xong, không unprepare/close"));
    return false;
@@ -883,7 +973,7 @@ struct WinMmState{
    waveInReset(inHandle); // tra buffer dang xep, callback muon bi bo
    if(!waitInFlightZero(1000)){
     closeAborted.store(true,std::memory_order_release);
-    lostFlag.store(true,std::memory_order_release);
+    markLost(6);
     setStatus(U("WinMM đóng bị kẹt sau waveInReset — giữ trạng thái, thread/handle còn bị chiếm — gọi đóng lại để thử lại, "
                 "không unprepare/close"));
     return false;
@@ -898,7 +988,7 @@ struct WinMmState{
    waveOutReset(outHandle);
    if(!waitInFlightZero(1000)){
     closeAborted.store(true,std::memory_order_release);
-    lostFlag.store(true,std::memory_order_release);
+    markLost(6);
     setStatus(U("WinMM đóng bị kẹt sau waveOutReset — giữ trạng thái, thread/handle còn bị chiếm — gọi đóng lại để thử lại, "
                 "không unprepare/close"));
     return false;
@@ -939,17 +1029,41 @@ juce::Result checkCapsMatch(const StreamConfig& cfg,UINT inId,UINT outId){
   return juce::Result::fail(U("WinMM cấu hình chưa có identity thiết bị — "
                               "Làm mới rồi chọn lại I-O, không mở theo index trần"));
  if(cfg.input.identity!=inIdentity||cfg.input.name!=inName
-    ||cfg.input.inputChannels!=(int)ic.wChannels)
+    ||cfg.input.inputChannels!=(int)ic.wChannels
+    ||cfg.input.outputChannels!=0)
   return juce::Result::fail(U("Chặn WinMM: thiết bị thu tại index đã đổi "
                               "(cắm/rút làm đổi index) — khai: ")+cfg.input.name
                             +U(" / tại index: ")+inName
                             +U(" — Làm mới rồi chọn lại I-O, không mở nhầm"));
  if(cfg.output.identity!=outIdentity||cfg.output.name!=outName
-    ||cfg.output.outputChannels!=(int)oc.wChannels)
+    ||cfg.output.outputChannels!=(int)oc.wChannels
+    ||cfg.output.inputChannels!=0)
   return juce::Result::fail(U("Chặn WinMM: thiết bị phát tại index đã đổi "
                               "(cắm/rút làm đổi index) — khai: ")+cfg.output.name
                             +U(" / tại index: ")+outName
                             +U(" — Làm mới rồi chọn lại I-O, không mở nhầm"));
+ // dwFormats chi chung minh stereo 16-bit: format thu stereo/phat
+ // stereo ma rate khong co bit tuong ung thi chan, khong de driver
+ // resample im lang thanh rate/clock gia. Thu mono (1 kenh that)
+ // khong co bit chung minh rieng: WAVE_FORMAT_QUERY o open la bang
+ // chung cuoi, ghi no trong bao cao.
+ auto rateBit=[](int rate)->DWORD{
+  return rate==44100?WAVE_FORMAT_4S16
+       :rate==48000?WAVE_FORMAT_48S16
+       :rate==96000?WAVE_FORMAT_96S16:0;};
+ DWORD bit=rateBit(cfg.sampleRate);
+ if(bit==0)
+  return juce::Result::fail(U("WinMM tốc độ lấy mẫu không hỗ trợ "
+                              "(chỉ 44100/48000/96000): ")
+                            +juce::String(cfg.sampleRate));
+ if((int)ic.wChannels>=2&&!(ic.dwFormats&bit))
+  return juce::Result::fail(U("WinMM thiết bị thu không chứng minh stereo 16-bit ở ")
+                            +juce::String(cfg.sampleRate)+U(" Hz: ")+inName
+                            +U(" — không mở để driver resample im lặng"));
+ if(!(oc.dwFormats&bit))
+  return juce::Result::fail(U("WinMM thiết bị phát không chứng minh stereo 16-bit ở ")
+                            +juce::String(cfg.sampleRate)+U(" Hz: ")+outName
+                            +U(" — không mở để driver resample im lặng"));
  return juce::Result::ok();
 }
 } // namespace
@@ -973,15 +1087,22 @@ public:
    d.identity=winMmIdentity(c.wMid,c.wPid,d.name);
    d.inputChannels=(int)c.wChannels; // kenh that caps bao, khong cat
    d.sampleRates.clear();
-   if(c.dwFormats&WAVE_FORMAT_4S16) d.sampleRates.push_back(44100);
-   if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
-   if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
+   // dwFormats la bang stereo 16-bit: chi khai rate khi thiet bi
+   // stereo that; mono/>2 kenh khong suy rate tu bang stereo.
+   if(d.inputChannels==2){
+    if(c.dwFormats&WAVE_FORMAT_4S16) d.sampleRates.push_back(44100);
+    if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
+    if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
+   }
    d.note=(d.inputChannels==0?U("WinMM không đọc được kênh vào")
-          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate")
-            :U("Thu WinMM, rate dwFormats chỉ chứng minh stereo 16-bit")))
+          :d.inputChannels>2?U("WinMM thu hơn 2 kênh: ánh xạ In1/In2 chưa "
+                               "chứng minh (nguy cơ trộn kênh), cần ASIO")
+          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate stereo")
+            :U("Thu WinMM In1/In2 tuyệt đối, In1 không downmix")))
           +U(" | index có thể đổi khi cắm/rút, identity chỉ là model "
-             "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc"
-             " | WinMM chỉ chứng minh In1/In2, In3-In8 cần ASIO");
+             "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc/clock; "
+             "hai chiếc cùng model/tên là mơ hồ và bị chặn khi mở"
+             " | In3-In8 cần ASIO");
    out.push_back(d);
   }
   for(UINT i=0;i<waveOutGetNumDevs();++i){
@@ -998,10 +1119,11 @@ public:
    if(c.dwFormats&WAVE_FORMAT_48S16) d.sampleRates.push_back(48000);
    if(c.dwFormats&WAVE_FORMAT_96S16) d.sampleRates.push_back(96000);
    d.note=(d.outputChannels==0?U("WinMM không đọc được kênh ra")
-          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate")
-            :U("Phát WinMM stereo Out1/Out2, rate dwFormats chỉ chứng minh stereo 16-bit")))
+          :(d.sampleRates.empty()?U("WinMM chưa chứng minh sample rate stereo")
+            :U("Phát WinMM stereo Out1/Out2")))
           +U(" | index có thể đổi khi cắm/rút, identity chỉ là model "
-             "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc");
+             "(wMid/wPid+tên cắt 32) không chứng minh cùng chiếc/clock; "
+             "hai chiếc cùng model/tên là mơ hồ và bị chặn khi mở");
    out.push_back(d);
   }
   return out;
@@ -1022,9 +1144,16 @@ public:
  void stop() override{ if(auto st=snapshotState()) st->stopInternal(); }
  void close() override{
   auto st=snapshotState(); if(!st) return;
+  juce::String before=st->status();
+  bool hadError=st->lostFlag.load(std::memory_order_acquire)
+             ||st->xrunCount.load(std::memory_order_acquire)>0;
   if(st->closeInternal()){
    std::lock_guard<std::mutex> lock(backendMutex);
-   if(state==st){ state.reset(); lastStatus=U("WinMM đã đóng"); }
+   if(state==st){
+    state.reset(); // xruns/deviceLost/latency hien tai ve 0/false
+    lastStatus=hadError?U("WinMM đã đóng | lỗi gần nhất: ")+before
+                       :U("WinMM đã đóng");
+   }
   }else{
    std::lock_guard<std::mutex> lock(backendMutex);
    if(state==st) lastStatus=st->status();
@@ -1032,11 +1161,15 @@ public:
  }
  juce::String status() const override{
   std::shared_ptr<WinMmState> st; juce::String base;
-  std::vector<LeakRecord> leaks;
+  std::vector<LeakRecord> leaks; int leakTruncated=0;
   { std::lock_guard<std::mutex> lock(backendMutex);
-    st=state; base=lastStatus; leaks=leakHistory; }
+    st=state; base=lastStatus; leaks=leakHistory;
+    leakTruncated=leakHistoryTruncated; }
   juce::String out=st?st->status():base;
   // (5) Lich su leak tach khoi trang thai hien tai, ke ca nhieu leak.
+  if(leakTruncated>0)
+   out+=U(" | leak cũ hơn đã rút gọn khỏi lịch sử: ")
+       +juce::String(leakTruncated);
   for(size_t i=0;i<leaks.size();++i){
    auto& r=leaks[i];
    uint64_t x=r.xruns; bool lost=r.lost;
@@ -1082,6 +1215,13 @@ private:
  // N5: leak co chu y mot shared_ptr giu State song mai (callback
  // muon con cham vao), nhung backend giu weak_ptr + snapshot de
  // status/xruns/deviceLost van that sau leak, khong 0/false gia.
+ void pushLeakLocked(const LeakRecord& r){
+  leakHistory.push_back(r);
+  while(leakHistory.size()>8){ // tran lich su, status khong phinh vo han
+   leakHistory.erase(leakHistory.begin());
+   ++leakHistoryTruncated;
+  }
+ }
  void leakState(){
   std::shared_ptr<WinMmState> st;
   { std::lock_guard<std::mutex> lock(backendMutex); st=state; state.reset(); }
@@ -1090,7 +1230,7 @@ private:
   r.xruns=st->xrunCount.load(std::memory_order_acquire);
   r.lost=st->lostFlag.load(std::memory_order_acquire);
   { std::lock_guard<std::mutex> lock(backendMutex);
-    leakHistory.push_back(r);
+    pushLeakLocked(r);
     lastStatus=U("WinMM trạng thái cũ đã leak có chủ ý: thread/handle/"
                  "thiết bị cũ có thể vẫn bị chiếm tới khi tiến trình kết thúc");
   }
@@ -1100,6 +1240,39 @@ private:
                            AudioCallbackMulti cbMulti){
   if(calledFromWorker()) // (6) open/openMulti tu worker bi chan
    return juce::Result::fail(U("WinMM open() từ callback audio — không hỗ trợ"));
+  // Validate DU hop dong AudioTypes/Backends TRUOC khi dong stream
+  // cu: openMulti ghi de khong bypass, Unknown/backend khac khong map.
+  if(!isKnownBackend(cfg.input.backend)||!isKnownBackend(cfg.output.backend)
+     ||cfg.input.backend!=kind()||cfg.output.backend!=kind())
+   return juce::Result::fail(U("WinMM backend thu/phát chưa chọn hoặc không khớp WinMM (thu=")
+                             +backendName(cfg.input.backend)+U(", phát=")
+                             +backendName(cfg.output.backend)
+                             +U(") — chọn lại I-O, không mở thay backend khác"));
+  if(cfg.input.id.isEmpty()||cfg.output.id.isEmpty())
+   return juce::Result::fail(U("WinMM chưa chọn đủ thiết bị thu/phát"));
+  if(cfg.input.id==cfg.output.id)
+   return juce::Result::fail(U("WinMM thu/phát cùng một endpoint, không phải cặp vào/ra"));
+  if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
+   return juce::Result::fail(U("WinMM tốc độ lấy mẫu không hỗ trợ "
+                               "(chỉ 44100/48000/96000): ")
+                             +juce::String(cfg.sampleRate));
+  if(cfg.input.inputChannels>2)
+   return juce::Result::fail(U("Chặn WinMM: thiết bị thu khai ")
+                             +juce::String(cfg.input.inputChannels)
+                             +U(" kênh, ánh xạ In1/In2 chưa chứng minh "
+                                "(mở 2 kênh có thể trộn In3-In8) — cần ASIO: ")
+                             +cfg.input.name);
+  if(cfg.input.inputChannels<0||cfg.input.inputChannels>64
+     ||cfg.output.outputChannels<0||cfg.output.outputChannels>64)
+   return juce::Result::fail(U("WinMM số kênh khai không hợp lệ: ")
+                             +cfg.input.name+" / "+cfg.output.name);
+  if(cfg.output.outputChannels==0)
+   return juce::Result::fail(U("WinMM chưa xác lập số kênh ra thật: ")
+                             +cfg.output.name);
+  if(!samePhysicalDevice(cfg.input,cfg.output))
+   return juce::Result::fail(U("Chặn WinMM: thu/phát khác thiết bị, khác clock "
+                               "(identity chỉ là model, tên phải khớp chặt): ")
+                             +cfg.input.name+" / "+cfg.output.name);
   // Chan kenh/buffer TRUOC khi dong stream cu, khong giam/nang im lang.
   if(cfg.inputChannelCount>2)
    return juce::Result::fail(U("Chặn WinMM: yêu cầu In1..In")
@@ -1134,6 +1307,20 @@ private:
      ||!parseWinMmId(cfg.output.id,"winmm-out:",waveOutGetNumDevs(),outId))
    return juce::Result::fail(U("WinMM ID thiết bị không hợp lệ — Làm mới rồi chọn lại I-O"));
   if(auto r=checkCapsMatch(cfg,inId,outId);r.failed()) return r;
+  {
+   auto devs=listDevices();
+   int inHits=0,outHits=0;
+   for(auto& d:devs){
+    if(d.backend==kind()&&d.id==cfg.input.id) ++inHits;
+    if(d.backend==kind()&&d.id==cfg.output.id) ++outHits;
+   }
+   if(inHits!=1||outHits!=1||!validateDevicePair(devs,cfg.input,cfg.output))
+    return juce::Result::fail(U("Chặn WinMM: cặp thu/phát mơ hồ hoặc khác clock "
+                                "trong danh sách thật (hai chiếc cùng model/tên "
+                                "không phân biệt được bằng identity model) — "
+                                "Làm mới rồi chọn đúng một soundcard: ")
+                              +cfg.input.name+" / "+cfg.output.name);
+  }
 
   close(); // thu dong sach/retry dong ket truoc
   if(state) leakState(); // van ket: leak co khai roi moi mo state moi
@@ -1161,7 +1348,7 @@ private:
      LeakRecord r; r.weak=st;
      r.xruns=st->xrunCount.load(std::memory_order_acquire);
      r.lost=st->lostFlag.load(std::memory_order_acquire);
-     { std::lock_guard<std::mutex> lock(backendMutex); leakHistory.push_back(r); }
+     { std::lock_guard<std::mutex> lock(backendMutex); pushLeakLocked(r); }
      (void)new std::shared_ptr<WinMmState>(st);
     }
    }else{
@@ -1184,12 +1371,17 @@ private:
    return fail(r.getErrorMessage());
 
   int nCh=cfg.inputChannelCount;
+  // In1 tuyet doi: mo format theo kenh THAT cua thiet bi (stereo),
+  // chi lay kenh 1 theo stride; mo mono tren thiet bi stereo co the
+  // downmix L+R thanh In1 gia.
+  int formatCh=cfg.input.inputChannels;
+  st->formatChannels=formatCh;
   WAVEFORMATEX fmt{};
   fmt.wFormatTag=WAVE_FORMAT_PCM;
-  fmt.nChannels=(WORD)nCh;
+  fmt.nChannels=(WORD)formatCh;
   fmt.nSamplesPerSec=(DWORD)cfg.sampleRate;
   fmt.wBitsPerSample=16;
-  fmt.nBlockAlign=(WORD)(nCh*2);
+  fmt.nBlockAlign=(WORD)(formatCh*2);
   fmt.nAvgBytesPerSec=fmt.nSamplesPerSec*fmt.nBlockAlign;
   if(waveInOpen(nullptr,inId,&fmt,0,0,WAVE_FORMAT_QUERY)!=MMSYSERR_NOERROR)
    return fail(U("WinMM không hỗ trợ format thu đã chọn"));
@@ -1214,7 +1406,7 @@ private:
   st->outR.assign((size_t)st->framesPerBuffer,0.0f);
   st->zeroR.assign((size_t)st->framesPerBuffer,0.0f);
   for(int i=0;i<WinMmState::numBuffers;++i){
-   st->inData[i].assign((size_t)st->framesPerBuffer*(size_t)nCh,0);
+   st->inData[i].assign((size_t)st->framesPerBuffer*(size_t)formatCh,0);
    st->outData[i].assign((size_t)st->framesPerBuffer*2,0);
    st->inHdr[i]={};
    st->inHdr[i].lpData=(LPSTR)st->inData[i].data();
@@ -1232,7 +1424,8 @@ private:
   }
   st->opened.store(true,std::memory_order_release);
   st->setStatus(U("WinMM đã mở ")+juce::String(cfg.sampleRate)+U(" Hz, ")
-                +juce::String(nCh)+U(" kênh vào, đệm ")
+                +juce::String(nCh)+U(" kênh vào yêu cầu (format thu ")
+                +juce::String(formatCh)+U(" kênh thật, In1 không downmix), đệm ")
                 +juce::String(st->framesPerBuffer)+"x"
                 +juce::String(WinMmState::numBuffers)
                 +(st->framesPerBuffer<256
@@ -1244,6 +1437,7 @@ private:
  mutable std::mutex backendMutex; // (6) state/leakHistory/lastStatus
  std::shared_ptr<WinMmState> state;
  std::vector<LeakRecord> leakHistory;
+ int leakHistoryTruncated=0;
  juce::String lastStatus{U("WinMM chưa mở")};
 };
 std::unique_ptr<IAudioBackend> makeWinMmBackend(){

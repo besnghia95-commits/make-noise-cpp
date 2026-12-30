@@ -47,7 +47,9 @@ bool subMapConfigValid(const SubMapConfig& cfg,juce::String* error){
     return true;
 }
 double speedOfSound(double tempC){
-    return std::isfinite(tempC)?331.3+0.606*tempC:nanValue();}
+    // Chi trong mien nhiet do config -10..50 C; ngoai mien tra NaN
+    // ro rang thay vi toc do am/gia tu ngoai suy tuyen tinh.
+    return finiteIn(tempC,-10,50)?331.3+0.606*tempC:nanValue();}
 static double effDelay(const SubMapConfig& c,const SubUnit& s){
     return s.delayMs+c.stack[s.stack==1?1:0].delayMs;}
 static double effGain(const SubMapConfig& c,const SubUnit& s){
@@ -112,7 +114,10 @@ void applySubLayout(SubMapConfig& cfg,int layout,int count,double spacing){
             s.x=(i-(count-1)/2.0)*effSpacing;s.y=0;
         }
         // Tu do them sub moi: mac dinh (0,0,0,5) dung mien.
-        s.stack=s.x<0?0:1; // x=0 vao stack R; report khai ro khi stack L trong
+        // Stack theo phia: x<0 L, x>0 R; layout doc x=0 (End-Fired/
+        // Chong) chia nua dau L/nua sau R de stack L khong chet han
+        // (ban cu don het vao R, dieu khien stack L khong tac dung).
+        s.stack=s.x<0?0:(s.x>0?1:(i<count/2?0:1));
         if(layout==4&&i<(int)old.size())s.stack=old[(size_t)i].stack;
     }
     if(!subMapConfigValid(cand))return; // stack/sub cu hong: giu nguyen cfg
@@ -120,16 +125,24 @@ void applySubLayout(SubMapConfig& cfg,int layout,int count,double spacing){
 }
 void applyArcDelay(SubMapConfig& cfg){
     if(!subMapConfigValid(cfg))return; // cfg hong: khong ghi delay gia
-    // Luu y: delay ghi la delay tung sub, chua tru stack delay/polarity
-    // dao; stack hai ben lech nhau thi report canh bao, khong tu bu.
+    // Delay hieu dung (sub+stack) phai bang (dmax-d_i)/c+K. Chon K
+    // nho nhat de delay tung sub >=0 sau khi tru stack delay cua no:
+    // stack hai ben lech nhau van dong pha tam (ban cu ghi delay sub
+    // khong tru stack nen lech dung bang chenh stack). Dao cuc stack
+    // khong bu bang delay duoc, report canh bao rieng.
     double c=speedOfSound(cfg.tempC);
     double tx=0,ty=cfg.audDist+cfg.audDepth/2.0,tz=cfg.earZ,dmax=0;
     std::vector<double> d;
     for(auto&s:cfg.subs){
         double r=std::sqrt((s.x-tx)*(s.x-tx)+(s.y-ty)*(s.y-ty)+(s.z-tz)*(s.z-tz));
         d.push_back(r);dmax=std::max(dmax,r);}
+    double kMin=0;
     for(size_t i=0;i<cfg.subs.size();++i)
-        cfg.subs[i].delayMs=clampd((dmax-d[i])/c*1000.0,0.0,40.0); // gan dich -> tre nhieu hon, kep tran 40ms mien config
+        kMin=std::max(kMin,cfg.stack[cfg.subs[i].stack==1?1:0].delayMs
+                           -(dmax-d[i])/c*1000.0);
+    for(size_t i=0;i<cfg.subs.size();++i)
+        cfg.subs[i].delayMs=clampd((dmax-d[i])/c*1000.0+kMin
+            -cfg.stack[cfg.subs[i].stack==1?1:0].delayMs,0.0,40.0);
 }
 static std::complex<double> pressure(const SubMapConfig& cfg,double x,double y,double z,
                                      double* ampSum=nullptr){
@@ -155,8 +168,8 @@ static std::complex<double> pressure(const SubMapConfig& cfg,double x,double y,d
 }
 double subPressureDb(const SubMapConfig& cfg,double x,double y,double z){
     // Invalid tra NaN ro rang, khong -180 dB gia tu max(1e-9,|p| NaN).
-    if(!subMapConfigValid(cfg)||!std::isfinite(x)||!std::isfinite(y)
-       ||!std::isfinite(z))
+    if(!subMapConfigValid(cfg)||!finiteIn(x,-1000,1000)
+       ||!finiteIn(y,-1000,1000)||!finiteIn(z,-1000,1000))
         return nanValue();
     const double mag=std::abs(pressure(cfg,x,y,z));
     return std::isfinite(mag)?20.0*std::log10(std::max(1e-9,mag)):nanValue();}
@@ -193,8 +206,10 @@ std::vector<double> subHeatmap(const SubMapConfig& cfg,int nx,int ny,
     x0=-15;x1=15;y0=-12;y1=cfg.audDist+cfg.audDepth+5;
     std::vector<double> g((size_t)nx*ny);
     for(int j=0;j<ny;++j)for(int i=0;i<nx;++i)
-        g[(size_t)j*nx+i]=subPressureDb(cfg,x0+(x1-x0)*i/std::max(1,nx-1),
-                                        y0+(y1-y0)*j/std::max(1,ny-1),cfg.earZ);
+        // Luoi 1 cot/1 hang lay tam vung, khong lay mep trai/duoi.
+        g[(size_t)j*nx+i]=subPressureDb(cfg,
+            nx>1?x0+(x1-x0)*i/(nx-1):(x0+x1)/2.0,
+            ny>1?y0+(y1-y0)*j/(ny-1):(y0+y1)/2.0,cfg.earZ);
     return g;
 }
 std::vector<double> subPolarDb(const SubMapConfig& cfg){
@@ -245,21 +260,27 @@ juce::String subMapSerialize(const SubMapConfig& cfg){
     // kiem rong + subMapConfigValid de bao loi cho nguoi dung.
     if(!subMapConfigValid(cfg))return {};
     juce::String t="MAKE-NOISE-SUBMAP 1\n";
-    auto kv=[&](const char*k,double v){t+=juce::String(k)+"="+juce::String(v,4)+"\n";};
+    auto kv=[&](const char*k,double v){t+=juce::String(k)+"="+juce::String(v,6)+"\n";};
     kv("layout",cfg.layout);kv("spacing",cfg.spacing);kv("freq",cfg.freq);
     kv("tempC",cfg.tempC);kv("audWidth",cfg.audWidth);kv("audDepth",cfg.audDepth);
     kv("audDist",cfg.audDist);kv("earZ",cfg.earZ);kv("anim",cfg.anim?1:0);kv("micX",cfg.micX);kv("fc",cfg.fc);kv("wallOn",cfg.wallOn?1:0);kv("wallDist",cfg.wallDist);
     for(int i=0;i<2;++i)
-        t+="stack"+juce::String(i)+"="+juce::String(cfg.stack[i].delayMs,4)+","
-          +juce::String(cfg.stack[i].gainDb,4)+","+juce::String(cfg.stack[i].polarity)+"\n";
+        t+="stack"+juce::String(i)+"="+juce::String(cfg.stack[i].delayMs,6)+","
+          +juce::String(cfg.stack[i].gainDb,6)+","+juce::String(cfg.stack[i].polarity)+"\n";
     for(auto&s:cfg.subs)
-        t+="sub="+juce::String(s.x,4)+","+juce::String(s.y,4)+","+juce::String(s.z,4)
-          +","+juce::String(s.delayMs,4)+","+juce::String(s.gainDb,4)+","
+        t+="sub="+juce::String(s.x,6)+","+juce::String(s.y,6)+","+juce::String(s.z,6)
+          +","+juce::String(s.delayMs,6)+","+juce::String(s.gainDb,6)+","
           +juce::String(s.polarity)+","+juce::String(s.stack)+"\n";
     return t;
 }
 bool subMapParse(const juce::String& text,SubMapConfig& cfg){
-    auto lines=juce::StringArray::fromLines(text);
+    // Preset that chi ~2 KB: chan file phinh/hong lon truoc khi tach
+    // dong, va bo BOM UTF-8 (Notepad Windows hay ghi) o dau file.
+    if(text.length()>65536)return false;
+    juce::String body=text;
+    if(body.startsWith(juce::String::fromUTF8("\xef\xbb\xbf")))
+        body=body.substring(1);
+    auto lines=juce::StringArray::fromLines(body);
     if(lines.isEmpty()||lines[0].trim()!="MAKE-NOISE-SUBMAP 1")return false;
     auto num=[](const juce::String&s,double&out){auto t=s.trim();if(t.isEmpty())return false;char*end=nullptr;out=std::strtod(t.toRawUTF8(),&end);return end&&*end=='\0'&&std::isfinite(out);};
     SubMapConfig c; bool anySub=false; juce::StringArray seen;
@@ -293,6 +314,7 @@ bool subMapParse(const juce::String& text,SubMapConfig& cfg){
             if(parts.size()!=7)return false;double a[7];
             for(int k=0;k<7;++k)if(!num(parts[k],a[k]))return false;
             if(a[0]<-30||a[0]>30||a[1]<-30||a[1]>30||a[2]<0||a[2]>12||a[3]<0||a[3]>40||a[4]<-12||a[4]>6||(a[5]!=-1&&a[5]!=1)||(a[6]!=0&&a[6]!=1))return false;
+            if(c.subs.size()>=16)return false; // chan ngay, khong nap phinh roi moi kiem
             SubUnit s;s.x=a[0];s.y=a[1];s.z=a[2];s.delayMs=a[3];s.gainDb=a[4];s.polarity=(int)a[5];s.stack=(int)a[6];
             c.subs.push_back(s);anySub=true;}
         else return false;
@@ -359,6 +381,11 @@ juce::String subMapReport(const SubMapConfig& cfg,const SubMapMetrics& m){
       +juce::String(cfg.spacing,2)+" m | "+juce::String(cfg.freq,1)+" Hz | "
       +juce::String(cfg.tempC,1)+juce::String::fromUTF8("°C, c=")
       +juce::String(speedOfSound(cfg.tempC),1)+" m/s\n";
+    t+="fc "+juce::String(cfg.fc,1)+" Hz | earZ "+juce::String(cfg.earZ,2)
+      +" m | micX "+juce::String(cfg.micX,2)+" m | "
+      +(cfg.wallOn?juce::String::fromUTF8("tường gương cách ")
+                   +juce::String(cfg.wallDist,2)+" m"
+                 :juce::String::fromUTF8("không tường gương"))+"\n";
     t+=juce::String::fromUTF8("Khán giả: rộng ")+juce::String(cfg.audWidth,1)
       +juce::String::fromUTF8(" m, sâu ")+juce::String(cfg.audDepth,1)
       +juce::String::fromUTF8(" m, cách ")+juce::String(cfg.audDist,1)+" m\n";
@@ -377,13 +404,27 @@ juce::String subMapReport(const SubMapConfig& cfg,const SubMapMetrics& m){
       +juce::String(stackR)+" sub";
     if(stackL==0)
         t+=juce::String::fromUTF8(
-            " (stack L không điều khiển sub nào: sub x=0 xếp vào R)");
+            " (stack L không điều khiển sub nào trong cấu hình này)");
     t+="\n";
-    if(cfg.stack[0].delayMs!=0||cfg.stack[1].delayMs!=0
-       ||cfg.stack[0].polarity!=1||cfg.stack[1].polarity!=1)
+    if(cfg.stack[0].polarity!=1||cfg.stack[1].polarity!=1)
         t+=juce::String::fromUTF8(
-            "Lưu ý: stack có delay/đảo cực riêng; Arc delay ghi delay từng "
-            "sub chưa trừ stack, đồng pha tâm có thể lệch.\n");
+            "Lưu ý: stack có đảo cực riêng; Arc delay bù được delay stack "
+            "nhưng không bù đảo cực, đồng pha tâm có thể lệch.\n");
+    {
+        double maxEffDelay=0,minEffGain=0,maxEffGain=0;
+        for(const auto& s:cfg.subs){
+            maxEffDelay=std::max(maxEffDelay,effDelay(cfg,s));
+            minEffGain=std::min(minEffGain,effGain(cfg,s));
+            maxEffGain=std::max(maxEffGain,effGain(cfg,s));}
+        if(maxEffDelay>40.0||minEffGain<-12.0||maxEffGain>6.0)
+            t+=juce::String::fromUTF8(
+                "Lưu ý: delay/gain hiệu dụng (sub+stack) vượt miền từng "
+                "sub (delay tới ")+juce::String(maxEffDelay,2)
+              +juce::String::fromUTF8(" ms, gain ")
+              +juce::String(minEffGain,2)+".."+juce::String(maxEffGain,2)
+              +juce::String::fromUTF8(
+                " dB); kiểm giới hạn DSP thật trước khi nhập.\n");
+    }
     t+="\n"+subMapExportCsv(cfg)+"\n";
     t+=juce::String::fromUTF8(
       "Mô hình điểm nguồn đẳng hướng, không gồm thùng loa/phòng/phản xạ. "
@@ -600,6 +641,41 @@ bool stage7SelfTest(juce::String& log){
            ||!rep2.contains(juce::String::fromUTF8(labelNames[lay])))
             labels=false;}
      chk(labels,"report nhan layout khop cfg ca 5 kieu xep");}
+    { // Vong E: Arc bu stack delay, stack layout doc, preset BOM/6 so.
+     SubMapConfig as;applySubLayout(as,2,6,1.2);
+     as.stack[0].delayMs=5;as.stack[1].delayMs=0;
+     applyArcDelay(as);
+     chk(subAudienceMetrics(as).coherenceCenter>0.99
+         &&subMapConfigValid(as),
+         "Arc bu chenh stack delay van dong pha tam");
+     SubMapConfig efStack;applySubLayout(efStack,0,4,1.0);
+     int lCount=0;for(auto&u:efStack.subs)if(u.stack==0)++lCount;
+     SubMapConfig chStack;applySubLayout(chStack,3,4,0.7);
+     int lChong=0;for(auto&u:chStack.subs)if(u.stack==0)++lChong;
+     chk(lCount==2&&lChong==2,"End-Fired/Chong chia stack L/R khong don R");
+     SubMapConfig prec;applySubLayout(prec,3,16,5.0);
+     SubMapConfig precBack;
+     chk(subMapParse(subMapSerialize(prec),precBack)
+         &&std::abs(precBack.spacing-prec.spacing)<1e-6
+         &&std::abs(precBack.subs.back().z-prec.subs.back().z)<1e-6,
+         "preset 6 so thap phan giu spacing/z chinh xac");
+     SubMapConfig bomBack;
+     chk(subMapParse(juce::String::fromUTF8("\xef\xbb\xbf")
+                     +subMapSerialize(prec),bomBack)
+         &&bomBack.subs.size()==16,"preset BOM UTF-8 nap duoc");
+     juce::String many=subMapSerialize(prec);
+     for(int i=0;i<4;++i)many+="sub=0,0,0.5,0,0,1,1\n";
+     chk(!subMapParse(many,bomBack),"preset hon 16 sub bi tu choi");
+     chk(std::isnan(speedOfSound(-100))&&std::isnan(speedOfSound(100)),
+         "speedOfSound ngoai -10..50 tra NaN");
+     double hx0,hx1,hy0,hy1;auto one=subHeatmap(prec,1,1,hx0,hx1,hy0,hy1);
+     chk(one.size()==1&&std::abs(one[0]-subPressureDb(prec,0,(hy0+hy1)/2,prec.earZ))<1e-9,
+         "heatmap 1x1 lay tam vung");
+     SubMapConfig eff;applySubLayout(eff,2,2,2.0);
+     eff.stack[0].delayMs=30;eff.subs[0].delayMs=30;
+     const auto effRep=subMapReport(eff,subAudienceMetrics(eff));
+     chk(effRep.contains("fc ")&&effRep.contains(juce::String::fromUTF8("giới hạn DSP")),
+         "report ghi fc va canh bao delay hieu dung vuot 40ms");}
     chk(subMapReport(arc,subAudienceMetrics(arc)).contains(juce::String::fromUTF8("điểm nguồn"))
         &&subMapReport(arc,subAudienceMetrics(arc)).contains(juce::String::fromUTF8("nhập tay DSP")),
         "bao cao ghi mo hinh diem nguon + nhap tay DSP");

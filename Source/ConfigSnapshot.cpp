@@ -1,4 +1,13 @@
 #include "ConfigSnapshot.h"
+#if defined(_WIN32)
+ #ifndef WIN32_LEAN_AND_MEAN
+  #define WIN32_LEAN_AND_MEAN
+ #endif
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <initializer_list>
@@ -20,11 +29,145 @@ namespace mn {
 
 ConfigSnapshotStore::ConfigSnapshotStore(juce::File file) : file_(std::move(file)) {}
 
+namespace {
+// Ghi toan bo byte xuong file va flush xuong dia truoc khi dong:
+// tren Windows CreateFileW + WriteFile lap + FlushFileBuffers (fsync
+// that, khong chi flush buffer cua stream); ngoai Windows dung JUCE
+// replaceWithText nhu cu. Loi giua chung: file dich co the do dang,
+// nen chi goi tren file tam roi thay nguyen tu sang dich that.
+bool writeBytesDurable(const juce::File& file, const void* data,
+                       size_t bytes) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
+                           GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const auto* p = static_cast<const unsigned char*>(data);
+    size_t left = bytes;
+    bool ok = true;
+    while (ok && left > 0) {
+        const DWORD chunk = (DWORD)std::min<size_t>(left, 1u << 20);
+        DWORD done = 0;
+        ok = WriteFile(h, p, chunk, &done, nullptr) != FALSE && done > 0;
+        if (ok) { p += done; left -= done; }
+    }
+    if (ok) ok = FlushFileBuffers(h) != FALSE;
+    ok = (CloseHandle(h) != FALSE) && ok;
+    return ok;
+#else
+    juce::MemoryBlock block(data, bytes);
+    return file.replaceWithData(block.getData(), block.getSize());
+#endif
+}
+bool writeTextDurable(const juce::File& file, const juce::String& text) {
+    const auto utf8 = text.toUTF8();
+    return writeBytesDurable(file, utf8.getAddress(),
+                             utf8.sizeInBytes() - 1);
+}
+// Thay dich bang file tam nguyen tu: Windows MoveFileExW
+// REPLACE_EXISTING|WRITE_THROUGH (metadata thay doi ghi thang xuong
+// dia); dich dang bi khoa chia se thi thu lai vai lan ngan roi bao
+// loi, khong xoa dich truoc de tranh khoang trong mat file. Ngoai
+// Windows: moveFileTo cua JUCE nhu cu.
+bool replaceFileDurable(const juce::File& tmp, const juce::File& dest) {
+#if defined(_WIN32)
+    for (int attempt = 0; attempt < 6; ++attempt) {
+        if (MoveFileExW(tmp.getFullPathName().toWideCharPointer(),
+                        dest.getFullPathName().toWideCharPointer(),
+                        MOVEFILE_REPLACE_EXISTING
+                            | MOVEFILE_WRITE_THROUGH)
+            != FALSE)
+            return true;
+        const DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED
+            && err != ERROR_LOCK_VIOLATION)
+            return false;
+        juce::Thread::sleep(20);
+    }
+    return false;
+#else
+    return tmp.moveFileTo(dest);
+#endif
+}
+// Flush thu muc chua file (best-effort): Windows mo thu muc bang
+// FILE_FLAG_BACKUP_SEMANTICS roi FlushFileBuffers; loi o day khong
+// lam hong lan luu da thay file + doc lai khop.
+void flushParentDirectory(const juce::File& file) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(
+        file.getParentDirectory().getFullPathName().toWideCharPointer(),
+        GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+        OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        FlushFileBuffers(h);
+        CloseHandle(h);
+    }
+#else
+    juce::ignoreUnused(file);
+#endif
+}
+juce::File uniqueSiblingTmp(const juce::File& dest, const char* tag) {
+    return dest.getSiblingFile(
+        dest.getFileName() + "." + tag + "-"
+        + juce::String(juce::Time::currentTimeMillis()) + "-"
+        + juce::String(juce::Random().nextInt(1000000000)) + ".tmp");
+}
+// Sao chep nguyen byte src -> dest an toan: ghi tam duy nhat cung
+// thu muc + flush + thay nguyen tu + doc lai so byte; loi thi xoa
+// tam, dest cu giu nguyen. Dung cho .bak/configs.corrupt/di tru.
+bool atomicCopyDurable(const juce::File& src, const juce::File& dest) {
+    juce::MemoryBlock bytes;
+    if (!src.loadFileAsData(bytes)) return false;
+    auto parent = dest.getParentDirectory();
+    if (!parent.isDirectory() && !parent.createDirectory()) return false;
+    auto tmp = uniqueSiblingTmp(dest, "copy");
+    if (!writeBytesDurable(tmp, bytes.getData(), bytes.getSize())
+        || !replaceFileDurable(tmp, dest)) {
+        tmp.deleteFile();
+        return false;
+    }
+    flushParentDirectory(dest);
+    juce::MemoryBlock back;
+    return dest.loadFileAsData(back) && back == bytes;
+}
+} // namespace
+
+bool ConfigSnapshotStore::migrateLegacyConfigsFile(const juce::File& dest,
+                                                   const juce::File& legacy,
+                                                   juce::String* error) {
+    if (dest.existsAsFile()) return true; // ban moi thang, khong dung cu
+    if (!legacy.existsAsFile()) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "Không có configs.json cũ để di trú");
+        return false;
+    }
+    if (!atomicCopyDurable(legacy, dest)) {
+        if (error)
+            *error = juce::String::fromUTF8(
+                "Không di trú được configs.json cũ sang thư mục Make Noise, "
+                "bản cũ vẫn giữ nguyên");
+        return false;
+    }
+    if (error) *error = {};
+    return true;
+}
+
 juce::File ConfigSnapshotStore::defaultFile() {
-    auto dir = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                   .getChildFile("MakeNoise");
+    const auto appData = juce::File::getSpecialLocation(
+        juce::File::userApplicationDataDirectory);
+    auto dir = appData.getChildFile("Make Noise");
     dir.createDirectory();
-    return dir.getChildFile("configs.json");
+    auto dest = dir.getChildFile("configs.json");
+    // Di tru mot lan tu thu muc cu "MakeNoise" (chi ConfigSnapshot
+    // tung dung ten nay, Main/settings/log deu "Make Noise"): sao
+    // chep khi dich chua co, khong xoa ban cu; loi di tru khong chan
+    // mo app, load() se bao chua co file va ban cu van con de cuu tay.
+    if (!dest.existsAsFile())
+        migrateLegacyConfigsFile(
+            dest, appData.getChildFile("MakeNoise")
+                      .getChildFile("configs.json"));
+    return dest;
 }
 
 juce::var ConfigSnapshotStore::emptyRoot() {
@@ -506,8 +649,10 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
         return false;
     }
     const auto kv = legacyCfgKv(cfgText);
-    const int baseBackend = dev->hasProperty("backend")
-        ? (int) dev->getProperty("backend") : 4;
+    // DynamicObject::getProperty chi 1 doi so (khac var::getProperty
+    // 2 doi so): thieu khoa tra var void -> mac dinh 4 nhu truoc.
+    const juce::var backendVar = dev->getProperty("backend");
+    const int baseBackend = backendVar.isVoid() ? 4 : (int) backendVar;
     // Driver: WinMM=1, WASAPI=2 Shared/3 Exclusive (cfg cu khong ghi
     // shared/exclusive: nen dang WASAPI thi giu nguyen 2/3, nen khac
     // thi Shared nhu .ps1), ASIO=4. Driver la/rong bo qua, giu nen.
@@ -749,7 +894,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                 "configs.corrupt-"
                 + juce::String(juce::Time::currentTimeMillis()) + "-"
                 + juce::String(juce::Random().nextInt(1000000000)) + ".json");
-        if (!file_.copyFileTo(backup)) {
+        if (!atomicCopyDurable(file_, backup)) {
             if (error)
                 *error = juce::String::fromUTF8(
                     "Không sao lưu được configs.json hỏng, không ghi đè");
@@ -758,11 +903,11 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     }
     // Tmp duy nhat theo thoi gian+ngau nhien: hai instance/luu dong
     // thoi khong tranh mot ten configs.tmp.json co dinh.
-    auto tmp = file_.getSiblingFile(
-        "configs.tmp-" + juce::String(juce::Time::currentTimeMillis()) + "-"
-        + juce::String(juce::Random().nextInt(1000000000)) + ".json");
+    auto tmp = uniqueSiblingTmp(file_, "tmp");
     const auto written = juce::JSON::toString(root);
-    if (!tmp.replaceWithText(written)) {
+    // Ghi tam + FlushFileBuffers truoc khi thay: mat dien sau khi
+    // thay khong de lai configs.json nua voi/trong.
+    if (!writeTextDurable(tmp, written)) {
         tmp.deleteFile();
         if (error) *error = juce::String::fromUTF8("Không ghi được file tạm configs");
         return false;
@@ -782,7 +927,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     const auto priorText = hadDest ? file_.loadFileAsString() : juce::String();
     bool bakReady = bak.existsAsFile();
     if (hadDest && !doc.corrupt) {
-        if (!file_.copyFileTo(bak)) {
+        if (!atomicCopyDurable(file_, bak)) {
             tmp.deleteFile();
             if (error)
                 *error = juce::String::fromUTF8("Không sao lưu được configs.json.bak");
@@ -796,15 +941,20 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     auto rollback = [&]() -> bool {
         if (!hadDest)
             return !file_.existsAsFile() || file_.deleteFile();
-        if (!doc.corrupt && bakReady && bak.copyFileTo(file_)
+        if (!doc.corrupt && bakReady && atomicCopyDurable(bak, file_)
             && file_.loadFileAsString() == priorText)
             return true;
-        if (file_.replaceWithText(priorText)
-            && file_.loadFileAsString() == priorText)
+        // Khoi phuc qua tam + thay nguyen tu, khong ghi de truc tiep
+        // len dich dang can cuu.
+        auto restoreTmp = uniqueSiblingTmp(file_, "restore");
+        const bool restored = writeTextDurable(restoreTmp, priorText)
+                              && replaceFileDurable(restoreTmp, file_);
+        if (!restored) restoreTmp.deleteFile();
+        if (restored && file_.loadFileAsString() == priorText)
             return true;
-        return bakReady && bak.copyFileTo(file_);
+        return bakReady && atomicCopyDurable(bak, file_);
     };
-    if (!tmp.moveFileTo(file_)) {
+    if (!replaceFileDurable(tmp, file_)) {
         tmp.deleteFile();
         const bool rolledBack = rollback();
         if (error)
@@ -817,6 +967,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // Read-back sau move: noi dung dich phai dung byte da ghi va
     // validate lai duoc; sai thi rollback ve trang thai truoc khi
     // ghi, ke ca khi chua tung co .bak/file dich.
+    flushParentDirectory(file_);
     const auto readBack = file_.loadFileAsString();
     juce::String readError;
     if (readBack != written
@@ -1233,6 +1384,65 @@ bool configSnapshotSelfTest(juce::String& log) {
                          sampleSnapshot("umc204hd-in", 1), &error)
               && dir.getChildFile("configs.corrupt.json").loadFileAsString() == "{hong"
               && !store.load().corrupt);
+    {   // Di tru thu muc cu MakeNoise -> Make Noise + luu ben vung.
+        auto migRoot = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                           .getChildFile("MakeNoiseConfigSelfTestMig-"
+                                         + juce::String(juce::Random().nextInt(1000000000)));
+        auto legacyDir = migRoot.getChildFile("MakeNoise");
+        auto newDir = migRoot.getChildFile("Make Noise");
+        legacyDir.createDirectory();
+        auto legacyFile = legacyDir.getChildFile("configs.json");
+        auto destFile = newDir.getChildFile("configs.json");
+        ConfigSnapshotStore legacyStore(legacyFile);
+        check(juce::String::fromUTF8("dựng configs cũ ở MakeNoise để test di trú"),
+              legacyStore.saveSlot(0, juce::String::fromUTF8("Cũ"),
+                                   sampleSnapshot("legacy-in", 0), &error));
+        const auto legacyBytes = legacyFile.loadFileAsString();
+        check(juce::String::fromUTF8("di trú sao chép nguyên byte, bản cũ giữ nguyên"),
+              ConfigSnapshotStore::migrateLegacyConfigsFile(destFile, legacyFile, &error)
+                  && destFile.loadFileAsString() == legacyBytes
+                  && legacyFile.loadFileAsString() == legacyBytes
+                  && !ConfigSnapshotStore(destFile).load().corrupt
+                  && ConfigSnapshotStore::slotName(
+                         ConfigSnapshotStore(destFile).load().root, 0)
+                         == juce::String::fromUTF8("Cũ"));
+        // Ca hai cung co: ban moi thang, khong de ban cu len.
+        ConfigSnapshotStore destStore(destFile);
+        check(juce::String::fromUTF8("lưu tiếp ở thư mục mới sau di trú"),
+              destStore.saveSlot(1, juce::String::fromUTF8("Mới"),
+                                 sampleSnapshot("new-in", 1), &error));
+        const auto destBytes = destFile.loadFileAsString();
+        check(juce::String::fromUTF8("cả hai cùng có thì không di trú đè bản mới"),
+              ConfigSnapshotStore::migrateLegacyConfigsFile(destFile, legacyFile, &error)
+                  && destFile.loadFileAsString() == destBytes
+                  && legacyFile.loadFileAsString() == legacyBytes);
+        check(juce::String::fromUTF8(".bak bằng đúng bản trước, không còn file tạm"),
+              newDir.getChildFile("configs.json.bak").loadFileAsString()
+                      == legacyBytes
+                  && newDir.findChildFiles(juce::File::findFiles, false,
+                                           "*.tmp").isEmpty());
+        // Khong co nguon: bao loi, khong tao dich rong.
+        auto orphanDest = migRoot.getChildFile("Trong")
+                              .getChildFile("configs.json");
+        check(juce::String::fromUTF8("không có bản cũ thì báo lỗi, không tạo file rỗng"),
+              !ConfigSnapshotStore::migrateLegacyConfigsFile(
+                   orphanDest,
+                   migRoot.getChildFile("KhongCo").getChildFile("configs.json"),
+                   &error)
+                  && error.isNotEmpty() && !orphanDest.existsAsFile());
+        // Ban cu hong van di tru nguyen byte de load() bao corrupt +
+        // saveSlot giu configs.corrupt.json, khong mat du lieu cu.
+        legacyFile.replaceWithText("{cu-hong");
+        destFile.deleteFile();
+        check(juce::String::fromUTF8("bản cũ hỏng di trú nguyên byte, load báo corrupt"),
+              ConfigSnapshotStore::migrateLegacyConfigsFile(destFile, legacyFile, &error)
+                  && destFile.loadFileAsString() == "{cu-hong"
+                  && ConfigSnapshotStore(destFile).load().corrupt);
+        check(juce::String::fromUTF8("thư mục mặc định chuẩn Make Noise"),
+              ConfigSnapshotStore::defaultFile().getParentDirectory()
+                      .getFileName() == "Make Noise");
+        migRoot.deleteRecursively();
+    }
     dir.deleteRecursively();
     log += allOk ? "SELFTEST PASS config-snapshot\n" : "SELFTEST FAIL config-snapshot\n";
     return allOk;

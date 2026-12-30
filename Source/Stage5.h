@@ -41,7 +41,7 @@ inline constexpr double kPinkCrestDb=14.0;
 inline double sanitizeCrestDb(double crest){
  return std::isfinite(crest)?juce::jmax(0.0,crest):kPinkCrestDb;}
 
-inline double clampTrimDb(double v){return std::isnan(v)?0.0:juce::jlimit(-60.0,24.0,v);} // NaN->0, +inf->24, -inf->-60; UI/Config van -60..12
+inline double clampTrimDb(double v){return std::isnan(v)?0.0:juce::jlimit(-60.0,12.0,v);} // NaN->0, +inf->12, -inf->-60; khop UI/Config -60..12 (vong E, truoc lech 24)
 inline double clampGenLevelDb(double v){return std::isfinite(v)?juce::jlimit(-60.0,0.0,v):-48.0;}
 inline int clampGenType(int t){return juce::jlimit(0,7,t);}
 inline double clampGenFreqHz(double f){return std::isfinite(f)?juce::jlimit(10.0,20000.0,f):1000.0;}
@@ -78,6 +78,16 @@ inline bool parseGenLevelDb(const juce::String& text,double& out){
  if(!std::isfinite(v))return false;
  out=clampGenLevelDb(v); return true;}
 inline double genWarningCrestDb(double crest){return sanitizeCrestDb(crest);}
+// PinkSweep (type 6): pink RMS=1 qua lowpass 1 cuc bam ft, he so co
+// dinh 1,27 cu cho RMS dau luot thap ~4,4 dB va cuoi luot cao ~1,7 dB
+// so nhan RMS (do mo phong seed 42, 48 kHz, cua so 1 s). Bu gain theo
+// ft: 1,27*2,36/sqrt(ln(1+ft/3)) khop RMS tung giay trong ~0,8 dB,
+// nhan RMS that dung muc dat thay vi thap dau luot.
+inline double pinkSweepGain(double ft){
+ double f=std::isfinite(ft)?juce::jlimit(20.0,20000.0,ft):20.0;
+ return juce::jlimit(0.5,2.5,1.27*2.36/std::sqrt(std::log(1.0+f/3.0)));}
+inline double genExpectedRmsDb(double req,double crest){
+ return clampGenLevelDbForCrest(req,crest);} // RMS ky vong sau kep crest, moi loai ke ca PinkSweep da bu gain
 struct Generator {
     // Mac dinh -48 dBFS va tat: khong tu phat, khong hop canh bao dB.
     std::atomic<int> type{0};
@@ -128,6 +138,12 @@ struct Generator {
     std::atomic<uint64_t> clippedSamples{0};
     std::atomic<bool> crestCappedAtomic{false};
     double wavPosLocal=0; uint64_t wavSeenGen=0; // chi thread phat
+    // Fade bat/tat/doi loai/doi muc (vong E): truoc chi Sweep/PinkSweep
+    // co fade 0,1s, cac loai con lai bat/tat/doi loai click cung.
+    // fadeGain ramp tuyen tinh 10 ms; doi loai khi dang nghe thi fade
+    // xuong bang loai cu roi moi chuyen loai moi va fade len.
+    // smoothLevelDb lam mem doi muc (tau 10 ms) tranh nhay bien do.
+    double fadeGain=0, smoothLevelDb=-48; int activeType=-1;
     bool audible() const {return audibleAtomic.load();}
     double activeCachedCrestDb() const {return cachedCrest.load();}
     bool levelCappedByCrest() const {return crestCappedAtomic.load();}
@@ -175,6 +191,7 @@ struct Generator {
     void reset(){phase=0;phase7k=0;sweepT=0;bpLow=bpBand=lpPink=0;pink.reset(42);
         pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
         rng=22222;wavPos=0;wavPosLocal=0;wavSeenGen=0;sweepDone=false;
+        fadeGain=0;smoothLevelDb=-48;activeType=-1;
         clippedSamples=0;crestCappedAtomic=false;}
     static double crestDb(int t){ // peak-RMS, gia dinh headroom (xem kPinkCrestDb)
         switch(clampGenType(t)){
@@ -189,13 +206,21 @@ struct Generator {
         return crestDb(ct);
     }
     float next(double sr){
-        if(!on.load()){audibleAtomic=false;crestCappedAtomic=false;return 0.0f;}
+        bool wantOn=on.load();
+        if(!wantOn&&fadeGain<=0.0){audibleAtomic=false;crestCappedAtomic=false;return 0.0f;}
         // Bien callback tu sanitize: sr/level/freq/type ghi tu ngoai
         // (settings hong, snapshot cu) khong duoc lam mau NaN/inf lot
         // ra DAC/meter/FFT, va sr sai khong duoc dau doc pha/AGC.
         if(!std::isfinite(sr)||sr<8000.0||sr>384000.0){
             audibleAtomic=false;return 0.0f; } // khong tien trang thai
-        int t=clampGenType(type.load());
+        int wantType=clampGenType(type.load());
+        if(activeType<0) activeType=wantType;
+        // Doi loai khi dang nghe: giu loai cu fade xuong het moi chuyen
+        bool switching=wantOn&&wantType!=activeType&&fadeGain>0.001;
+        if(wantOn&&wantType!=activeType&&!switching){
+            activeType=wantType;
+            if(activeType==4||activeType==6) sweepT=0; }
+        int t=activeType;
         double level=clampGenLevelDb(levelDb.load()); // non-finite -> -48
         double f=juce::jmin(clampGenFreqHz(freq.load()),0.45*sr);
         if(!std::isfinite(phase)) phase=0;
@@ -213,9 +238,18 @@ struct Generator {
         // -0,1-crest dBFS ke ca khi caller ghi thang levelDb cao
         // (AudioEngine da kep cung cong thuc nay, kep lai la idempotent).
         double capDb=-0.1-crest;
-        crestCappedAtomic=level>capDb+0.01;
-        double rms=std::pow(10.0,juce::jmin(level,capDb)/20.0);
-        audibleAtomic=true;
+        crestCappedAtomic=wantOn&&level>capDb+0.01;
+        double targetDb=juce::jmin(level,capDb);
+        if(!std::isfinite(smoothLevelDb)) smoothLevelDb=-48;
+        if(!std::isfinite(fadeGain)) fadeGain=0;
+        double aLv=1.0-std::exp(-1.0/(sr*0.010));
+        smoothLevelDb+=(targetDb-smoothLevelDb)*aLv;
+        double rms=std::pow(10.0,smoothLevelDb/20.0);
+        double fadeTarget=(wantOn&&!switching)?1.0:0.0;
+        double step=1.0/(0.010*sr); // fade 10 ms
+        fadeGain=juce::jlimit(0.0,1.0,
+            fadeGain+juce::jlimit(-step,step,fadeTarget-fadeGain));
+        audibleAtomic=fadeGain>0.0||wantOn;
         double s=0;
         const double twoPi=6.283185307179586;
         switch(t){
@@ -225,7 +259,7 @@ struct Generator {
         case 2: s=std::sin(phase)*1.41421356; phase+=twoPi*f/sr; break;
         case 3: s=(std::sin(phase)>=0?1.0:-1.0); phase+=twoPi*f/sr; break; // RMS=peak=1
         case 4: { // log sweep 20->20k, 10s, pha tich phan dung
-                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();audibleAtomic=false;return 0.0f;}
+                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
                   double ft=juce::jmin(20.0*std::pow(1000.0,sweepT/10.0),0.45*sr);
                   s=std::sin(phase)*1.41421356*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); phase+=twoPi*ft/sr; sweepT+=1.0/sr; break; }
         case 5: { if(!wav||wav->samples.empty()){audibleAtomic=false;return 0.0f;}
@@ -250,11 +284,11 @@ struct Generator {
                   wavPos.store((size_t)wavPosLocal,std::memory_order_relaxed);
                   break; }
         case 6: { // quet nhieu hong: pink qua lowpass 1 cuc bam fr, fade 0.1s
-                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();audibleAtomic=false;return 0.0f;}
+                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
                   double ft=juce::jmin(20.0*std::pow(1000.0,sweepT/10.0),0.45*sr);
                   double a=1.0-std::exp(-twoPi*ft/sr);
                   lpPink+=a*(normalizedPink(sr)-lpPink);
-                  s=lpPink*1.27*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); sweepT+=1.0/sr; break; }
+                  s=lpPink*pinkSweepGain(ft)*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); sweepT+=1.0/sr; break; }
         case 7: { // SMPTE 60Hz:7kHz 4:1, RMS=1; pha 7k rieng de viec
                   // wrap pha 60Hz khong lam nhay pha 7k (ti so khong nguyen)
                   double a=std::sin(phase), b=std::sin(phase7k);
@@ -264,7 +298,7 @@ struct Generator {
         }
         if(phase>twoPi*1000) phase=std::fmod(phase,twoPi);
         if(phase7k>twoPi*1000) phase7k=std::fmod(phase7k,twoPi);
-        double out=s*rms;
+        double out=s*rms*fadeGain;
         if(!std::isfinite(out)) return 0.0f;
         if(out>0.99){clippedSamples.fetch_add(1,std::memory_order_relaxed);out=0.99;}
         else if(out<-0.99){clippedSamples.fetch_add(1,std::memory_order_relaxed);out=-0.99;}

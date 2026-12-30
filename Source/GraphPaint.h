@@ -24,15 +24,18 @@ struct GraphPaintState {
     juce::Rectangle<int> menuArea, tabArea, dataArea, centreArea, ctrlArea,
         commandArea, rtaArea, spectroArea, scopeArea, tfArea;
     const SpectrumFrame* lastFrame = nullptr;
-    const SpectrumFrame* specFrames = nullptr;   // mang 4
+    const SpectrumFrame* specFrames = nullptr;   // mang specFrameCount
+    int specFrameCount = 4;
     const TFFrame* lastTF = nullptr;
     const TFFrame* lastTFPhase = nullptr; // Oct Phase rieng, cung phep do
-    const TFFrame* lastTFs = nullptr;            // mang 4
+    const TFFrame* lastTFs = nullptr;            // mang tfFrameCount
+    int tfFrameCount = 4;
     const CaptureStore* capture = nullptr;
     const std::vector<std::vector<double>>* spectroHistory = nullptr;
     const std::vector<double>* spectroCenterHz = nullptr; // tam dai cua hang spectro (metadata); thieu thi dung lastFrame neu khop kich thuoc, khong khop thi khong ve hang
     const std::vector<double>* irCache = nullptr;
-    const AudioEngine::TFSettings* tfSettings = nullptr; // mang 4
+    const AudioEngine::TFSettings* tfSettings = nullptr; // mang tfSettingsCount
+    int tfSettingsCount = 4;
     double traceDbOffset[4]{0, 0, 0, 0};
     std::pair<std::vector<float>, std::vector<float>> scope;
     float inRmsL = 0, inPeakL = 0, inRmsR = 0, inPeakR = 0, outPeakL = 0, outPeakR = 0;
@@ -68,13 +71,37 @@ struct GraphPaintState {
 // tan so duoi (RTA 30px, Spectrograph 20px) nhu ho so Suite do anh
 // (49px/33px tren 1920x1040). MainComponent dung chung de dat o chon
 // Phổ Vào/Oct va doc con tro khop pixel ve.
+// Khung cuc nho (DPI150 hep/thu nho toi da): dai nhan co lai theo
+// khung, plot luon nam trong frame va >=1px, khong am/khong tran ra
+// ngoai nhu withTrimmedLeft(54) tren khung rong <56. Khung thuong
+// Dai nhan <= nua khung thi giu nguyen nhu cu.
+inline juce::Rectangle<int> trimmedPlotArea(juce::Rectangle<int> frame,
+        int left, int bottom, int top, int right) {
+    if (frame.isEmpty()) return {frame.getX(), frame.getY(), 0, 0};
+    const int w = frame.getWidth(), h = frame.getHeight();
+    // Tong dai nhan toi da nua khung: khung hep plot con >= nua be
+    // rong/cao thay vi 1px sat mep phai/duoi. Khung thuong (dai nhan
+    // <= nua khung) giu nguyen tung dai nhu cu.
+    if (left + right > w / 2 && left + right > 0) {
+        const int cap = w / 2, sum = left + right;
+        left = left * cap / sum; right = cap - left;
+    }
+    if (top + bottom > h / 2 && top + bottom > 0) {
+        const int cap = h / 2, sum = top + bottom;
+        top = top * cap / sum; bottom = cap - top;
+    }
+    left = juce::jlimit(0, juce::jmax(0, w - 1), left);
+    right = juce::jlimit(0, juce::jmax(0, w - 1 - left), right);
+    top = juce::jlimit(0, juce::jmax(0, h - 1), top);
+    bottom = juce::jlimit(0, juce::jmax(0, h - 1 - top), bottom);
+    return {frame.getX() + left, frame.getY() + top,
+            w - left - right, h - top - bottom};
+}
 inline juce::Rectangle<int> spectrumPlotArea(juce::Rectangle<int> frame) {
-    if (frame.isEmpty()) return frame;
-    return frame.withTrimmedLeft(54).withTrimmedBottom(34).withTrimmedTop(2).withTrimmedRight(2);
+    return trimmedPlotArea(frame, 54, 34, 2, 2);
 }
 inline juce::Rectangle<int> spectroPlotArea(juce::Rectangle<int> frame) {
-    if (frame.isEmpty()) return frame;
-    return frame.withTrimmedLeft(54).withTrimmedBottom(34).withTrimmedTop(2).withTrimmedRight(2);
+    return trimmedPlotArea(frame, 54, 34, 2, 2);
 }
 inline double spectrumHzToFrac(double hz, double fMin, double fMax) {
     if (!std::isfinite(hz) || !std::isfinite(fMin) || !std::isfinite(fMax)
@@ -97,29 +124,47 @@ inline double spectrumFracToHz(double frac, double fMin, double fMax) {
 struct TfFrameAreas { juce::Rectangle<int> lin, phase, mag; };
 inline TfFrameAreas tfFrameAreas(juce::Rectangle<int> area) {
     TfFrameAreas t;
-    if (area.isEmpty()) return t;
-    int h = area.getHeight();
-    t.lin = area.removeFromTop(h * 24 / 100); area.removeFromTop(6);
-    t.phase = area.removeFromTop(h * 36 / 100); area.removeFromTop(6);
-    t.mag = area;
+    if (area.isEmpty()) {
+        t.lin = t.phase = t.mag = {area.getX(), area.getY(), 0, 0};
+        return t;
+    }
+    // Chieu cao khong am, tong 3 khung + 2 khe 6 <= h ke ca h<12
+    // (khe co lai truoc, khung con lai chia theo ti le cu).
+    const int h = area.getHeight(), gap = juce::jmin(6, h / 3);
+    const int avail = h - 2 * gap;
+    // h nho chia ti le tren avail de Magnitude khong bi 0; h thuong
+    // giu dung 24/36% cua h nhu cu.
+    const int linH = avail < 100 ? avail * 24 / 100
+                                 : juce::jmin(h * 24 / 100, avail);
+    const int phaseH = avail < 100 ? avail * 36 / 100
+                                   : juce::jmin(h * 36 / 100, avail - linH);
+    int y = area.getY();
+    t.lin = {area.getX(), y, area.getWidth(), linH}; y += linH + gap;
+    t.phase = {area.getX(), y, area.getWidth(), phaseH}; y += phaseH + gap;
+    t.mag = {area.getX(), y, area.getWidth(), juce::jmax(0, area.getBottom() - y)};
     return t;
 }
 inline TfFrameAreas tfSlotAreas(juce::Rectangle<int> a,const bool show[3]){
- TfFrameAreas r; if(a.isEmpty())return r;
- int n=(show[0]?1:0)+(show[1]?1:0)+(show[2]?1:0); if(n==0)n=1;
- int h=a.getHeight(),linH=show[0]?juce::jmax(56,h*24/100):0;
- int rest=h-linH-(n>1?6*(n-1):0);
+ TfFrameAreas r; if(a.isEmpty()){r.lin=r.phase=r.mag={a.getX(),a.getY(),0,0};return r;}
+ int n=(show[0]?1:0)+(show[1]?1:0)+(show[2]?1:0); if(n==0)return r;
+ // Khung cuc thap: khe va san Lin 56 co theo h, moi chieu cao >=0,
+ // tong khung + khe <= h, khong khung nao tran day (truoc day
+ // linH=56 tren h=40 cho rest am -> phase/mag am, y tran khung).
+ int h=a.getHeight(),gap=n>1?juce::jmin(6,h/(2*n)):0;
+ int avail=h-gap*(n-1);
+ int linH=show[0]?(avail<168?h*24/100
+   :juce::jlimit(0,avail,juce::jmax(juce::jmin(56,avail),h*24/100))):0;
+ if(show[0]&&(show[1]||show[2]))linH=juce::jmin(linH,avail);
+ int rest=avail-linH;
  int phaseH=show[1]?(show[2]?rest*47/100:rest):0;
  int magH=show[2]?rest-phaseH:0; int y=a.getY();
- if(show[0]){r.lin={a.getX(),y,a.getWidth(),linH};y+=linH+6;}
- if(show[1]){r.phase={a.getX(),y,a.getWidth(),phaseH};y+=phaseH+6;}
+ if(show[0]){r.lin={a.getX(),y,a.getWidth(),linH};y+=linH+gap;}
+ if(show[1]){r.phase={a.getX(),y,a.getWidth(),phaseH};y+=phaseH+gap;}
  if(show[2]){r.mag={a.getX(),y,a.getWidth(),magH};}
  return r;}
 inline juce::Rectangle<int> tfPlotArea(juce::Rectangle<int> frame, bool magFrame) {
     juce::ignoreUnused(magFrame); // dai phai 34px chung cho moi loai khung
-    if (frame.isEmpty()) return frame;
-    return frame.withTrimmedLeft(52).withTrimmedBottom(20)
-                .withTrimmedTop(2).withTrimmedRight(34);
+    return trimmedPlotArea(frame, 52, 20, 2, 34);
 }
 inline double tfHzToFrac(double hz) {
     if (!std::isfinite(hz) || hz <= 0) return 0.0;
@@ -140,12 +185,17 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
     const int W = area.getWidth(), H = area.getHeight();
     L.compactW = W < 760; L.compactH = H < 560;
     L.commandTwoRows = L.compactW;
-    L.menu = area.removeFromTop(L.compactH ? 20 : 22);
-    L.tab = showTab ? area.removeFromTop(L.compactH ? 24 : 26)
-                    : juce::Rectangle<int>();
-    L.command = showCommand
-        ? area.removeFromBottom(L.commandTwoRows ? 64 : 36)
-        : juce::Rectangle<int>();
+    // Khung cuc nho: moi dai co theo H, tong menu+tab+command <= H,
+    // centre khong am (removeFromTop/Bottom cua JUCE tu kep nhung
+    // data/ctrl contentW phai khop be rong that ben duoi).
+    int menuH = juce::jmin(H, L.compactH ? 20 : 22);
+    int tabH = showTab ? juce::jmin(H - menuH, L.compactH ? 24 : 26) : 0;
+    int cmdH = showCommand
+        ? juce::jmin(H - menuH - tabH, L.commandTwoRows ? 64 : 36) : 0;
+    L.menu = area.removeFromTop(menuH);
+    L.tab = showTab ? area.removeFromTop(tabH) : juce::Rectangle<int>();
+    L.command = showCommand ? area.removeFromBottom(cmdH)
+                            : juce::Rectangle<int>();
     int dataW = !showData ? 0 : (L.compactW ? 128
                                  : (W < 900 ? 132 : juce::jlimit(160, 190, W / 10)));
     int ctrlW = !showCtrl ? 0 : (L.compactW ? 176
@@ -153,16 +203,20 @@ inline MainLayout computeMainLayout(juce::Rectangle<int> area, bool showData,
     // Do thi toi thieu 340px: thu Data truoc, roi Ctrl (noi dung cuon).
     while (showData && W - dataW - ctrlW < 340 && dataW > 72) dataW -= 8;
     while (showCtrl && W - dataW - ctrlW < 340 && ctrlW > 160) ctrlW -= 8;
+    // W cuc hep (<232): Data/Ctrl co tiep theo W that, centre >=0 va
+    // contentW = be rong that, khong khai 72/160 khi khung chi 100px.
+    dataW = juce::jlimit(0, W, dataW);
+    ctrlW = juce::jlimit(0, W - dataW, ctrlW);
     L.data = area.removeFromLeft(dataW);
     L.ctrl = area.removeFromRight(ctrlW);
     L.centre = area;
-    L.dataContentW = dataW; // run136: vua khung, khong cuon ngang cat chu
-    L.ctrlContentW = ctrlW;
+    L.dataContentW = L.data.getWidth();
+    L.ctrlContentW = L.ctrl.getWidth();
     return L;
 }
 // Moc truc khung tren TF: buoc ms theo be rong de nhan khong chong
 // o DPI100/125/150 (khung logic hep khi DPI cao), moc dB theo chieu cao.
-inline double tfTopTickStepMs(int plotWidth){return plotWidth<360?10.0:5.0;} // plotWidth<=0 -> 10
+inline double tfTopTickStepMs(int plotWidth){return plotWidth<180?20.0:(plotWidth<360?10.0:5.0);} // hep: nhan ms khong chong
 inline std::vector<double> tfTopDbTicks(int plotHeight){
  if(plotHeight<70)return {0,-30,-60};
  if(plotHeight<110)return {0,-15,-30,-45,-60};
@@ -233,7 +287,19 @@ inline juce::Colour tfMagZeroDbLineColour(){
 inline juce::Colour tfMagZeroDbLabelColour(){
  return juce::Colour(0xffc8d2da);}
 // Tuong phan WCAG (luminance tuong doi sRGB) de selftest 2 skin.
+// Tuong phan gom alpha: mau a trong suot phai tron tren nen b truoc
+// khi tinh luminance (trang alpha 0 tren den la 1.0, khong phai 21).
+// Nen b co alpha thi tron tren den (khung TF den) lam nen cuoi.
 inline double tfColourContrastRatio(juce::Colour a,juce::Colour b){
+ auto over=[](juce::Colour fg,juce::Colour bg){
+  const double t=fg.getAlpha()/255.0;
+  auto mix=[t](int f,int g){return (int)std::lround(f*t+g*(1.0-t));};
+  return juce::Colour((juce::uint8)mix(fg.getRed(),bg.getRed()),
+                      (juce::uint8)mix(fg.getGreen(),bg.getGreen()),
+                      (juce::uint8)mix(fg.getBlue(),bg.getBlue()));};
+ const juce::Colour bgEff=over(b,juce::Colours::black);
+ const juce::Colour fgEff=over(a,bgEff);
+ a=fgEff; b=bgEff;
  auto lum=[](juce::Colour c){
   auto lin=[](double v){v/=255.0;
    return v<=0.04045?v/12.92:std::pow((v+0.055)/1.055,2.4);};
@@ -246,6 +312,112 @@ inline double tfColourContrastRatio(juce::Colour a,juce::Colour b){
 inline int tfMagZeroDbY(double magTop,double magBottom,int plotY,int plotH){
  if(!(magTop>magBottom)||plotH<=0||magTop<0.0||magBottom>0.0)return -1;
  return plotY+(int)std::lround((magTop-0.0)/(magTop-magBottom)*plotH);}
+
+// Vong F: khung do thi luon den ca 2 skin (tfFrameFillColour), nen
+// nhan truc phai sang ca skin Sang. Mau 39424a cu tren den chi ~1.9:1
+// (khong doc duoc); mau nay >10:1 tren den, selftest khoa nguong.
+inline juce::Colour graphFrameAxisTextColour(){return juce::Colour(0xffc8d2da);}
+// Nhan Hz khung hep: buoc nhay octave de tam nhan cach nhau >=~34px
+// (labW toi thieu 28 + khe). octPx>=34 ve du, 18..34 cach 1 octave,
+// hep hon cach 2 octave (31.5/250/2k/16k). Luoi van du moi octave.
+inline int hzLabelStrideForOctavePx(double octPx){
+ if(!std::isfinite(octPx)||octPx<18.0)return 3;
+ return octPx<34.0?2:1;}
+// Buoc nhan dB theo chieu cao: nhan cach nhau >=26px, buoc tron
+// 1.5/3/6/12/24/48/96. Khung thuong giu buoc nen (12 RTA, 3/6 Mag).
+inline double dbLabelStepDb(double span,int plotHeight,double baseStep){
+ if(!std::isfinite(span)||span<=0||!std::isfinite(baseStep)||baseStep<=0)
+  return 12.0;
+ double step=baseStep;
+ const int maxLabels=juce::jmax(2,plotHeight/26);
+ while(span/step>maxLabels&&step<96.0)step*=2.0;
+ return step;}
+// Legend capture trong plot: rong/ so hang kep theo plot that, khong
+// tran mep phai/day o khung hep/thap (252px/6 hang co dinh cu tran).
+inline int captureLegendWidth(int plotWidth){
+ return juce::jlimit(0,252,plotWidth-12);}
+inline int captureLegendRows(int plotHeight,int topOffset,int maxRows){
+ if(plotHeight<=topOffset+16||maxRows<=0)return 0;
+ return juce::jlimit(0,maxRows,(plotHeight-topOffset-4)/17);}
+// Nang tuong phan mau tren den bang tron ve trang (giu alpha/hue
+// tuong doi), toi khi dat nguong hoac trang. Dung cho nhan/luoi
+// chinh; khong doi mau trace Nguyen da chot (Phase/Coherence alpha).
+inline juce::Colour ensureContrastOnBlack(juce::Colour c,double minRatio){
+ if(!std::isfinite(minRatio)||minRatio<=1.0)return c;
+ for(int i=0;i<12&&tfColourContrastRatio(c,juce::Colours::black)<minRatio;++i){
+  auto mix=[](int v){return (juce::uint8)std::lround(v+(255-v)*0.22);};
+  c=juce::Colour(mix(c.getRed()),mix(c.getGreen()),mix(c.getBlue()))
+     .withAlpha(c.getAlpha()/255.0f);}
+ return c;}
+
+// Sanitize ban sao state truoc khi ve (B-M13): moi truong so ngoai
+// mien/NaN/Inf ve mac dinh an toan, loai khung theo dung slot, so
+// luong mang con tro kep theo count khai bao (null -> 0). Con tro
+// khong bi deref o day; noi ve van kiem null/valid tung frame.
+// paintGraphs dung ham nay; selftest kiem truc tiep tung mien.
+inline GraphPaintState sanitizeGraphPaintState(GraphPaintState c){
+ auto finiteOr=[](double v,double fb){return std::isfinite(v)?v:fb;};
+ auto finitePos=[](double v){return std::isfinite(v)&&v>0;};
+ c.mode=juce::jlimit(0,2,c.mode);
+ c.specFrameCount=c.specFrames?juce::jlimit(0,4,c.specFrameCount):0;
+ c.tfFrameCount=c.lastTFs?juce::jlimit(0,4,c.tfFrameCount):0;
+ c.tfSettingsCount=c.tfSettings?juce::jlimit(0,4,c.tfSettingsCount):0;
+ c.engineCount=juce::jlimit(0,4,c.engineCount);
+ c.selectedEngine=c.engineCount>0
+   ?juce::jlimit(0,c.engineCount-1,c.selectedEngine):0;
+ c.dbTop=juce::jlimit(-200.0,100.0,finiteOr(c.dbTop,-12));
+ c.dbBottom=juce::jlimit(-240.0,90.0,finiteOr(c.dbBottom,-96));
+ if(c.dbTop-c.dbBottom<6.0){c.dbTop=-12;c.dbBottom=-96;}
+ c.fMin=finitePos(c.fMin)?juce::jlimit(1.0,100000.0,c.fMin):20;
+ c.fMax=finitePos(c.fMax)?juce::jlimit(2.0,1000000.0,c.fMax):20000;
+ if(c.fMax<=c.fMin*1.01){c.fMin=20;c.fMax=20000;}
+ c.lockedHz=finitePos(c.lockedHz)
+   ?juce::jlimit(c.fMin,c.fMax,c.lockedHz):juce::jlimit(c.fMin,c.fMax,1000.0);
+ c.cursorHz=finitePos(c.cursorHz)
+   ?juce::jlimit(c.fMin,c.fMax,c.cursorHz):juce::jlimit(c.fMin,c.fMax,1000.0);
+ c.cursorDb=juce::jlimit(c.dbBottom,c.dbTop,finiteOr(c.cursorDb,c.dbBottom));
+ c.splLeqEnergy=juce::jmax(0.0,finiteOr(c.splLeqEnergy,0));
+ c.splPeakA=juce::jlimit(-240.0,200.0,finiteOr(c.splPeakA,-120));
+ c.splCalOffset=juce::jlimit(-50.0,150.0,finiteOr(c.splCalOffset,0));
+ c.splChannel=juce::jlimit(0,7,c.splChannel);
+ if(c.splLeqCount<0)c.splLeqCount=0;
+ c.scopeVolt=finitePos(c.scopeVolt)
+   ?juce::jlimit(1.0e-6,1.0e6,c.scopeVolt):1.0;
+ c.cohBlankThr=juce::jlimit(0.0,1.0,finiteOr(c.cohBlankThr,0));
+ c.tfMagTop=juce::jlimit(-120.0,120.0,finiteOr(c.tfMagTop,18));
+ c.tfMagBottom=juce::jlimit(-180.0,60.0,finiteOr(c.tfMagBottom,-18));
+ if(c.tfMagTop-c.tfMagBottom<6.0){c.tfMagTop=18;c.tfMagBottom=-18;}
+ c.pinkDb=juce::jlimit(-120.0,0.0,finiteOr(c.pinkDb,-48));
+ c.irTrackedMs=finiteOr(c.irTrackedMs,-1);
+ if(c.irTrackedMs<-1)c.irTrackedMs=-1;
+ c.tfTopMode=juce::jlimit(0,2,c.tfTopMode);
+ c.tfEngineCount=juce::jlimit(0,4,c.tfEngineCount);
+ c.selectedCapture=juce::jlimit(-1,100000,c.selectedCapture);
+ for(double&off:c.traceDbOffset)
+  off=juce::jlimit(-100.0,100.0,finiteOr(off,0));
+ for(float*mp:{&c.inRmsL,&c.inPeakL,&c.inRmsR,&c.inPeakR,
+               &c.outPeakL,&c.outPeakR})
+  *mp=(std::isfinite(*mp)&&*mp>0)?juce::jmin(*mp,10.0f):0.0f;
+ for(int&t:c.spectrumFrameType)t=(t==1)?1:0;
+ // Loai khung TF theo slot: tren Lin/Log/ETC, giua Phase/RTA/
+ // Spectro/Mag, duoi Mag/Spectro/Phase/RTA; ngoai tap ve mac dinh
+ // slot do, khong roi xuong nhanh ve khac im lang.
+ if(c.tfFrameType[0]!=0&&c.tfFrameType[0]!=3&&c.tfFrameType[0]!=4)
+  c.tfFrameType[0]=c.tfTopMode==1?3:(c.tfTopMode==2?4:0);
+ if(c.tfFrameType[1]!=1&&c.tfFrameType[1]!=5&&c.tfFrameType[1]!=6
+    &&c.tfFrameType[1]!=2)c.tfFrameType[1]=1;
+ if(c.tfFrameType[2]!=2&&c.tfFrameType[2]!=5&&c.tfFrameType[2]!=1
+    &&c.tfFrameType[2]!=6)c.tfFrameType[2]=2;
+ if(!c.tfSlotVisible[0]&&!c.tfSlotVisible[1]&&!c.tfSlotVisible[2])
+  c.tfSlotVisible[2]=true; // tat het thi giu Magnitude, khong khung den trong
+ // Vung ve am kich thuoc -> rong tai goc da kep, khong ve nguoc.
+ for(juce::Rectangle<int>*r:{&c.menuArea,&c.tabArea,&c.dataArea,
+      &c.centreArea,&c.ctrlArea,&c.commandArea,&c.rtaArea,
+      &c.spectroArea,&c.scopeArea,&c.tfArea})
+  if(r->getWidth()<0||r->getHeight()<0)
+   *r={r->getX(),r->getY(),0,0};
+ c.resultY=juce::jlimit(0,100000,c.resultY);
+ return c;}
 void paintGraphs(juce::Graphics& g, const GraphPaintState& s);
 // Selftest hieu nang ve that: paintGraphs vao juce::Image offscreen
 // 1000x720 (du lieu tong hop ghi ro), do ms/FPS paint, tai CPU compute lap

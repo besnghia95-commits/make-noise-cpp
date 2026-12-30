@@ -1,5 +1,8 @@
 #pragma once
 #include <array>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include "AudioTypes.h"
 #include "Backends.h"
@@ -10,10 +13,29 @@
 #include "TFEngine.h"
 #include "LiveIR.h"
 namespace mn {
+// Tran mau vao truoc meter/ring/FFT/TF/analyzer/ghi Sweep: float
+// ASIO/WASAPI co the vuot 1.0 hop le (headroom), nhung mau huu han
+// cuc lon (1e30, driver loi) qua sanitizeSample (chi NaN/inf->0)
+// se lam tran FFT float, EMA TF/Spectrum hong vinh vien va RMS
+// meter vo nghia. Kep +/-4 (+12 dBFS) giu headroom that, chan
+// huge-finite; NaN/inf thanh 0 nhu sanitizeSample.
+inline constexpr float kMaxInputSample=4.0f;
+inline float clampInputSample(float v){
+ return std::isfinite(v)?juce::jlimit(-kMaxInputSample,kMaxInputSample,v):0.0f;}
+inline bool inputSampleBad(float v){
+ return !std::isfinite(v)||std::abs(v)>kMaxInputSample;}
 class AudioEngine{
 public:
  LiveIrResult liveIr(int idx=0);
  AudioEngine();
+ // Huy engine trong khi thread phan tich dang chay: danh dau het
+ // song, cho analyze xong roi moi dong backend/huy member. Caller
+ // van phai giu engine song toi khi vao duoc ham (SafePointer o
+ // Main) hoac dung analyzeLoopbackAsync (giu analyzer song bang
+ // shared_ptr, khong cham this sau khi khoi dong thread).
+ ~AudioEngine();
+ AudioEngine(const AudioEngine&)=delete;
+ AudioEngine& operator=(const AudioEngine&)=delete;
  std::vector<DeviceInfo> listAllDevices();
  juce::Result open(const StreamConfig&);
  juce::Result start(); void stop(); void close();
@@ -179,7 +201,7 @@ public:
   // RMS khong huu han (mau NaN/inf lot vao ban ghi) khong bao gio
   // valid: NaN<-70 la false nen ban cu roi xuong valid=true.
   bool finite=true;
-  auto rms=[&](std::vector<float>&v){double e=0;for(float x:v){if(!std::isfinite(x))finite=false;else e+=(double)x*x;}
+  auto rms=[&](std::vector<float>&v){double e=0;for(float x:v){if(inputSampleBad(x))finite=false;else e+=(double)x*x;}
    return v.empty()?-120.0:10*std::log10(juce::jmax(1e-12,e/(double)v.size()));};
   r.meaRmsDb=rms(r.mea);r.refRmsDb=rms(r.ref);
   int reason=recInvalidReason.load();recInvalidReason=0;
@@ -262,7 +284,7 @@ public:
      invalidateSweepRecord(4);}
  int channelUseInMask() const {return inUseMask.load();}
  int channelUseOutMask() const {return outUseMask.load();}
- void setOutputTrimDb(int ch,double db){double nd=clampTrimDb(db);
+ void setOutputTrimDb(int ch,double db){double nd=clampTrimDb(db); // -60..12 dB, khop Stage5/UI/Config (vong E)
    if(recording.load()&&std::abs(nd-recTrimDb[ch&1].load())>0.01)
      invalidateSweepRecord(4);
    trimDb[ch&1]=nd;}
@@ -272,8 +294,21 @@ public:
    loopbackOn=on;} bool loopbackEnabled() const {return loopbackOn.load();}
  int generatorOutputMask() const {return genOutMask.load();}
  double pinkLevelDbfs() const {return gen.levelDb.load();}
- MeterState& meters(){return meter;}
+ // UI doc meter: lay xruns MOI NHAT tu backend ngay tai day, khong
+ // cho status() tick ke tiep moi cap nhat cache (UI chi doc meter
+ // thi xruns cu dung yen du backend da dem them). Callback van chi
+ // doc cache atomic, khong deref backend.
+ MeterState& meters(){refreshBackendCounters();return meter;}
+ uint64_t backendXruns() const {refreshBackendCounters();
+  return backendXrunsCached.load(std::memory_order_acquire);}
  LoopbackResult analyzeLoopback();
+ // Phan tich tren thread rieng an toan vong doi: thread giu
+ // shared_ptr analyzer + khoa + generation, khong cham this sau
+ // khi khoi dong, engine huy giua chung khong UAF (destructor cho
+ // khoa). done goi TREN THREAD PHAN TICH: caller phai tu marshal
+ // ve UI bang SafePointer/MessageManager, khong cham Component
+ // trong done. Tra false neu done rong (khong khoi dong thread).
+ bool analyzeLoopbackAsync(std::function<void(LoopbackResult)> done);
  LoopbackResult goldenSelfTest(){return analyzer.goldenSelfTest();}
  struct TFSettings{double delayMs=0; int bandsPerOctave=6; int phaseBandsPerOctave=12; int avgDepth=16; bool enabled=true; int meaCh=0,refCh=1,specBands=48; juce::String deviceId; juce::String specName; int specColor=0,specChan=0,specWeight=0,specAvg=4,specFft=8192; int tfTopMode=0;}; // tfTopMode: 0 Lin,1 Log,2 ETC theo tung TF engine
  TFSettings tfSettings[4];
@@ -322,7 +357,8 @@ public:
  juce::String status() const;
  bool isOpen() const {return backend!=nullptr;}
  bool deviceLost() const {bool lost=backend&&backend->deviceLost();
-   deviceLostCached.store(lost,std::memory_order_release);return lost;}
+   deviceLostCached.store(lost,std::memory_order_release);
+   refreshBackendCounters();return lost;}
  const StreamConfig& openConfig() const {return config;}
  uint64_t streamGeneration() const {return streamGen.load();}
 private:
@@ -332,7 +368,7 @@ private:
  // TF Mea/Ref = meaCh/refCh tuyet doi 0..7, thieu kenh khong do.
  void processMulti(const float* const* ins,int inCount,float* outL,float* outR,
                    int frames,double timestampSec,bool discontinuity=false);
- std::unique_ptr<IAudioBackend> backend; StreamConfig config; MeterState meter;
+ std::unique_ptr<IAudioBackend> backend; StreamConfig config; mutable MeterState meter;
  Generator gen; ScopeRing ring;
  std::vector<float> recMea,recRef;std::atomic<int> recCount{0};
  std::atomic<bool> recording{false};std::atomic<int> recInFlight{0};int recMeaCh=-1,recRefCh=-1,recEngine=0;double recSampleRate=48000;
@@ -468,7 +504,26 @@ private:
   gen.levelDb=rms;pinkDb=rms;} std::atomic<int> genOutMask{3};
  std::atomic<double> trimDb[2]{{0.0},{0.0}}; std::atomic<bool> loopbackOn{false};
  std::atomic<int> specActive{1},tfActive{1}; double maskGainL=0,maskGainR=0;
- LoopbackAnalyzer analyzer; SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
+ // Analyzer chia se: analyzeLoopbackAsync giu shared_ptr nen
+ // analyzer song qua ca khi engine huy; analyzeMutex (recursive,
+ // chia se cung) tuan tu hoa analyze voi open/start/stop/close/
+ // destructor de prepare() doi sampleRate/ring khong race phan
+ // tich dang doc sampleRate ngoai khoa ring cua LoopbackAnalyzer.
+ std::shared_ptr<LoopbackAnalyzer> analyzerShared{
+   std::make_shared<LoopbackAnalyzer>()};
+ LoopbackAnalyzer& analyzer{*analyzerShared};
+ std::shared_ptr<std::recursive_mutex> analyzeMutex{
+   std::make_shared<std::recursive_mutex>()};
+ std::shared_ptr<std::atomic<uint64_t>> analyzeGen{
+   std::make_shared<std::atomic<uint64_t>>(0)};
+ std::shared_ptr<std::atomic<bool>> aliveToken{
+   std::make_shared<std::atomic<bool>>(true)};
+ void refreshBackendCounters() const {
+   if(backend)backendXrunsCached.store(backend->xruns(),
+     std::memory_order_release);
+   meter.xruns.store(backendXrunsCached.load(std::memory_order_acquire)
+     +tsXruns.load(),std::memory_order_release);}
+ SpectrumEngine spectrumEngines[4]; TFEngine tfEngines[4]; juce::String lastStatus{juce::String::fromUTF8("Chưa mở thiết bị")};
  // Scratch sanitize khi block vao co NaN/inf: chi callback dung,
  // khong cap phat; block sach di thang con tro goc nhu cu.
  std::array<float,8192> cleanL{},cleanR{};

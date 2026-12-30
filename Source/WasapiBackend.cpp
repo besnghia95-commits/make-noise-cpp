@@ -1,9 +1,9 @@
-// WasapiBackend.cpp — successor vòng C sửa W1-W5 (Make Noise C++).
-// Nền: ci-vong-c-backends/WasapiBackend.cpp 31b8b8db (1166 dòng /
-// 51673 byte), verdict Noise KHÔNG ĐẠT W1-W5 trong
-// RA-MAIN-STAGE6-WASAPI-WINMM.md 2cbba6d5.
-// Hợp đồng: Backends.h 58319ded (makeWasapiBackend(bool)),
-// AudioTypes.h f95d0669 vòng B (IAudioBackend open/openMulti/start/
+// WasapiBackend.cpp — successor vòng E (Make Noise C++).
+// Nền: ci-vong-c-backends-sua/WasapiBackend.cpp afe20725
+// (1366 dòng / 62694 byte, đã sửa W1-W5).
+// Hợp đồng: Backends.h 08626520 vòng E (makeWasapiBackend(bool),
+// status/latency/xrun/deviceLost chỉ thiết bị hiện tại),
+// AudioTypes.h 51096f83 vòng E (IAudioBackend open/openMulti/start/
 // stop/close/status/latencyFrames/xruns/deviceLost, identity mạnh
 // "wasapi:" + GUID khác 0, bufferFrames 64..8192 lũy thừa 2,
 // inputChannelCount 1..8, callback outL/outR stereo, discontinuity).
@@ -55,6 +55,33 @@
 //     hai tập rate (DeviceInfo chỉ có một danh sách) nên rate đã
 //     hứa mở được cả mono In1 lẫn stereo In1-In2.
 //
+// Sửa vòng E (status/latency/xrun/deviceLost/openMulti/identity):
+//  - validateConfig đủ hợp đồng AudioTypes mới: kind thu/phát phải
+//    đúng kind() (Unknown/backend khác không map), rate chỉ
+//    44,1/48/96 kHz, kênh yêu cầu <= kênh thật đã khai (mono không
+//    mở stereo giả), phát phải stereo, id thu/phát khác nhau và
+//    samePhysicalDevice; openMulti ghi đè không còn bypass validate.
+//  - In1 trên endpoint stereo mở format stereo rồi chỉ lấy kênh 1
+//    theo stride thật, không mở format mono (shared engine có thể
+//    downmix L+R thành In1 giả). Mix capture >2 kênh bị chặn rõ
+//    (stereo conversion có thể trộn In3-In8 vào In1/In2, cần ASIO);
+//    listDevices không hứa rate cho endpoint đó. Rate list chỉ
+//    44,1/48/96 và probe đúng format sẽ mở.
+//  - Identity chuẩn hóa chữ thường; tên fallback "WASAPI" được gắn
+//    đuôi endpoint id để hai endpoint không tên không ghép cặp nhầm.
+//    open đối chiếu identity/tên/mix thật của endpoint với cfg và
+//    identity thu/phát thật với nhau, lệch thì chặn trước Initialize.
+//  - markLost ghi lý do + HRESULT (notification removed/state,
+//    endpoint inactive, COM, capture/render lỗi); status hiện lý
+//    do, identity đã xác lập hay chưa, capture stall >1 s. Sau
+//    close, xruns/deviceLost/counter của thiết bị cũ được xóa
+//    (chỉ còn "lỗi gần nhất" trong status), latency=0.
+//  - Counter xrun reset TRƯỚC client Start (notification/xrun đúng
+//    lúc khởi động không bị xóa), stop xóa queue/primed nên
+//    latency/status không giữ frame cũ, latency kẹp int.
+//  - Mẫu vào sanitize NaN/inf, mẫu ra limit +/-0.99 trước queue;
+//    data/dst null và capture stall đều đếm xrun+gap, không im lặng.
+//
 // CHƯA biên dịch trên Windows, CHƯA test soundcard/loa thật. Chỉ dùng
 // API WASAPI/COM chuẩn: IMMNotificationClient,
 // PKEY_Device_ContainerId, IMMDevice::GetState, StringFromGUID2,
@@ -62,6 +89,9 @@
 // khi stream đã Stop theo tài liệu Microsoft).
 #include "Backends.h"
 #if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX // chan macro min/max cua windows.h pha std::max
+#endif
 #include <windows.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -148,7 +178,7 @@ void readDeviceProps(IMMDevice* dev, juce::String& name,
         && !isZeroGuid(*v.puuid)) {
         wchar_t buf[64] = {};
         if (StringFromGUID2(*v.puuid, buf, 64) > 0)
-            identity = "wasapi:" + juce::String(buf);
+            identity = ("wasapi:" + juce::String(buf)).toLowerCase();
     }
     PropVariantClear(&v);
 }
@@ -246,6 +276,13 @@ struct WasapiShared {
     std::atomic<bool> lost{false};
     std::atomic<bool> gapPending{false};
     std::atomic<uint64_t> xruns{0};
+    // Lý do mất thiết bị gần nhất cho status(): mã LostReason ở dưới
+    // + HRESULT đi kèm (0 nếu không có). Giữ qua close để status
+    // hiện "lỗi gần nhất" trong khi deviceLost()/xruns() của thiết
+    // bị đã đóng trả false/0 đúng hợp đồng Backends vòng E.
+    std::atomic<int> lastLostReason{0};
+    std::atomic<int> lastLostHr{0};
+    std::atomic<bool> captureStalled{false};
     // W2: generation tăng mỗi lần close (open lại dùng generation
     // mới). stateMutex serialize bump generation với kiểm tra
     // generation của notification callback trong markLostIfGeneration
@@ -269,9 +306,19 @@ struct WasapiShared {
 // wake event. Không join, không gọi Stop từ đây (notification thread
 // của Windows và thread audio đều không được làm việc đó); owner gọi
 // stop()/close() từ thread UI để join và Stop client.
+enum LostReason {
+    LostNone = 0, LostDeviceRemoved, LostDeviceState, LostInactive,
+    LostCom, LostCapture, LostRender, LostReset, LostThread
+};
+
 void markLostLocked(const std::shared_ptr<WasapiShared>& shared,
-                    bool countXrun) {
+                    bool countXrun, int reason = LostInactive,
+                    HRESULT hr = S_OK) {
     bool wasLost = shared->lost.exchange(true);
+    if (!wasLost) {
+        shared->lastLostReason.store(reason);
+        shared->lastLostHr.store((int)hr);
+    }
     if (countXrun && !wasLost) shared->xruns.fetch_add(1);
     shared->gapPending.store(true);
     shared->running.store(false);
@@ -279,9 +326,24 @@ void markLostLocked(const std::shared_ptr<WasapiShared>& shared,
 }
 
 void markLost(const std::shared_ptr<WasapiShared>& shared,
-              bool countXrun) {
+              bool countXrun, int reason = LostInactive,
+              HRESULT hr = S_OK) {
     std::lock_guard<std::mutex> lock(shared->stateMutex);
-    markLostLocked(shared, countXrun);
+    markLostLocked(shared, countXrun, reason, hr);
+}
+
+juce::String lostReasonText(int reason) {
+    switch (reason) {
+        case LostDeviceRemoved: return U("endpoint bị gỡ");
+        case LostDeviceState: return U("endpoint đổi trạng thái khác ACTIVE");
+        case LostInactive: return U("endpoint không còn ACTIVE");
+        case LostCom: return U("không khởi tạo được COM trên thread audio");
+        case LostCapture: return U("lỗi capture stream");
+        case LostRender: return U("lỗi render stream");
+        case LostReset: return U("Reset buffer trước Start lỗi");
+        case LostThread: return U("không tạo được thread audio");
+        default: return U("lỗi stream");
+    }
 }
 
 // W2: chỉ markLost khi generation của notification client vẫn là
@@ -289,10 +351,10 @@ void markLost(const std::shared_ptr<WasapiShared>& shared,
 // giữ stateMutex với bumpGeneration nên không có cửa sổ race.
 bool markLostIfGeneration(const std::shared_ptr<WasapiShared>& shared,
                           uint64_t expectedGeneration,
-                          bool countXrun) {
+                          bool countXrun, int reason = LostInactive) {
     std::lock_guard<std::mutex> lock(shared->stateMutex);
     if (shared->generation != expectedGeneration) return false;
-    markLostLocked(shared, countXrun);
+    markLostLocked(shared, countXrun, reason);
     return true;
 }
 
@@ -348,7 +410,7 @@ public:
     HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(
             LPCWSTR pwstrDeviceId, DWORD dwNewState) override {
         if (matches(pwstrDeviceId) && dwNewState != DEVICE_STATE_ACTIVE)
-            markLostIfGeneration(shared, generation, true);
+            markLostIfGeneration(shared, generation, true, LostDeviceState);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
@@ -357,7 +419,8 @@ public:
     HRESULT STDMETHODCALLTYPE OnDeviceRemoved(
             LPCWSTR pwstrDeviceId) override {
         if (matches(pwstrDeviceId))
-            markLostIfGeneration(shared, generation, true);
+            markLostIfGeneration(shared, generation, true,
+                                 LostDeviceRemoved);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(
@@ -387,7 +450,7 @@ uint32_t queueCapacityFor(int bufferFrames, uint32_t captureFrames,
     uint64_t want = 16384;
     want = (std::max)(want, (uint64_t)bufferFrames * 4);
     want = (std::max)(want,
-                    (uint64_t)(captureFrames + renderFrames) * 2);
+                    ((uint64_t)captureFrames + (uint64_t)renderFrames) * 2);
     uint32_t cap = 16384;
     while (cap < want && cap < 131072) cap <<= 1;
     return cap;
@@ -437,8 +500,17 @@ public:
                     d.id = (flow == eCapture ? "wasapi-in:"
                                              : "wasapi-out:")
                          + juce::String(rawId);
+                    juce::String endpointId(rawId);
                     CoTaskMemFree(rawId);
                     readDeviceProps(dev.p, d.name, d.identity);
+                    if (d.name == "WASAPI") {
+                        // Không đọc được friendly name: gắn đuôi
+                        // endpoint id để hai endpoint cùng fallback
+                        // không bị sameDeviceName ghép thành một
+                        // soundcard/clock giả.
+                        d.name += " [" + endpointId.getLastCharacters(12)
+                                + "]";
+                    }
 
                     // Số kênh mix thật, nhưng chỉ khai phần WASAPI
                     // chứng minh được: thu In1-In2, phát Out1-Out2.
@@ -458,22 +530,29 @@ public:
                     }
                     int declared = mixChannels > 0
                                        ? juce::jmin(2, mixChannels) : 0;
+                    // Capture mix >2: WASAPI không mở được kênh
+                    // tuyệt đối (xem note/open), không khai 2 kênh
+                    // để cặp mặc định tự chọn endpoint không mở được.
+                    if (flow == eCapture && mixChannels > 2)
+                        declared = 0;
                     if (flow == eCapture) d.inputChannels = declared;
                     else d.outputChannels = declared;
 
-                    // W5 probe rate exact float32 đúng mọi số kênh
-                    // sẽ mở: capture khai 2 kênh thì probe cả mono
-                    // In1 (1 kênh) lẫn stereo In1-In2 (2 kênh) vì
-                    // open mono theo config vẫn xảy ra trên thiết bị
-                    // stereo; capture khai 1 kênh probe mono; render
-                    // luôn mở stereo nên probe 2 kênh. Không probe
-                    // In3-In8. DeviceInfo chỉ có một danh sách
-                    // sampleRates nên khai giao của các tập đã probe:
-                    // rate đã hứa mở được ở mọi số kênh đã khai,
-                    // không hứa rate chỉ mở được một phía kênh.
+                    // Probe rate exact float32 đúng format sẽ mở:
+                    // capture khai 2 kênh luôn mở format stereo kể
+                    // cả khi chỉ yêu cầu In1 (lấy kênh 1 theo
+                    // stride, không downmix mono), capture khai 1
+                    // kênh mở mono, render mở stereo. Chỉ probe
+                    // rate sản phẩm 44,1/48/96 kHz theo AudioTypes
+                    // (không hứa 88,2/176,4/192 rồi validate chặn).
+                    // Mix capture >2 kênh: không hứa rate, open bị
+                    // chặn vì stereo conversion có thể trộn
+                    // In3-In8 vào In1/In2 (cần ASIO).
                     d.sampleRates.clear();
                     if (declared > 0
-                        && (flow == eCapture || declared >= 2)) {
+                        && (flow == eRender
+                                ? declared >= 2
+                                : mixChannels <= 2)) {
                         ComPtr<IAudioClient> ac;
                         if (SUCCEEDED(dev->Activate(
                                 __uuidof(IAudioClient), CLSCTX_ALL,
@@ -481,9 +560,7 @@ public:
                             auto probeRates =
                                 [&](int probeChannels) {
                                 std::vector<int> rates;
-                                for (int sr : {44100, 48000, 88200,
-                                               96000, 176400,
-                                               192000}) {
+                                for (int sr : {44100, 48000, 96000}) {
                                     WAVEFORMATEXTENSIBLE f{};
                                     f.Format.wFormatTag =
                                         WAVE_FORMAT_EXTENSIBLE;
@@ -522,20 +599,7 @@ public:
                                 }
                                 return rates;
                             };
-                            if (flow == eCapture && declared >= 2) {
-                                auto monoRates = probeRates(1);
-                                auto stereoRates = probeRates(2);
-                                for (int sr : stereoRates)
-                                    if (std::find(monoRates.begin(),
-                                                  monoRates.end(),
-                                                  sr)
-                                        != monoRates.end())
-                                        d.sampleRates.push_back(sr);
-                            } else if (flow == eCapture) {
-                                d.sampleRates = probeRates(1);
-                            } else {
-                                d.sampleRates = probeRates(2);
-                            }
+                            d.sampleRates = probeRates(declared);
                         }
                     }
 
@@ -548,11 +612,18 @@ public:
                         note += U("; mix báo ")
                               + juce::String(mixChannels)
                               + U(" kênh, không khai phần chưa chứng minh");
+                    if (flow == eCapture && mixChannels > 2)
+                        note += U("; WASAPI không mở capture này: "
+                                  "format stereo có thể trộn In3-In8 "
+                                  "vào In1/In2, cần ASIO cho kênh "
+                                  "tuyệt đối");
                     if (flow == eCapture && declared >= 2)
-                        note += U("; sample rate đã probe cả mono "
-                                  "In1 và stereo In1-In2, chỉ khai "
-                                  "rate mở được cả hai");
-                    if (declared <= 0)
+                        note += U("; chỉ yêu cầu In1 vẫn mở format "
+                                  "stereo và lấy kênh 1, không downmix");
+                    if (flow == eRender && declared == 1)
+                        note += U("; phát mono bị chặn, đường phát "
+                                  "là stereo Out1/Out2");
+                    if (mixChannels <= 0)
                         note += U("; không đọc được số kênh thật");
                     if (d.identity.isEmpty())
                         note += U("; không đọc được ContainerId, ghép "
@@ -609,7 +680,7 @@ public:
                   "thread ngoài callback rồi thử lại"));
         if (!endpointActive(captureDevice.p)
             || !endpointActive(renderDevice.p)) {
-            markLost(shared, true);
+            markLost(shared, true, LostInactive);
             return juce::Result::fail(
                 U("WASAPI endpoint không còn ACTIVE, đóng rồi mở lại"));
         }
@@ -623,7 +694,7 @@ public:
         if (needsReset) {
             HRESULT resetHr = resetClientsLocked();
             if (FAILED(resetHr)) {
-                markLost(shared, true);
+                markLost(shared, true, LostReset, resetHr);
                 return juce::Result::fail(
                     U("WASAPI Reset trước Start lỗi HRESULT ")
                     + juce::String::toHexString((int)resetHr)
@@ -634,13 +705,20 @@ public:
         queue.reset();
         processedFrames = 0;
         shared->gapPending.store(false);
+        shared->captureStalled.store(false);
         primed.store(false);
+        // Reset counter TRƯỚC client Start: notification/xrun đúng
+        // lúc khởi động phải được đếm, không bị xóa sau Start.
+        shared->xruns.store(0);
+        droppedFrames.store(0);
+        underrunFrames.store(0);
+        underrunEstimatedFrames.store(0);
 
         // Prefill silence vào render buffer trước Start để không
         // underrun ngay đầu. Chỉ silence, backend không sinh mẫu.
+        needsReset = true; // prefill dở dang cũng phải Reset lượt sau
         auto prefill = prefillSilenceLocked();
         if (prefill.failed()) return prefill;
-        needsReset = true; // buffer đã có silence, lượt sau phải Reset
         if (shared->captureEvent) ResetEvent(shared->captureEvent);
         if (shared->renderEvent) ResetEvent(shared->renderEvent);
 
@@ -657,10 +735,6 @@ public:
                 + juce::String::toHexString((int)hr));
         }
         streamStarted.store(true);
-        shared->xruns.store(0);
-        droppedFrames.store(0);
-        underrunFrames.store(0);
-        underrunEstimatedFrames.store(0);
         shared->running.store(true);
         try {
             captureThread = std::thread([this] { captureLoop(); });
@@ -672,6 +746,7 @@ public:
             captureClient->Stop();
             renderClient->Stop();
             streamStarted.store(false);
+            markLost(shared, true, LostThread);
             return juce::Result::fail(U("WASAPI không tạo được thread audio"));
         }
         if (shared->lost.load()) {
@@ -697,11 +772,25 @@ public:
 
     juce::String status() const override {
         juce::String text = backendName(kind());
-        if (shared->lost.load())
-            text += U(" mất thiết bị/lỗi stream, đóng rồi mở lại");
-        else if (!opened.load())
+        if (shared->lost.load()) {
+            text += U(" mất thiết bị/lỗi stream (")
+                  + lostReasonText(shared->lastLostReason.load());
+            int hr = shared->lastLostHr.load();
+            if (hr != 0)
+                text += ", HRESULT " + juce::String::toHexString(hr);
+            text += U("), đóng rồi mở lại");
+        } else if (!opened.load()) {
             text += U(" chưa mở");
-        else if (shared->running.load())
+            int reason = shared->lastLostReason.load();
+            if (reason != LostNone) {
+                text += U(" | lỗi gần nhất: ")
+                      + lostReasonText(reason);
+                int hr = shared->lastLostHr.load();
+                if (hr != 0)
+                    text += ", HRESULT "
+                          + juce::String::toHexString(hr);
+            }
+        } else if (shared->running.load())
             text += U(" đang chạy");
         else
             text += U(" đã mở, chưa chạy");
@@ -717,6 +806,17 @@ public:
                   + juce::String(latencyFrames())
                   + U(" frame (capture+render+queue ")
                   + juce::String((int)queue.occupancy()) + ")";
+            text += U(" | identity thu ")
+                  + U(captureIdentityKnown.load()
+                          ? "đã xác lập (ContainerId)"
+                          : "chưa xác lập, ghép cặp dựa tên")
+                  + U(", phát ")
+                  + U(renderIdentityKnown.load()
+                          ? "đã xác lập (ContainerId)"
+                          : "chưa xác lập, ghép cặp dựa tên");
+            if (shared->captureStalled.load())
+                text += U(" | capture không có packet >1 s (stall), "
+                          "đã đếm xrun+gap");
         }
         uint64_t x = shared->xruns.load();
         if (x > 0)
@@ -744,15 +844,27 @@ public:
     // đang chờ trong queue ra. Không phải đo round-trip phần cứng.
     int latencyFrames() const override {
         if (!opened.load()) return 0;
-        return (int)captureFramesAtomic.load()
-             + (int)renderFramesAtomic.load()
-             + (int)queue.occupancy();
+        uint64_t total = (uint64_t)captureFramesAtomic.load()
+                       + (uint64_t)renderFramesAtomic.load()
+                       + (uint64_t)queue.occupancy();
+        return total > 2147483647ull ? 2147483647 : (int)total;
     }
     uint64_t xruns() const override { return shared->xruns.load(); }
     bool deviceLost() const override { return shared->lost.load(); }
 
 private:
     juce::String validateConfig(const StreamConfig& cfg) const {
+        // Đủ hợp đồng AudioTypes 51096f83 ngay tại backend: openMulti
+        // ghi đè không được bypass validate của đường mặc định.
+        if (!isKnownBackend(cfg.input.backend)
+            || !isKnownBackend(cfg.output.backend)
+            || cfg.input.backend != kind()
+            || cfg.output.backend != kind())
+            return U("WASAPI backend thu/phát chưa chọn hoặc không khớp ")
+                 + backendName(kind())
+                 + U(" (thu=") + backendName(cfg.input.backend)
+                 + U(", phát=") + backendName(cfg.output.backend)
+                 + U(") — chọn lại I-O, không mở thay backend khác");
         if (cfg.inputChannelCount > 2)
             return U("WASAPI chưa chứng minh ánh xạ In3-In8, cần ASIO"
                      " (yêu cầu In1..In")
@@ -762,13 +874,36 @@ private:
                  + juce::String(cfg.inputChannelCount);
         if (cfg.pairStart != 0)
             return U("WASAPI chỉ mở In1/In2, pairStart phải bằng 0");
+        if (cfg.input.inputChannels == 0)
+            return U("WASAPI chưa xác lập số kênh vào thật của thiết bị thu: ")
+                 + cfg.input.name;
+        if (cfg.input.inputChannels < 0 || cfg.input.inputChannels > 64)
+            return U("WASAPI số kênh vào khai không hợp lệ: ")
+                 + cfg.input.name;
+        if (cfg.inputChannelCount > cfg.input.inputChannels)
+            return U("WASAPI yêu cầu In1..In")
+                 + juce::String(cfg.inputChannelCount)
+                 + U(" nhưng thiết bị thu chỉ có ")
+                 + juce::String(cfg.input.inputChannels)
+                 + U(" kênh vào thật: ") + cfg.input.name
+                 + U(" — không nhân đôi mono thành Ref giả");
+        if (cfg.output.outputChannels == 0)
+            return U("WASAPI chưa xác lập số kênh ra thật của thiết bị phát: ")
+                 + cfg.output.name;
+        if (cfg.output.outputChannels < 2
+            || cfg.output.outputChannels > 64)
+            return U("WASAPI thiết bị phát phải có stereo Out1/Out2 thật: ")
+                 + cfg.output.name;
         if (cfg.bufferFrames < 64 || cfg.bufferFrames > 8192
             || (cfg.bufferFrames & (cfg.bufferFrames - 1)) != 0)
             return U("WASAPI bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
                  + juce::String(cfg.bufferFrames);
-        if (cfg.sampleRate <= 0)
-            return U("WASAPI tốc độ lấy mẫu không hợp lệ: ")
+        if (cfg.sampleRate != 44100 && cfg.sampleRate != 48000
+            && cfg.sampleRate != 96000)
+            return U("WASAPI tốc độ lấy mẫu không hỗ trợ (chỉ 44100/48000/96000): ")
                  + juce::String(cfg.sampleRate);
+        if (cfg.input.id == cfg.output.id)
+            return U("WASAPI thu/phát cùng một endpoint, không phải cặp vào/ra");
         if (!cfg.input.id.startsWith("wasapi-in:")
             || cfg.input.id.fromFirstOccurrenceOf(":", false, false)
                    .isEmpty())
@@ -779,6 +914,10 @@ private:
                    .isEmpty())
             return U("WASAPI id thiết bị phát không hợp lệ: ")
                  + cfg.output.id;
+        if (!samePhysicalDevice(cfg.input, cfg.output))
+            return U("WASAPI thu/phát khác thiết bị, khác clock "
+                     "(loopback yêu cầu cùng soundcard): ")
+                 + cfg.input.name + " / " + cfg.output.name;
         return {};
     }
 
@@ -804,6 +943,11 @@ private:
         requestedBuffer.store(cfg.bufferFrames);
         sampleRateAtomic.store(cfg.sampleRate);
         shared->lost.store(false);
+        shared->lastLostReason.store(LostNone);
+        shared->lastLostHr.store(0);
+        shared->captureStalled.store(false);
+        captureIdentityKnown.store(false);
+        renderIdentityKnown.store(false);
         shared->xruns.store(0);
         droppedFrames.store(0);
         underrunFrames.store(0);
@@ -825,11 +969,21 @@ private:
             cfg.bufferFrames, captureFramesAtomic.load(),
             renderFramesAtomic.load()));
 
+        // Identity thật hai phía cùng xác lập mà khác nhau là khác
+        // soundcard/clock dù cfg khai tên giống nhau: chặn trước mở.
+        if (actualCaptureIdentity.isNotEmpty()
+            && actualRenderIdentity.isNotEmpty()
+            && actualCaptureIdentity != actualRenderIdentity) {
+            closeLocked();
+            return juce::Result::fail(
+                U("WASAPI identity thu/phát thật khác nhau (khác "
+                  "soundcard/clock), chọn đúng một soundcard"));
+        }
         result = registerNotificationLocked();
         if (result.failed()) { closeLocked(); return result; }
         if (!endpointActive(captureDevice.p)
             || !endpointActive(renderDevice.p)) {
-            markLost(shared, true);
+            markLost(shared, true, LostInactive);
             closeLocked();
             return juce::Result::fail(
                 U("WASAPI endpoint không còn ACTIVE khi mở"));
@@ -865,13 +1019,69 @@ private:
             return juce::Result::fail(
                 U("Không thấy endpoint WASAPI (đã rút?): ") + id);
         (capture ? captureEndpointId : renderEndpointId) = id;
+        // Đối chiếu endpoint thật với cfg: identity/tên lệch là cfg
+        // cũ/thiết bị đã đổi, chặn trước Initialize thay vì mở nhầm.
+        {
+            juce::String actualName, actualIdentity;
+            readDeviceProps(device.p, actualName, actualIdentity);
+            if (actualName == "WASAPI")
+                actualName += " [" + id.getLastCharacters(12) + "]";
+            const DeviceInfo& want = capture ? config.input
+                                             : config.output;
+            if (want.identity.isNotEmpty()
+                && actualIdentity != want.identity.toLowerCase())
+                return juce::Result::fail(
+                    U("WASAPI identity endpoint thật không khớp cấu hình ")
+                    + U(capture ? "(thu): " : "(phát): ") + want.name
+                    + U(" — Làm mới rồi chọn lại I-O"));
+            if (want.name.isNotEmpty() && actualName != want.name)
+                return juce::Result::fail(
+                    U("WASAPI tên endpoint thật không khớp cấu hình ")
+                    + U(capture ? "(thu): " : "(phát): ") + want.name
+                    + U(" / ") + actualName
+                    + U(" — Làm mới rồi chọn lại I-O"));
+            (capture ? actualCaptureIdentity : actualRenderIdentity)
+                = actualIdentity;
+            (capture ? captureIdentityKnown : renderIdentityKnown)
+                .store(actualIdentity.isNotEmpty());
+        }
         auto& client = capture ? captureClient : renderClient;
         if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL,
                                     nullptr, (void**)client.put())))
             return juce::Result::fail(
                 U("Không kích hoạt được WASAPI client"));
 
-        int channels = capture ? config.inputChannelCount : 2;
+        // Format capture theo kênh endpoint đã khai (1 hoặc 2), không
+        // theo số kênh yêu cầu: yêu cầu In1 trên endpoint stereo vẫn
+        // mở stereo và lấy kênh 1 theo stride, tránh downmix mono.
+        int channels = capture
+            ? juce::jmin(2, config.input.inputChannels) : 2;
+        if (capture) captureFormatChannels = channels;
+        // Mix thật: capture mix >2 kênh thì format stereo có thể bị
+        // shared engine trộn In3-In8 vào In1/In2; mix ít hơn format
+        // thì kênh khai là giả. Cả hai đều chặn rõ, cần ASIO/chọn lại.
+        {
+            WAVEFORMATEX* mix = nullptr;
+            if (FAILED(client->GetMixFormat(&mix)) || mix == nullptr)
+                return juce::Result::fail(
+                    U("WASAPI không đọc được mix format ")
+                    + U(capture ? "(thu)" : "(phát)"));
+            int mixChannels = (int)mix->nChannels;
+            CoTaskMemFree(mix);
+            if (capture && mixChannels > 2)
+                return juce::Result::fail(
+                    U("WASAPI mix capture báo ")
+                    + juce::String(mixChannels)
+                    + U(" kênh: format stereo có thể trộn In3-In8 "
+                        "vào In1/In2, cần ASIO cho kênh tuyệt đối"));
+            if (mixChannels < channels)
+                return juce::Result::fail(
+                    U("WASAPI mix thật chỉ có ")
+                    + juce::String(mixChannels)
+                    + U(" kênh, ít hơn format sẽ mở ")
+                    + juce::String(channels) + U(" kênh ")
+                    + U(capture ? "(thu)" : "(phát)"));
+        }
         WAVEFORMATEXTENSIBLE fmt{};
         fmt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
         fmt.Format.nChannels = (WORD)channels;
@@ -1038,6 +1248,7 @@ private:
         UINT32 available = renderFrames;
         BYTE* dst = nullptr;
         hr = renderService->GetBuffer(available, &dst);
+        if (SUCCEEDED(hr) && dst == nullptr) hr = E_POINTER;
         if (FAILED(hr))
             return juce::Result::fail(
                 U("WASAPI prefill GetBuffer lỗi HRESULT ")
@@ -1079,6 +1290,11 @@ private:
         }
         if (shared->captureEvent) ResetEvent(shared->captureEvent);
         if (shared->renderEvent) ResetEvent(shared->renderEvent);
+        // Frame cũ trong queue không thuộc lượt chạy sau: xóa để
+        // latency/status sau stop không báo queue stale.
+        queue.reset();
+        primed.store(false);
+        shared->captureStalled.store(false);
     }
 
     void closeLocked() {
@@ -1099,6 +1315,20 @@ private:
         callback = nullptr;
         callbackMulti = nullptr;
         opened.store(false);
+        // Hợp đồng Backends vòng E: xruns/deviceLost chỉ thiết bị
+        // hiện tại. Sau close không còn thiết bị hiện tại nên xóa
+        // lost/counter cũ; lý do lỗi gần nhất giữ trong status.
+        shared->lost.store(false);
+        shared->xruns.store(0);
+        droppedFrames.store(0);
+        underrunFrames.store(0);
+        underrunEstimatedFrames.store(0);
+        shared->gapPending.store(false);
+        shared->captureStalled.store(false);
+        captureIdentityKnown.store(false);
+        renderIdentityKnown.store(false);
+        actualCaptureIdentity = {};
+        actualRenderIdentity = {};
         captureFramesAtomic.store(0);
         renderFramesAtomic.store(0);
         queue.reset();
@@ -1108,7 +1338,10 @@ private:
 
     void captureLoop() {
         ComInit com;
-        if (!com.usable()) { markLost(shared, true); return; }
+        if (!com.usable()) {
+            markLost(shared, true, LostCom, com.hr);
+            return;
+        }
         DWORD taskIndex = 0;
         HANDLE task =
             AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
@@ -1116,13 +1349,19 @@ private:
         std::vector<float> insBuf[2];
         for (auto& b : insBuf) b.assign(8192, 0.0f);
         const int nCh = config.inputChannelCount; // 1..2, đã chặn ở open
+        const int stride = captureFormatChannels; // format thật 1..2
+        auto lastPacket = std::chrono::steady_clock::now();
+        bool stallEpisode = false;
 
         while (shared->running.load() && !shared->lost.load()) {
             bool didWork = false;
             while (shared->running.load() && !shared->lost.load()) {
                 UINT32 packet = 0;
                 HRESULT hr = captureService->GetNextPacketSize(&packet);
-                if (FAILED(hr)) { markLost(shared, true); break; }
+                if (FAILED(hr)) {
+                    markLost(shared, true, LostCapture, hr);
+                    break;
+                }
                 if (packet == 0) break;
                 BYTE* data = nullptr;
                 UINT32 frames = 0;
@@ -1130,8 +1369,16 @@ private:
                 UINT64 pos = 0;
                 hr = captureService->GetBuffer(&data, &frames, &flags,
                                                &pos, nullptr);
-                if (FAILED(hr)) { markLost(shared, true); break; }
+                if (FAILED(hr)) {
+                    markLost(shared, true, LostCapture, hr);
+                    break;
+                }
                 didWork = true;
+                if (frames > 0) {
+                    lastPacket = std::chrono::steady_clock::now();
+                    stallEpisode = false;
+                    shared->captureStalled.store(false);
+                }
                 bool silent =
                     (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
                 bool discontinuity =
@@ -1153,9 +1400,15 @@ private:
                     if (!silent && src != nullptr) {
                         for (UINT32 i = 0; i < chunk; ++i)
                             for (int c = 0; c < nCh; ++c)
-                                insBuf[c][i] =
-                                    src[(offset + i) * (UINT32)nCh
-                                        + (UINT32)c];
+                                insBuf[c][i] = sanitizeSample(
+                                    src[(offset + i) * (UINT32)stride
+                                        + (UINT32)c]);
+                    } else if (!silent && src == nullptr
+                               && chunk > 0) {
+                        // Packet có frame mà không có data và không
+                        // cờ SILENT: mất mẫu thật, đếm xrun+gap.
+                        discontinuity = true;
+                        shared->xruns.fetch_add(1);
                     }
                     bool gap = discontinuity
                         || shared->gapPending.exchange(false);
@@ -1177,6 +1430,10 @@ private:
                                  ts, nCh, gap);
                     }
                     processedFrames += chunk;
+                    for (UINT32 i = 0; i < chunk; ++i) {
+                        outL[i] = limitSample(outL[i]);
+                        outR[i] = limitSample(outR[i]);
+                    }
                     uint32_t dropped =
                         queue.push(outL.data(), outR.data(), chunk);
                     primed.store(true);
@@ -1194,9 +1451,22 @@ private:
                     shared->gapPending.store(true);
                 }
             }
-            if (!didWork && shared->running.load()
-                && shared->captureEvent)
-                WaitForSingleObject(shared->captureEvent, 100);
+            if (!didWork && shared->running.load()) {
+                // Stall: đã primed mà >1 s không packet là mất mẫu
+                // thật dù endpoint chưa báo removed. Đếm xrun+gap
+                // một lần mỗi đợt, status hiện stall; packet trở
+                // lại thì xóa cờ. Không markLost vì có thể hồi.
+                if (primed.load() && !stallEpisode
+                    && std::chrono::steady_clock::now() - lastPacket
+                           > std::chrono::seconds(1)) {
+                    stallEpisode = true;
+                    shared->captureStalled.store(true);
+                    shared->xruns.fetch_add(1);
+                    shared->gapPending.store(true);
+                }
+                if (shared->captureEvent)
+                    WaitForSingleObject(shared->captureEvent, 100);
+            }
         }
         if (task) AvRevertMmThreadCharacteristics(task);
     }
@@ -1206,7 +1476,11 @@ private:
     bool writeRenderBlock(uint32_t want, uint32_t& copiedOut) {
         BYTE* dstBytes = nullptr;
         HRESULT hr = renderService->GetBuffer(want, &dstBytes);
-        if (FAILED(hr)) { markLost(shared, true); return false; }
+        if (SUCCEEDED(hr) && dstBytes == nullptr) hr = E_POINTER;
+        if (FAILED(hr)) {
+            markLost(shared, true, LostRender, hr);
+            return false;
+        }
         auto* dst = (float*)dstBytes;
         uint32_t copied = queue.popInterleaved(dst, want);
         if (copied < want) {
@@ -1220,14 +1494,20 @@ private:
         }
         hr = renderService->ReleaseBuffer(
             want, copied == 0 ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
-        if (FAILED(hr)) { markLost(shared, true); return false; }
+        if (FAILED(hr)) {
+            markLost(shared, true, LostRender, hr);
+            return false;
+        }
         copiedOut = copied;
         return true;
     }
 
     void renderLoop() {
         ComInit com;
-        if (!com.usable()) { markLost(shared, true); return; }
+        if (!com.usable()) {
+            markLost(shared, true, LostCom, com.hr);
+            return;
+        }
         DWORD taskIndex = 0;
         HANDLE task =
             AvSetMmThreadCharacteristicsW(L"Pro Audio", &taskIndex);
@@ -1266,7 +1546,10 @@ private:
                 UINT32 padding = 0;
                 HRESULT hr =
                     renderClient->GetCurrentPadding(&padding);
-                if (FAILED(hr)) { markLost(shared, true); break; }
+                if (FAILED(hr)) {
+                    markLost(shared, true, LostRender, hr);
+                    break;
+                }
                 if (padding > 0) continue; // event sớm, chờ buffer trống
                 for (int i = 0; i < 3 && shared->running.load()
                                 && queue.occupancy() < renderFrames;
@@ -1282,7 +1565,10 @@ private:
             // capture.
             UINT32 padding = 0;
             HRESULT hr = renderClient->GetCurrentPadding(&padding);
-            if (FAILED(hr)) { markLost(shared, true); break; }
+            if (FAILED(hr)) {
+                markLost(shared, true, LostRender, hr);
+                break;
+            }
             UINT32 available =
                 padding < renderFrames ? renderFrames - padding : 0;
             if (available == 0) {
@@ -1333,6 +1619,10 @@ private:
     std::atomic<bool> streamStarted{false};
     std::atomic<bool> primed{false};
     std::atomic<bool> comChangedMode{false};
+    std::atomic<bool> captureIdentityKnown{false};
+    std::atomic<bool> renderIdentityKnown{false};
+    int captureFormatChannels = 2; // chỉ lifecycle/capture thread đọc
+    juce::String actualCaptureIdentity, actualRenderIdentity;
     std::atomic<uint32_t> captureFramesAtomic{0};
     std::atomic<uint32_t> renderFramesAtomic{0};
     std::atomic<int> requestedBuffer{0};

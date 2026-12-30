@@ -42,7 +42,7 @@ struct SubMapMetrics {
 // toan duoi day tu kiem: cfg invalid cho NaN/metrics NaN/vector rong/
 // chuoi rong hoac bao loi ro, khong kep thanh so gia.
 bool subMapConfigValid(const SubMapConfig& cfg, juce::String* error = nullptr);
-double speedOfSound(double tempC); // tempC NaN/inf -> NaN
+double speedOfSound(double tempC); // ngoai -10..50 C/NaN/inf -> NaN
 // Dung bo cuc 2..16 sub. Tu do (4): giu toa do hien co, chi doi so luong.
 // layout/count/spacing ngoai mien, NaN, scalar/stack/sub Tu do cu hong:
 // giu nguyen cfg. Layout tu sinh (0..3) khong bao gio ra ngoai mien
@@ -53,9 +53,12 @@ double speedOfSound(double tempC); // tempC NaN/inf -> NaN
 void applySubLayout(SubMapConfig& cfg, int layout, int count, double spacing);
 // Arc delay: diem tham chieu = tam vung khang gia (0, audDist+audDepth/2, earZ).
 // Mat song muc tieu: song cau hoi tu dong pha tai diem tham chieu, tuc
-// thoi gian toi d_i/c + delay_i bang nhau moi sub. Sub GAN diem dich hon
-// (thuong sub giua) nhan delay LON hon: delay_i = (d_max - d_i)/c >= 0,
-// sub xa nhat delay 0, kep tran 40 ms dung mien config/DSP: hinh hoc
+// thoi gian toi d_i/c + delay_hieu_dung_i bang nhau moi sub, trong do
+// delay hieu dung = delay sub + delay stack cua no: Arc tru stack delay
+// tung sub (chon hang so chung nho nhat de delay sub >= 0) nen stack
+// hai ben lech nhau van dong pha tam; dao cuc stack khong bu duoc.
+// Sub GAN diem dich hon nhan delay hieu dung LON hon, kep delay sub
+// tran 40 ms dung mien config/DSP: hinh hoc
 // cuc doan can hon 40 ms thi sub gan bi kep o 40 (dong pha tam khong
 // con tuyet doi), khong ghi delay ngoai mien lam cfg invalid.
 void applyArcDelay(SubMapConfig& cfg);
@@ -72,7 +75,9 @@ std::vector<double> subPolarDb(const SubMapConfig& cfg);
 // diem tren luoi score 15x11 (metrics bao cao 21x15); stack khong toi
 // uu. Objective la/cfg invalid: giu nguyen cfg, metrics NaN.
 SubMapMetrics optimizeSubMap(SubMapConfig& cfg, int objective);
-juce::String subMapSerialize(const SubMapConfig& cfg);       // preset luu/nap; cfg invalid -> chuoi rong
+juce::String subMapSerialize(const SubMapConfig& cfg);       // preset 6 so thap phan; cfg invalid -> chuoi rong
+// Ghi preset xuong file la viec caller (Main writeAtomicText); parse
+// chiu BOM UTF-8, chan text >64 KB va hon 16 sub ngay khi nap.
 bool subMapParse(const juce::String& text, SubMapConfig& cfg); // thieu khoa/cat cut -> false, cfg giu nguyen
 juce::String subMapExportCsv(const SubMapConfig& cfg);
 // Report kiem mien metrics (pct 0..100, std >=0, coherence 0..1,

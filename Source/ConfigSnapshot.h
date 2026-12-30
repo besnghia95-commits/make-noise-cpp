@@ -2,9 +2,16 @@
 #include <JuceHeader.h>
 
 // Manage Configurations: 9 o snapshot toan bo (thiet bi/engine/tab/
-// Generator/SPL/skin) luu rieng configs.json canh settings.json, khong
-// chen vao schema settings chat che (SettingsStore dem dung so truong).
-// File hong: khong ghi de mu, bao loi; luu qua file tam + kiem tra lai.
+// Generator/SPL/skin) luu rieng configs.json trong thu muc du lieu
+// chuan "Make Noise" (cung settings.json/autosave/runtime.log cua
+// Main), khong chen vao schema settings chat che (SettingsStore dem
+// dung so truong). Ban cu tung luu o "MakeNoise/configs.json":
+// defaultFile() sao chep nguyen byte sang cho moi khi cho moi chua
+// co file, KHONG xoa/dich ban cu; ca hai cung co thi ban moi thang,
+// ban cu giu nguyen khong dung toi.
+// File hong: khong ghi de mu, bao loi; luu qua file tam duy nhat +
+// flush xuong dia (FlushFileBuffers tren Windows) + thay file nguyen
+// tu (MoveFileEx REPLACE_EXISTING|WRITE_THROUGH) + doc lai kiem tra.
 namespace mn {
 
 class ConfigSnapshotStore {
@@ -14,6 +21,15 @@ public:
 
     explicit ConfigSnapshotStore(juce::File file = defaultFile());
     static juce::File defaultFile();
+    // Sao chep configs.json cu (thu muc "MakeNoise") sang dich moi
+    // ("Make Noise") chi khi dich chua co va nguon co that: ghi tam
+    // + flush + thay nguyen tu + doc lai so byte, nguon giu nguyen.
+    // Tra true khi dich da co san hoac sao chep thanh cong; false
+    // khi khong co nguon de sao hoac sao chep loi (error ghi ly do,
+    // dich khong bi ghi do dang).
+    static bool migrateLegacyConfigsFile(const juce::File& dest,
+                                         const juce::File& legacy,
+                                         juce::String* error = nullptr);
     juce::File file() const { return file_; }
 
     // Doc toan bo: root hop le hoac root rong (chua co file). corrupt=true

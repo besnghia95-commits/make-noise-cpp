@@ -4,6 +4,14 @@
 namespace mn {
 
 AudioEngine::AudioEngine(){analyzer.prepare(48000);for(auto&e:spectrumEngines)e.prepare(48000);for(auto&e:tfEngines)e.prepare(48000);}
+AudioEngine::~AudioEngine(){
+ // Danh dau het song truoc, cho analyze dang chay xong (khoa dung
+ // chung voi analyzeLoopbackAsync) roi moi dong backend: thread
+ // phan tich khong doc backend/config/sampleRate da huy.
+ aliveToken->store(false,std::memory_order_release);
+ std::lock_guard<std::recursive_mutex> lock(*analyzeMutex);
+ analyzeGen->fetch_add(1,std::memory_order_release);
+ close();}
 std::vector<DeviceInfo> AudioEngine::listAllDevices(){
  std::vector<DeviceInfo> all;
  std::unique_ptr<IAudioBackend> backends[]={makeAsioBackend(),makeWasapiBackend(false),makeWasapiBackend(true),makeWinMmBackend()}; // ASIO -> WASAPI -> Wave/Win
@@ -11,6 +19,11 @@ std::vector<DeviceInfo> AudioEngine::listAllDevices(){
  sortDevicesByBackendPriority(all); return all;
 }
 juce::Result AudioEngine::open(const StreamConfig& cfg){
+ // Tuan tu hoa voi analyze: prepare() doi sampleRate/ring o cuoi
+ // ham khong race phan tich dang chay (recursive: open goi
+ // close/start ben trong van qua duoc).
+ std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
+ analyzeGen->fetch_add(1,std::memory_order_release);
  // Validate TOAN BO TRUOC khi dong thiet bi dang chay: chon sai
  // (khac backend/clock, ASIO khac id, rate khong ho tro, kenh sai,
  // buffer loi, cap mo ho) khong lam mat thiet bi cu dang do tot.
@@ -71,7 +84,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
    if(rr.wasOk()){
     backend=std::move(restore);config=old;streamGen.fetch_add(1); restorePink();
     syncConfigMirror();syncTfMirror();channelPresentMask=0;
-    deviceLostCached=false;backendXrunsCached=0;
+    deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
     actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0;
     // Analyzer/status khong bi reset boi restore: giu trang thai truoc
     // trong thong bao de nguoi dung biet dang do gi.
@@ -88,7 +101,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
   meter.running=false;lastStatus=err;return r;}
  backend=std::move(trial);config=cfg;streamGen.fetch_add(1);restorePink();
  syncConfigMirror();syncTfMirror();channelPresentMask=0;
- deviceLostCached=false;backendXrunsCached=0;
+ deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0;
  bool sameStream=hadOld&&old.input.id==cfg.input.id&&old.output.id==cfg.output.id
   &&old.sampleRate==cfg.sampleRate&&old.input.backend==cfg.input.backend
@@ -101,6 +114,8 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  lastStatus=backend->status(); return r;
 }
 juce::Result AudioEngine::start(){
+ std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
+ analyzeGen->fetch_add(1,std::memory_order_release);
  if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
  // Start hai lan: khong cham trang thai dang chay (reset TF/
  // seenCallback/actual roi backend bao loi lam streamRunning=false
@@ -116,14 +131,17 @@ juce::Result AudioEngine::start(){
  gen.audibleAtomic.store(false,std::memory_order_release);
  gen.sweepDone=false;gen.sweepDoneEpoch=0;
  syncConfigMirror();syncTfMirror();channelPresentMask=0;
- deviceLostCached=false;backendXrunsCached=0;
+ deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
  lastTimestamp=-1.0;lastBlockFrames=0; // timestamp reset theo luot chay moi
  // Chay lai sau Stop: EMA TF/analyzer cua luot cu khong noi qua
  // khoang dung (phase/coherence cu khong phai so do hien tai).
  for(auto&e:tfEngines)e.reset(); analyzer.clear(); seenCallback=false;
  actualInputChannels=0; streamRunning=true; // callback co the den truoc start() tra ve
  auto r=backend->start(); meter.running=r.wasOk(); streamRunning=r.wasOk(); lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage(); return r;}
-void AudioEngine::stop(){ cancelSweepRecord(); streamRunning=false; if(backend)backend->stop(); meter.running=false;
+void AudioEngine::stop(){
+ std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
+ analyzeGen->fetch_add(1,std::memory_order_release);
+ cancelSweepRecord(); streamRunning=false; if(backend)backend->stop(); meter.running=false;
  genEpoch.fetch_add(1);gen.epoch=genEpoch.load();
  pinkOn=false; gen.on=false; clearGenHold();
  // Callback da dung: khong con fade nghe duoc, audible cu treo lam
@@ -131,8 +149,11 @@ void AudioEngine::stop(){ cancelSweepRecord(); streamRunning=false; if(backend)b
  gen.audibleAtomic.store(false,std::memory_order_release);
  gen.sweepDone=false; gen.sweepDoneEpoch=0;
  lastStatus=juce::String::fromUTF8("Đã dừng (Pink tắt)"); }
-void AudioEngine::close(){ stop(); streamGen.fetch_add(1); if(backend){backend->close();backend.reset();}
- channelPresentMask=0;deviceLostCached=false;backendXrunsCached=0;
+void AudioEngine::close(){
+ std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
+ analyzeGen->fetch_add(1,std::memory_order_release);
+ stop(); streamGen.fetch_add(1); if(backend){backend->close();backend.reset();}
+ channelPresentMask=0;deviceLostCached=false;backendXrunsCached=0;meter.xruns.store(tsXruns.load());
  actualInputChannels=0;seenCallback=false;lastTimestamp=-1.0;lastBlockFrames=0; }
 void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
  // Tat KHONG ghi de muc (Nguyen 28/12: tat o -3 bat lai nho nhu -48).
@@ -161,7 +182,7 @@ void AudioEngine::setPinkEnabled(bool on,double levelDbfs){
    pinkDb=gen.levelDb.load();
    bool sweepType=gen.type.load()==4||gen.type.load()==6;
    gen.sweepDone=false; gen.sweepDoneEpoch=0;
-   if(sweepType){gen.reset();gen.epoch=epoch;analyzer.clear();}
+   if(sweepType){gen.reset();gen.epoch=epoch;analyzeGen->fetch_add(1,std::memory_order_release);analyzer.clear();}
    gen.on=true; pinkOn=true; // gen.on truoc: pinkEnabled khong bao gia
  }else{
    gen.on=false; pinkOn=false;
@@ -193,11 +214,53 @@ void AudioEngine::tfPair(int idx,TFFrame& mag,TFFrame& phase){syncTfMirror();
  tfEngines[idx&3].computePair(st.bandsPerOctave,st.phaseBandsPerOctave,
                               st.delayMs,st.avgDepth,mag,phase);}
 LoopbackResult AudioEngine::analyzeLoopback(){
+ // Khoa vong doi: open/start/stop/close/destructor cho khoa nay,
+ // prepare() khong doi sampleRate/ring giua phan tich. Generation
+ // chup truoc, discontinuity/clear o callback (khong khoa duoc)
+ // tang generation thi ket qua cu bi danh stale, khong bao valid.
+ std::lock_guard<std::recursive_mutex> lock(*analyzeMutex);
+ uint64_t gen0=analyzeGen->load(std::memory_order_acquire);
  if(pairMissing()){LoopbackResult r; r.summary=juce::String::fromUTF8("Thiếu cặp L/R theo pairStart (vượt số kênh vào thật): không phân tích loopback cặp L/R đó"); return r;}
  if(inputIsMono()){LoopbackResult r;
   r.summary=juce::String::fromUTF8("Thiết bị thu mono (1 kênh): không phân tích loopback cặp L/R — chọn soundcard 2 kênh vào");
   return r;}
- return analyzer.analyze();}
+ auto r=analyzer.analyze();
+ if(analyzeGen->load(std::memory_order_acquire)!=gen0){
+  r.valid=false;
+  r.summary=juce::String::fromUTF8("Phân tích loopback bị hủy: dữ liệu/stream đổi giữa lúc phân tích (discontinuity/Stop/mở lại) — phát Pink lại rồi phân tích lại");}
+ return r;}
+bool AudioEngine::analyzeLoopbackAsync(
+    std::function<void(LoopbackResult)> done){
+ if(!done)return false;
+ // Chup trang thai chan phan tich gia + shared state duoi khoa;
+ // thread chi giu shared_ptr (analyzer/khoa/generation/alive),
+ // khong cham this: engine huy giua chung khong UAF, destructor
+ // cho khoa nen thread xong truoc khi member huy.
+ LoopbackResult blocked; bool isBlocked=false;
+ {
+  std::lock_guard<std::recursive_mutex> lock(*analyzeMutex);
+  if(pairMissing()){isBlocked=true;
+   blocked.summary=juce::String::fromUTF8("Thiếu cặp L/R theo pairStart (vượt số kênh vào thật): không phân tích loopback cặp L/R đó");}
+  else if(inputIsMono()){isBlocked=true;
+   blocked.summary=juce::String::fromUTF8("Thiết bị thu mono (1 kênh): không phân tích loopback cặp L/R — chọn soundcard 2 kênh vào");}
+ }
+ auto analyzerPtr=analyzerShared;
+ auto mutexPtr=analyzeMutex;
+ auto genPtr=analyzeGen;
+ std::thread([analyzerPtr,mutexPtr,genPtr,isBlocked,blocked,
+              done=std::move(done)]() mutable {
+  LoopbackResult r=blocked;
+  if(!isBlocked){
+   std::lock_guard<std::recursive_mutex> lock(*mutexPtr);
+   uint64_t gen0=genPtr->load(std::memory_order_acquire);
+   r=analyzerPtr->analyze();
+   if(genPtr->load(std::memory_order_acquire)!=gen0){
+    r.valid=false;
+    r.summary=juce::String::fromUTF8("Phân tích loopback bị hủy: dữ liệu/stream đổi giữa lúc phân tích (discontinuity/Stop/mở lại) — phát Pink lại rồi phân tích lại");}
+  }
+  done(std::move(r));
+ }).detach();
+ return true;}
 
 void AudioEngine::processMulti(const float* const* ins,int inCount,
  float* outL,float* outR,int frames,double timestampSec,bool discontinuity){
@@ -231,18 +294,16 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
  bool recClaimCurrent=recording.load()
    &&recClaimGen==recGeneration.load(std::memory_order_acquire);
  double recStartNext=recStartNextTimestamp.load();
- // Block cu = timestamp truoc moc block ke tiep ky vong (chi dung
- // sai lam tron 2ms; dung sai 1,5 block nuot mat block cu tre dung
- // 1 block). Discontinuity/mat thiet bi la su kien that cua stream
- // nen huy ban ghi ke ca khi block mang no bi tre, khong Capture
- // ban ghi da dut mau; cac kiem stale con lai chi xet block hien tai.
+ // Ke thua cay CI262 aa180a79: recStartNext=lastTimestamp+
+ // lastBlockFrames/sr (startSweepRecord), block cu khi timestamp
+ // nho hon moc ke tiep qua dung sai 2ms. Khong dung cong thuc
+ // 1.5 block cua ban F cu, khong tron lineage fix260.
  bool recBlockOld=recStartNext>=0&&!tsInvalid
    &&timestampSec<recStartNext-0.002;
- if(recClaimCurrent){
+ if(recClaimCurrent&&!recBlockOld){
   if(discontinuity||tsInvalid)invalidateSweepRecord(1);
   else if(deviceLostCached.load(std::memory_order_acquire))
    invalidateSweepRecord(3);
-  else if(recBlockOld){ /* block cu tre: khong ghi, khong huy luot moi */ }
   else if(recMeaCh<0||recRefCh<0||recMeaCh>=inCount||recRefCh>=inCount
    ||!ins[recMeaCh]||!ins[recRefCh]
    ||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1))
@@ -272,9 +333,9 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
    int ch=specChanMirror[i].load(std::memory_order_acquire);
    if(ch<0||ch>=inCount||!ins[ch]||!(inUseMask.load()>>ch&1))continue;
    const float* src=ins[ch]+off;bool bad=false;
-   for(int k=0;k<n;++k)if(!std::isfinite(src[k])){bad=true;break;}
+   for(int k=0;k<n;++k)if(inputSampleBad(src[k])){bad=true;break;}
    if(!bad)spectrumEngines[i].push(src,n);
-   else{for(int k=0;k<n;++k)cleanL[(size_t)k]=sanitizeSample(src[k]);
+   else{for(int k=0;k<n;++k)cleanL[(size_t)k]=clampInputSample(src[k]);
     spectrumEngines[i].push(cleanL.data(),n);}
    noteSpecPush(i,ch,n);
   }
@@ -286,7 +347,7 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
    bool bad=false;
    for(int k=0;k<m;++k){
     float a=ins[recMeaCh][off+k],b=ins[recRefCh][off+k];
-    if(!std::isfinite(a)||!std::isfinite(b)){bad=true;break;}
+    if(inputSampleBad(a)||inputSampleBad(b)){bad=true;break;}
     recMea[(size_t)pos+k]=a;recRef[(size_t)pos+k]=b;}
    // Chi publish count khi generation con nguyen: invalidate/
    // cancel/start giua chunk thi mau vua ghi nam ngoai count,
@@ -304,10 +365,10 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
    if(!ins[mea]||!ins[ref]||!(inUseMask.load()>>mea&1)||!(inUseMask.load()>>ref&1))continue;
    const float* ms=ins[mea]+off;const float* rs=ins[ref]+off;
    bool badM=false,badR=false;
-   for(int k=0;k<n;++k){if(!std::isfinite(ms[k]))badM=true;
-    if(!std::isfinite(rs[k]))badR=true;if(badM&&badR)break;}
-   if(badM){for(int k=0;k<n;++k)cleanL[(size_t)k]=sanitizeSample(ms[k]);ms=cleanL.data();}
-   if(badR){for(int k=0;k<n;++k)cleanR[(size_t)k]=sanitizeSample(rs[k]);rs=cleanR.data();}
+   for(int k=0;k<n;++k){if(inputSampleBad(ms[k]))badM=true;
+    if(inputSampleBad(rs[k]))badR=true;if(badM&&badR)break;}
+   if(badM){for(int k=0;k<n;++k)cleanL[(size_t)k]=clampInputSample(ms[k]);ms=cleanL.data();}
+   if(badR){for(int k=0;k<n;++k)cleanR[(size_t)k]=clampInputSample(rs[k]);rs=cleanR.data();}
    tfEngines[i].push(ms,rs,n);
   }
  }
@@ -353,14 +414,17 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  {uint64_t g=tfGeneration.load(std::memory_order_acquire);
   if(g!=appliedTfGen){appliedTfGen=g;for(auto&e:tfEngines)e.reset();}}
  if(stereo!=wasStereo){wasStereo=stereo;
+  analyzeGen->fetch_add(1,std::memory_order_release);
   for(auto&e:tfEngines)e.reset(); analyzer.clear();}
  if(discontinuity){tsXruns.fetch_add(1);
+  analyzeGen->fetch_add(1,std::memory_order_release);
   for(auto&e:tfEngines)e.reset(); analyzer.clear();
   lastTimestamp=-1.0;lastBlockFrames=0;}
  // Timestamp don dieu: ky vong = block truoc + frames truoc/sr.
  // Lui/nhay lon/NaN dem xrun + dong bo lai, audio van xu ly tiep.
  if(!std::isfinite(timestampSec)||timestampSec<0){
-  tsXruns.fetch_add(1); lastTimestamp=-1.0;lastBlockFrames=0;
+  tsXruns.fetch_add(1); analyzeGen->fetch_add(1,std::memory_order_release);
+  lastTimestamp=-1.0;lastBlockFrames=0;
   for(auto&e:tfEngines)e.reset(); analyzer.clear();
  }else{
   double last=lastTimestamp.load();
@@ -368,7 +432,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
    double expected=last+(double)lastBlockFrames.load()/sr;
    double tol=1.5*frames/sr+0.002; // ~1 block + lam tron, khong nuot 50ms
    if(timestampSec<last||std::abs(timestampSec-expected)>tol){
-    tsXruns.fetch_add(1);
+    tsXruns.fetch_add(1); analyzeGen->fetch_add(1,std::memory_order_release);
     for(auto&e:tfEngines)e.reset(); analyzer.clear();}
   }
   lastTimestamp=timestampSec; lastBlockFrames=frames;
@@ -386,7 +450,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  double crest=generatorTrimCrestDb(); // UI dung cung cong thuc nay
  // Electro v10: hold khoa dau ra RMS+Trim. Trim tho tang luc cached
  // crest cao (hieu dung ~0) roi cached chuyen WAV crest thap thi
- // Trim hieu dung khong duoc nhay +24 lam dau ra nhay cao khong
+ // Trim hieu dung khong duoc nhay +12 lam dau ra nhay cao khong
  // canh bao; kep theo tran hold toi khi xac nhan/Play moi go hold.
  double holdOut=genHoldOutputDb.load();
  auto trimEff=[&](double raw){
@@ -404,8 +468,8 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  for(int i=0;i<frames;++i){
   int inUse=pairUse();
   float rawL=(inUse&1)?inL[i]:0.0f,rawR=(stereo&&(inUse&2))?inR[i]:0.0f; // bo tick Use = im lang
-  if(!std::isfinite(rawL)||!std::isfinite(rawR)) inputBad=true;
-  float l=sanitizeSample(rawL),r=sanitizeSample(rawR);
+  if(inputSampleBad(rawL)||inputSampleBad(rawR)) inputBad=true;
+  float l=clampInputSample(rawL),r=clampInputSample(rawR);
   peakL=juce::jmax(peakL,std::abs(l)); peakR=juce::jmax(peakR,std::abs(r));
   sumL+=(double)l*l; sumR+=(double)r*r; xy+=(double)l*r;
   float s=sanitizeSample(gen.next(sr)); // tu fade on/off/doi muc/loai
@@ -458,8 +522,8 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
   for(int off=0;off<frames;off+=8192){
    int n=juce::jmin(8192,frames-off);
    int inUse=pairUse();
-   for(int i=0;i<n;++i){cleanL[(size_t)i]=(inUse&1)?sanitizeSample(inL[off+i]):0.0f;
-    cleanR[(size_t)i]=(stereo&&(inUse&2))?sanitizeSample(inR[off+i]):0.0f;}
+   for(int i=0;i<n;++i){cleanL[(size_t)i]=(inUse&1)?clampInputSample(inL[off+i]):0.0f;
+    cleanR[(size_t)i]=(stereo&&(inUse&2))?clampInputSample(inR[off+i]):0.0f;}
    pushDownstream(cleanL.data(),cleanR.data(),n);
   }
  }
@@ -787,8 +851,9 @@ bool audioBackendSelfTest(juce::String& log){
   g.streamRunning=true;g.setPinkEnabled(true,nan);
   check(U("setPink NaN về -48"),g.pinkLevelDbfs()==-48&&g.generatorLevelDb()==-48);
   g.setOutputTrimDb(0,nan);g.setOutputTrimDb(1,inf);
-  check(U("Trim NaN về 0, inf kẹp +24"),
-        g.outputTrimDb(0)==0&&g.outputTrimDb(1)==24);
+  check(U("Trim NaN về 0, inf/24 kẹp +12, -inf kẹp -60"),
+        g.outputTrimDb(0)==0&&g.outputTrimDb(1)==12
+        &&clampTrimDb(24)==12&&clampTrimDb(-inf)==-60);
   // WAV qua AudioEngine + doi giua luc phat khong race/crash
   g.setGenerator(5,1000,-20);
   std::vector<float> w(4800,0.25f);w[3]=std::numeric_limits<float>::quiet_NaN();
@@ -897,12 +962,12 @@ bool audioBackendSelfTest(juce::String& log){
            &&genNeedsWarningCrest(0,5,h.generatorWarningCrestDbForType(5),0)
            &&!genConfirmedAllows(0,5,h.generatorWarningCrestDbForType(5),0,-12.1,-1e9)); }
    // Electro v10 qua process that: phat WAV crest cao yeu cau 0
-   // (RMS ~-35), tang Trim tho +24 (hieu dung ~0), nap WAV crest
+   // (RMS ~-35), tang Trim tho +12 (hieu dung ~0), nap WAV crest
    // thap: dau ra RMS process phai giu ~-35, khong nhay -11.
    { std::vector<float> imp(4800,0.01f);imp[0]=1.0f;
      h.setPinkEnabled(false,0);h.setWav(imp,48000);
      h.setGenerator(5,1000,0);h.setPinkEnabled(true,0);
-     h.setOutputTrimDb(0,24);h.setOutputTrimDb(1,24);
+     h.setOutputTrimDb(0,12);h.setOutputTrimDb(1,12);
      for(int b=0;b<20;++b)h.process(zi.data(),zi.data(),zoL.data(),zoR.data(),
        512,b*512/48000.0,2);
      double rmsHi=h.generatorLevelDb();
@@ -913,8 +978,8 @@ bool audioBackendSelfTest(juce::String& log){
        512,b*512/48000.0,2);
        if(b>=50)for(int i=0;i<512;++i){e+=(double)zoL[(size_t)i]*zoL[(size_t)i];++cnt;}}
      double outRms=10*std::log10(e/juce::jmax(1L,cnt));
-     check(U("Hold output la RMS sau Trim hieu dung"),std::abs(h.generatorHoldOutputDb()-rmsHi)<1.0&&std::abs(h.generatorEffectiveTrimDb(24))<1.0);
-     check(U("Trim +24 crest cao chuyen WAV crest thap dau ra giu hold, khong nhay"),
+     check(U("Hold output la RMS sau Trim hieu dung"),std::abs(h.generatorHoldOutputDb()-rmsHi)<1.0&&std::abs(h.generatorEffectiveTrimDb(12))<1.0);
+     check(U("Trim +12 crest cao chuyen WAV crest thap dau ra giu hold, khong nhay"),
            rmsHi<-30&&h.generatorHoldOutputDb()<1e8
            &&outRms<rmsHi+1.0&&outRms>-60);
      h.setOutputTrimDb(0,0);h.setOutputTrimDb(1,0);} }
@@ -992,10 +1057,10 @@ bool audioBackendSelfTest(juce::String& log){
   s2.process(l.data(),r.data(),oL.data(),oR.data(),n,0.0,1);
   check(U("Khai stereo + callback mono: mono, TF invalid"),
         s2.inputIsMono()&&s2.inputChannelsActual()==1&&!s2.tfUsable(0));}
- // Trim +24 qua muc: gioi han cuoi +/-0.99 sau trim, khong vo loa
+ // Trim +12 qua muc: gioi han cuoi +/-0.99 sau trim, khong vo loa
  {auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;g.config.input.inputChannels=2;g.syncConfigMirror();g.streamRunning=true;
   g.setGenerator(2,1000,-6);g.setPinkEnabled(true,-6);
-  g.setGeneratorOutputMask(3);g.setOutputTrimDb(0,24);g.setOutputTrimDb(1,24);
+  g.setGeneratorOutputMask(3);g.setOutputTrimDb(0,12);g.setOutputTrimDb(1,12);
   const int n=8192;std::vector<float> in(n,0),oL(n),oR(n);
   float peak=0;bool fin=true,limited=false;
   for(int b=0;b<20;++b){
@@ -1004,12 +1069,12 @@ bool audioBackendSelfTest(juce::String& log){
      &&std::isfinite(oR[(size_t)i]);
     peak=juce::jmax(peak,std::abs(oL[(size_t)i]));
     if(std::abs(oL[(size_t)i])>=0.989f)limited=true;}}
-  check(U("Trim +24 tran crest: peak duoi tran, khong dua limiter xen"),
+  check(U("Trim +12 tran crest: peak duoi tran, khong dua limiter xen"),
         fin&&peak<=0.99f&&!limited&&g.meters().outPeakL.load()<=0.99f);}
  // Sanitize: vao NaN/inf + trim cuc tri khong lam hong meter/scope/ra
  {auto gOwned=std::make_unique<AudioEngine>(); AudioEngine& g=*gOwned;g.config.input.inputChannels=2;g.syncConfigMirror();g.setActiveEngineCounts(1,1);g.streamRunning=true;
   g.setGenerator(2,1000,-20);g.setPinkEnabled(true,-20);
-  g.setOutputTrimDb(0,24);g.setOutputTrimDb(1,-24);
+  g.setOutputTrimDb(0,12);g.setOutputTrimDb(1,-24);
   const int n=8192;std::vector<float> l(n),r(n),oL(n),oR(n);
   const float nanf=std::numeric_limits<float>::quiet_NaN();
   const float inff=std::numeric_limits<float>::infinity();
@@ -1042,46 +1107,57 @@ bool audioBackendSelfTest(juce::String& log){
  log+=U("INFO thiết bị WinMM=")+juce::String(counts[0])+" WASAPI Shared="+juce::String(counts[1])
      +" WASAPI Exclusive="+juce::String(counts[2])+" ASIO="+juce::String(counts[3])+"\n";
  check(U("Liệt kê WinMM/WASAPI/ASIO không crash, dữ liệu hợp lệ"),sane);
- // Timestamp callback don dieu nhu stream that: 0, 0.1, 0.2,
- // 10.2, 22.7. Lap lai 0 o luot sau bi dung la callback cu
- // (recStartNextTimestamp) va bi bo dung thiet ke chong ghi head.
  {auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
   g.config.pairStart=0;g.config.sampleRate=48000;g.config.input.inputChannels=2;g.syncConfigMirror();g.actualInputChannels=2;
   g.streamRunning=true;g.channelPresentMask=0xFF;g.setChannelUseMask8(0xFF,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   check(U("Ghi Mea/Ref bat dau"),g.startSweepRecord(0));
   std::vector<float> l(4800,0.1f),r(4800,0.2f),oL(4800),oR(4800);
   const float* ins[2]={l.data(),r.data()};
   g.processMulti(ins,2,oL.data(),oR.data(),4800,0.0);
   auto rec=g.stopSweepRecord();
   check(U("Ghi Mea/Ref dung count/thu tu"),rec.count==4800&&rec.mea[0]==0.1f&&rec.ref[0]==0.2f&&!rec.valid);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.startSweepRecord(0);g.cancelSweepRecord();
   check(U("Ghi Mea/Ref huy xoa count"),g.stopSweepRecord().count==0);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.config.pairStart=5;check(U("Ghi Mea/Ref pairStart khong chan kenh tuyet doi"),g.startSweepRecord(0));g.cancelSweepRecord();g.config.pairStart=0;
   g.tfSettings[0].meaCh=2;g.tfSettings[0].refCh=3;g.actualInputChannels=4;g.channelPresentMask=0xF;g.setChannelUseMask8(0x0c,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   check(U("Ghi Mea3/Ref4 bat dau"),g.startSweepRecord(0));
   {std::vector<float> c0(4800,0.01f),c1(4800,0.02f),c2(4800,0.3f),c3(4800,0.4f),x(4800),y(4800);
    const float* ii[4]={c0.data(),c1.data(),c2.data(),c3.data()};
-   g.processMulti(ii,4,x.data(),y.data(),4800,0.1);auto rr=g.stopSweepRecord();
+   g.processMulti(ii,4,x.data(),y.data(),4800,0.0);auto rr=g.stopSweepRecord();
    check(U("Ghi Mea3/Ref4 dung In3/In4"),rr.count==4800&&rr.mea[0]==0.3f&&rr.ref[0]==0.4f);}
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.actualInputChannels=3;check(U("Ghi kenh vuot actual tu choi"),!g.startSweepRecord(0));g.actualInputChannels=4;
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.tfSettings[0].meaCh=8;check(U("Ghi kenh >7 tu choi"),!g.startSweepRecord(0));g.tfSettings[0].meaCh=2;
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.setChannelUseMask8(0x04,3);check(U("Ghi Ref tat Use tu choi"),!g.startSweepRecord(0));
   g.tfSettings[0].meaCh=0;g.tfSettings[0].refCh=1;g.actualInputChannels=2;g.setChannelUseMask8(3,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=1;check(U("Ghi Mea/Ref cung kenh tu choi"),!g.startSweepRecord(0));
   g.tfSettings[0].meaCh=1;g.tfSettings[0].refCh=0;g.setChannelUseMask8(3,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   check(U("Ghi Mea/Ref dao kenh bat dau"),g.startSweepRecord(0));
   {std::vector<float> a(480000,0.1f),b(480000,0.2f),x(480000),y(480000);const float* ii[2]={a.data(),b.data()};
-   g.processMulti(ii,2,x.data(),y.data(),480000,0.2);auto rr=g.stopSweepRecord();
+   g.processMulti(ii,2,x.data(),y.data(),480000,0.0);auto rr=g.stopSweepRecord();
    check(U("Ghi Mea/Ref du 10s valid dao dung"),rr.valid&&rr.count==480000&&rr.mea[0]==0.2f&&rr.ref[0]==0.1f);}
   g.tfSettings[0].meaCh=0;g.tfSettings[0].refCh=1;g.setChannelUseMask8(1,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   check(U("Ghi Mea/Ref tat Use tu choi"),!g.startSweepRecord(0));g.setChannelUseMask8(3,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.startSweepRecord(0);g.stop();check(U("Ghi Mea/Ref stop xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);
   g.streamRunning=true;g.channelPresentMask=0xFF;g.actualInputChannels=2;g.setChannelUseMask8(3,3);
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.startSweepRecord(0);{std::vector<float> a(600000,0.1f),b(600000,0.0001f),x(600000),y(600000);a[575999]=0.3f;a[576000]=0.4f;const float* ii[2]={a.data(),b.data()};
-   g.processMulti(ii,2,x.data(),y.data(),600000,10.2);auto rr=g.stopSweepRecord();
+   g.processMulti(ii,2,x.data(),y.data(),600000,0.0);auto rr=g.stopSweepRecord();
    check(U("Ghi Mea/Ref tran 12s + Ref yeu gate"),rr.count==576000&&!rr.valid&&rr.mea.back()==0.3f);}
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.actualInputChannels=2;g.startSweepRecord(0);{std::vector<float> a(480000,0.00001f),b(480000,0.2f),x(480000),y(480000);const float* ii[2]={a.data(),b.data()};
-   g.processMulti(ii,2,x.data(),y.data(),480000,22.7);check(U("Ghi Mea yeu gate"),!g.stopSweepRecord().valid);}
+   g.processMulti(ii,2,x.data(),y.data(),480000,0.0);check(U("Ghi Mea yeu gate"),!g.stopSweepRecord().valid);}
+  g.lastTimestamp=-1.0;g.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   g.actualInputChannels=2;g.streamRunning=true;g.channelPresentMask=0xFF;g.startSweepRecord(0);g.close();check(U("Ghi Mea/Ref close xoa count"),!g.sweepRecording()&&g.stopSweepRecord().count==0);
   g.config.pairStart=6;g.actualInputChannels=4;g.tfSettings[0].meaCh=2;g.tfSettings[0].refCh=3;
   g.setChannelUseMask8(0x0c,3);g.streamRunning=true;g.seenCallback=true;g.channelPresentMask=0xF;
@@ -1133,8 +1209,14 @@ bool audioBackendSelfTest(juce::String& log){
   const int n=16384;std::vector<float> c0(n,0.01f),c1(n,0.01f),c2(n),c3(n),oL(n),oR(n);
   const float nanf=std::numeric_limits<float>::quiet_NaN();
   const float inff=std::numeric_limits<float>::infinity();
-  for(int i=0;i<n;++i){c3[(size_t)i]=(float)(0.2*std::sin(i*0.13));c2[(size_t)i]=c3[(size_t)i]*0.5f;}
-  c2[100]=nanf;c2[200]=inff;c3[300]=-inff;c3[400]=nanf;
+  // Ke thua CI261: Ref broadband (khong sine hep de lai dai TF
+  // NaN hop le), NaN/inf nam trong cua so FFT cuoi de sanitize
+  // that su duoc kiem, Mea=Ref/2.
+  uint32_t seedTf=12345;
+  for(int i=0;i<n;++i){seedTf=seedTf*1664525u+1013904223u;
+   c3[(size_t)i]=((seedTf>>8)&0xffff)/32768.0f-1.0f;
+   c2[(size_t)i]=c3[(size_t)i]*0.5f;}
+  c2[10000]=nanf;c2[11000]=inff;c3[12000]=-inff;c3[13000]=nanf;
   const float* ins[4]={c0.data(),c1.data(),c2.data(),c3.data()};
   e.processMulti(ins,4,oL.data(),oR.data(),n,0.0);
   auto fr=e.spectrum(6,0);bool fin=fr.valid;
@@ -1143,102 +1225,117 @@ bool audioBackendSelfTest(juce::String& log){
   auto fb=e.feedbackSpectrum(0);bool finFb=fb.valid;
   for(double v:fb.bandDb)finFb=finFb&&std::isfinite(v);
   check(U("NaN/inf da kenh khong hong feedback Spectrum chong hu"),finFb);
-  auto tfFr=e.tf(0);bool magFin=tfFr.valid;bool anyMagFin=false;
-  // Dai khong co tin hieu Ref la NaN khoang trong theo thiet ke TF;
-  // NaN/inf dau vao khong duoc bien thanh inf hay lam mat dai co
-  // tin hieu (sin ~993Hz o Mea/Ref phai con Magnitude huu han).
-  for(double v:tfFr.magDb){magFin=magFin&&!std::isinf(v);
-   if(std::isfinite(v))anyMagFin=true;}
-  magFin=magFin&&anyMagFin;
+  auto tfFr=e.tf(0);bool magFin=tfFr.valid&&!tfFr.magDb.empty();
+  for(double v:tfFr.magDb)magFin=magFin&&std::isfinite(v);
   check(U("NaN/inf Mea/Ref ngoai pairStart khong hong TF Mag"),magFin);
   e.setChannelUseMask8(0x7,3); // bo Use In4 = specChan+Ref
   check(U("Bo tick Use specChan: Spectrum/feedback invalid, TF khong usable"),
         !e.spectrum(6,0).valid&&!e.feedbackSpectrum(0).valid&&!e.tfUsable(0));
   e.setChannelUseMask8(0xF,3);
-  // Timestamp stream don dieu nhu callback that: block dau tien
-  // sau 16384 mau o 0.0 la 16384/48000, moi block ke tiep cong
-  // frames/sr. Chi block callback cu o cuoi moi co timestamp cu.
-  double ts=16384/48000.0;
   // Ghi Sweep: discontinuity giua luot huy ban ghi
   std::vector<float> a(4800,0.1f),b(4800,0.2f),x(4800),y(4800);
   const float* ii[4]={a.data(),b.data(),a.data(),b.data()};
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   check(U("Ghi Sweep tranche2 bat dau"),e.startSweepRecord(0));
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts,true);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.processMulti(ii,4,x.data(),y.data(),4800,4800/48000.0,true);
   auto r1=e.stopSweepRecord();
   check(U("Sweep discontinuity giua luot: stale, khong valid/Capture"),
         !r1.valid&&r1.stale&&r1.error.contains("discontinuity"));
   // Bo tick Use giua luot
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.setChannelUseMask8(0x7,3);
   auto r2=e.stopSweepRecord();
   check(U("Sweep bo tick Use giua luot: stale, khong valid"),
         !r2.valid&&r2.stale);
   e.setChannelUseMask8(0xF,3);
   // Doi loai Generator giua luot
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   e.setGenerator(4,1000,-20);e.startSweepRecord(0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.setGenerator(0,1000,-20);
   auto r3=e.stopSweepRecord();
   check(U("Sweep doi Generator giua luot: stale, khong valid"),
         !r3.valid&&r3.stale);
   // Mau NaN trong ban ghi huy luot
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   e.startSweepRecord(0);
   std::vector<float> badA=a;badA[10]=nanf;
   const float* ib[4]={a.data(),b.data(),badA.data(),b.data()};
-  e.processMulti(ib,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ib,4,x.data(),y.data(),4800,0.0);
   auto r4=e.stopSweepRecord();
   check(U("Sweep mau NaN Mea: stale, khong valid"),!r4.valid&&r4.stale);
   // RMS khong huu han o stop khong valid du du mau
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   e.startSweepRecord(0);
   std::vector<float> big(480000,0.1f),bigR(480000,0.2f),bx(480000),by(480000);
   const float* ibig[4]={big.data(),bigR.data(),big.data(),bigR.data()};
-  e.processMulti(ibig,4,bx.data(),by.data(),480000,ts);ts+=480000/48000.0;
+  e.processMulti(ibig,4,bx.data(),by.data(),480000,0.0);
   e.recMea[10]=nanf; // mo phong mau hong lot vao ban ghi
   auto r5=e.stopSweepRecord();
   check(U("Sweep RMS khong huu han du 10s van khong valid"),
         !r5.valid&&r5.count==480000);
   // Mat thiet bi (cache UI) giua luot
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.deviceLostCached=true;
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,4800/48000.0);
   auto r6=e.stopSweepRecord();
   check(U("Sweep mat thiet bi giua luot: stale, khong valid"),
         !r6.valid&&r6.stale);
   e.deviceLostCached=false;
+  // Callback cu old-block theo cay CI262: block truoc moc ke tiep
+  // qua 2ms bi bo (khong ghi, khong huy), block dung moc ghi that.
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,10.0);
+  check(U("Sweep old-block bat dau"),e.startSweepRecord(0));
+  {std::vector<float> oldA(4800,0.9f),oldB(4800,0.9f);
+   const float* io[4]={oldA.data(),oldB.data(),oldA.data(),oldB.data()};
+   e.processMulti(io,4,x.data(),y.data(),4800,10.0,true);}
+  e.processMulti(ii,4,x.data(),y.data(),4800,10.1);
+  auto rOld=e.stopSweepRecord();
+  check(U("Sweep callback cu old-block bi bo, block moi ghi dung"),
+        rOld.count==4800&&!rOld.stale&&rOld.mea[0]==0.1f);
   // View/doi so engine giua luot
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.invalidateSweepRecord(4);
   auto r7=e.stopSweepRecord();
   check(U("Sweep doi view (invalidate) giua luot: stale, khong valid"),
         !r7.valid&&r7.stale);
   // Vong D: Trim/output-mask giua Sweep invalidate, cung gia tri khong
   e.setGeneratorOutputMask(3);e.setOutputTrimDb(0,0);e.setOutputTrimDb(1,0);
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.setOutputTrimDb(0,0);e.setGeneratorOutputMask(3);
   check(U("Sweep Trim/mask cung gia tri khong huy"),e.sweepRecording());
   e.setOutputTrimDb(0,3.0);
   auto r8=e.stopSweepRecord();
   check(U("Sweep doi Trim giua luot: stale, khong valid"),!r8.valid&&r8.stale);
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   e.setOutputTrimDb(0,0);e.startSweepRecord(0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.setGeneratorOutputMask(1);
   auto r9=e.stopSweepRecord();
   check(U("Sweep doi output-mask giua luot: stale, khong valid"),!r9.valid&&r9.stale);
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   e.setGeneratorOutputMask(3);e.startSweepRecord(0);
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
   e.setChannelUseMask8(0xF,1);
   auto r10=e.stopSweepRecord();
   check(U("Sweep doi Out Use mask giua luot: stale, khong valid"),!r10.valid&&r10.stale);
   e.setChannelUseMask8(0xF,3);
   // Callback cu timestamp cu sau restart khong ghi vao head moi
-  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
+  e.startSweepRecord(0);e.processMulti(ii,4,x.data(),y.data(),4800,0.0);
+  e.lastTimestamp=-1.0;e.lastBlockFrames=0; // moc ghi moi, tranh block test cu bi coi old-block
   e.cancelSweepRecord();e.startSweepRecord(0);
   std::vector<float> oldA(4800,0.9f),oldB(4800,0.9f);
   const float* iold[4]={oldA.data(),oldB.data(),oldA.data(),oldB.data()};
-  e.processMulti(iold,4,x.data(),y.data(),4800,ts-4800/48000.0); // block cu tre dung 1 block
+  e.processMulti(iold,4,x.data(),y.data(),4800,0.0); // block cu tre
   check(U("Sweep callback cu khong ghi head luot moi"),e.recCount.load()==0&&e.sweepRecording());
-  e.processMulti(ii,4,x.data(),y.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ii,4,x.data(),y.data(),4800,4800/48000.0);
   auto r11=e.stopSweepRecord();
   check(U("Sweep luot moi chi chua mau moi sau callback cu"),
         r11.count==4800&&r11.mea[0]==0.1f&&r11.ref[0]==0.2f);
@@ -1247,11 +1344,75 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Spectrum du lieu cu >600ms khong fresh"),!e.spectrum(6,0).valid);
   // Doi kenh: chua du frame FFT moi thi khong fresh du push vua xong
   e.tfSettings[0].specChan=2;e.syncTfMirror();
-  e.processMulti(ins,4,oL.data(),oR.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ins,4,oL.data(),oR.data(),4800,1.0);
   check(U("Spectrum doi kenh chua du frame FFT khong fresh"),!e.spectrum(6,0).valid);
-  e.processMulti(ins,4,oL.data(),oR.data(),4800,ts);ts+=4800/48000.0;
+  e.processMulti(ins,4,oL.data(),oR.data(),4800,1.1);
   check(U("Spectrum doi kenh du frame FFT moi fresh"),e.spectrum(6,0).valid);
   e.tfSettings[0].specChan=3;e.syncTfMirror();}
+ // Vong F: huge-finite clamp truoc FFT/meter, xruns backend qua
+ // meters(), analyze async an toan vong doi.
+ {const float nanf=std::numeric_limits<float>::quiet_NaN();
+  const float inff=std::numeric_limits<float>::infinity();
+  check(U("Clamp mau vao: huge-finite kep 4, NaN/inf 0, headroom 2 giu"),
+        clampInputSample(1e30f)==kMaxInputSample
+        &&clampInputSample(-1e30f)==-kMaxInputSample
+        &&clampInputSample(nanf)==0&&clampInputSample(inff)==0
+        &&clampInputSample(2.0f)==2.0f&&inputSampleBad(1e30f)
+        &&!inputSampleBad(2.0f));
+  auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
+  g.config.input.inputChannels=2;g.syncConfigMirror();
+  g.setActiveEngineCounts(1,1);g.streamRunning=true;
+  const int n=8192;std::vector<float>l(n,1e30f),r(n,-1e30f),oL(n),oR(n);
+  g.process(l.data(),r.data(),oL.data(),oR.data(),n,0.0,2);
+  bool bounded=g.meters().inPeakL.load()<=kMaxInputSample
+   &&g.meters().inPeakR.load()<=kMaxInputSample
+   &&std::isfinite(g.meters().inRmsL.load())
+   &&g.meters().inRmsL.load()<=kMaxInputSample
+   &&std::isfinite(g.polarityCorrelation());
+  auto scope=g.scopePair();
+  for(float v:scope.first)bounded=bounded&&std::abs(v)<=kMaxInputSample;
+  for(float v:scope.second)bounded=bounded&&std::abs(v)<=kMaxInputSample;
+  auto fr=g.spectrum(6,0);
+  for(double v:fr.bandDb)bounded=bounded&&std::isfinite(v);
+  auto tf=g.tf(0);
+  for(double v:tf.magDb)bounded=bounded&&std::isfinite(v);
+  check(U("Mau huge-finite: meter/scope/Spectrum/TF huu han, kep 4"),
+        bounded&&fr.valid&&tf.valid);}
+ {struct FakeBackend:IAudioBackend{
+   std::atomic<uint64_t> x{0};
+   BackendKind kind() const override{return BackendKind::WinMM;}
+   std::vector<DeviceInfo> listDevices() override{return{};}
+   juce::Result open(const StreamConfig&,AudioCallback) override{
+    return juce::Result::fail("fake");}
+   juce::Result start() override{return juce::Result::ok();}
+   void stop() override{} void close() override{}
+   juce::String status() const override{return "fake";}
+   uint64_t xruns() const override{return x.load();}};
+  auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
+  auto fake=std::make_unique<FakeBackend>();FakeBackend* fp=fake.get();
+  fp->x=7;g.backend=std::move(fake);
+  bool first=g.meters().xruns.load()==7+g.timestampXruns();
+  fp->x=19;
+  check(U("meter.xruns lay tu backend qua meters(), khong cho status()"),
+        first&&g.meters().xruns.load()==19+g.timestampXruns()
+        &&g.backendXruns()==19);}
+ {auto doneFlag=std::make_shared<std::atomic<bool>>(false);
+  auto validFlag=std::make_shared<std::atomic<bool>>(true);
+  {
+   auto gOwned=std::make_unique<AudioEngine>();AudioEngine&g=*gOwned;
+   g.config.input.inputChannels=2;g.syncConfigMirror();
+   check(U("Analyze async done rong bi chan"),
+         !g.analyzeLoopbackAsync(nullptr));
+   bool started=g.analyzeLoopbackAsync(
+     [doneFlag,validFlag](LoopbackResult r){
+       validFlag->store(r.valid);doneFlag->store(true);});
+   check(U("Analyze async khoi dong"),started);
+   // Huy engine ngay khi thread phan tich co the dang chay:
+   // shared analyzer/khoa/generation giu thread an toan.
+  }
+  for(int i=0;i<200000&&!doneFlag->load();++i)std::this_thread::yield();
+  check(U("Analyze async xong sau khi huy engine, khong valid gia"),
+        doneFlag->load()&&!validFlag->load());}
  return all;
 }
 }

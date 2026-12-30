@@ -373,10 +373,13 @@ struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},
 // render ghi thieu) -> AudioEngine reset TF/analyzer truoc khi push block.
 using AudioCallback=std::function<void(const float*,const float*,float*,float*,int,double,int,bool)>;
 // Da kenh: ins[0..inCount-1] la kenh vao THAT tuyet doi In1..In{inCount}
-// (khong lay kenh khac thay). Backend khong mo du so kenh yeu cau
-// (inputChannelCount) phai tra loi o openMulti; chi khi da mo ma
-// thiet bi bao it kenh hon thi inCount nho hon yeu cau va caller
-// (AudioEngine/Main) phai bao thieu In{inCount+1}.. ro rang.
+// (khong lay kenh khac thay), inCount khong vuot inputChannelCount da
+// yeu cau. Backend khong mo du so kenh yeu cau phai tra loi o openMulti;
+// chi khi da mo ma thiet bi bao it kenh hon thi inCount nho hon yeu cau
+// va caller (AudioEngine/Main) phai bao thieu In{inCount+1}.. ro rang.
+// ins[0..1] luon la con tro doc duoc trong so frame cua callback (duong
+// mac dinh boc stereo cap im lang theo lat <=8192 frame khi thieu kenh),
+// nhung caller khong duoc dung ins[inCount..] lam du lieu/Ref that.
 using AudioCallbackMulti=std::function<void(const float* const*,int,float*,float*,int,double,bool)>;
 class IAudioBackend{
 public:
@@ -393,32 +396,84 @@ public:
   if(cfg.inputChannelCount<1||cfg.inputChannelCount>8)
    return juce::Result::fail(U("openMulti: số kênh vào yêu cầu không hợp lệ (1..8): ")
                              +juce::String(cfg.inputChannelCount));
+  // pairStart la cap Mea/Ref TUYET DOI trong mien kenh yeu cau: mono
+  // chi pairStart=0 (chua co Ref), tu 2 kenh cap phai tron trong
+  // In1..In{inputChannelCount}. Duong mac dinh chi mo In1/In2 nen cap
+  // khac 0 bi chan o duoi thay vi mo In1/In2 thay im lang.
+  if(cfg.pairStart<0||cfg.pairStart>6
+     ||cfg.pairStart>=cfg.inputChannelCount
+     ||(cfg.inputChannelCount>=2&&cfg.pairStart+1>=cfg.inputChannelCount))
+   return juce::Result::fail(U("openMulti: cặp Mea/Ref không hợp lệ: pairStart=")
+     +juce::String(cfg.pairStart)+U(", số kênh yêu cầu=")
+     +juce::String(cfg.inputChannelCount));
+  // Unknown/ngoai mien khong map sang backend nay (khong WinMM/ASIO
+  // thay): cfg phai dung kind() cua chinh doi tuong backend duoc mo.
+  if(!isKnownBackend(cfg.input.backend)||!isKnownBackend(cfg.output.backend)
+     ||cfg.input.backend!=kind()||cfg.output.backend!=kind())
+   return juce::Result::fail(U("openMulti: backend thu/phát chưa chọn hoặc không khớp backend ")
+     +backendName(kind())+U(" (thu=")+backendName(cfg.input.backend)
+     +U(", phát=")+backendName(cfg.output.backend)
+     +U(") — chọn lại I-O, không mở thay bằng backend khác"));
+  if(cfg.input.id.isEmpty()||cfg.output.id.isEmpty())
+   return juce::Result::fail(U("openMulti: chưa chọn đủ thiết bị thu/phát"));
   if(cfg.input.inputChannels==0)
    return juce::Result::fail(U("openMulti: chưa xác lập số kênh vào thật của thiết bị thu: ")
+                             +cfg.input.name);
+  if(cfg.input.inputChannels<0||cfg.input.inputChannels>64)
+   return juce::Result::fail(U("openMulti: số kênh vào khai không hợp lệ: ")
                              +cfg.input.name);
   if(cfg.inputChannelCount>cfg.input.inputChannels)
    return juce::Result::fail(U("openMulti: yêu cầu In1..In")
      +juce::String(cfg.inputChannelCount)
      +U(" nhưng thiết bị thu chỉ có ")+juce::String(cfg.input.inputChannels)
      +U(" kênh vào thật: ")+cfg.input.name);
-  if(cfg.inputChannelCount>2)
+  if(cfg.output.outputChannels==0)
+   return juce::Result::fail(U("openMulti: chưa xác lập số kênh ra thật của thiết bị phát: ")
+                             +cfg.output.name);
+  if(cfg.output.outputChannels<2||cfg.output.outputChannels>64)
+   return juce::Result::fail(U("openMulti: thiết bị phát phải có stereo Out1/Out2 thật: ")
+                             +cfg.output.name);
+  if(cfg.sampleRate!=44100&&cfg.sampleRate!=48000&&cfg.sampleRate!=96000)
+   return juce::Result::fail(U("openMulti: tốc độ lấy mẫu không hỗ trợ: ")
+                             +juce::String(cfg.sampleRate));
+  if(cfg.bufferFrames<64||cfg.bufferFrames>8192
+     ||(cfg.bufferFrames&(cfg.bufferFrames-1))!=0)
+   return juce::Result::fail(U("openMulti: bộ đệm không hợp lệ (64..8192, lũy thừa 2): ")
+                             +juce::String(cfg.bufferFrames));
+  if(cfg.inputChannelCount>2||cfg.pairStart!=0)
    return juce::Result::fail(U("Backend ")+backendName(kind())
      +U(" chưa hỗ trợ đa kênh: yêu cầu In1..In")
      +juce::String(cfg.inputChannelCount)
-     +U(" nhưng đường mặc định chỉ mở tối đa In1/In2 — không cắt kênh im lặng; chọn backend hỗ trợ đa kênh hoặc giảm số kênh yêu cầu"));
+     +U(", pairStart=")+juce::String(cfg.pairStart)
+     +U(" nhưng đường mặc định chỉ mở tối đa In1/In2, cặp 0 — không cắt kênh/lấy cặp khác thay im lặng; chọn backend hỗ trợ đa kênh hoặc giảm số kênh yêu cầu"));
   const int requested=cfg.inputChannelCount;
-  return open(cfg,[cb,requested](const float*l,const float*r,float*ol,float*orr,
-   int frames,double ts,int inCh,bool disc){
-   // ins luon co con tro hop le (im lang khi thieu); inCount moi la
-   // so kenh THAT, caller khong duoc dung ins[inCount..] lam Ref.
-   // Kep theo so kenh yeu cau: backend stereo bao inCh=2 khi chi yeu
-   // cau 1 kenh thi inCount=1, khong vuot yeu cau; thiet bi thieu
-   // kenh (inCh nho hon yeu cau) giu inCount that nho hon.
-   static const float silence=0.0f;
-   const float* ins[2]={l?l:&silence,r?r:&silence};
+  const double sampleRate=(double)cfg.sampleRate;
+  return open(cfg,[cb,requested,sampleRate](const float*l,const float*r,
+   float*ol,float*orr,int frames,double ts,int inCh,bool disc){
+   if(frames<=0) return; // block rong/am: khong goi callback gia
+   // Kep inCount theo so kenh yeu cau: backend stereo bao inCh=2 khi
+   // chi yeu cau 1 kenh thi inCount=1; thiet bi thieu kenh giu so
+   // that nho hon. Con tro kenh da khai ma null/trung nhau (nhan doi
+   // mono thanh stereo gia) thi ha inCount xuong phan lien tuc that
+   // tu In1 va danh dau discontinuity, khong dem im lang la kenh that.
+   bool badBlock=inCh<0||inCh>2||(inCh>=1&&!l)||(inCh>=2&&!r)
+     ||(inCh>=2&&l==r)||!ol||!orr||ol==orr;
    int n=inCh>=2?2:(inCh==1?1:0);
    if(n>requested) n=requested;
-   cb(ins,n,ol,orr,frames,ts,disc);});}
+   if(!l) n=0; else if(n==2&&(!r||l==r)) n=1;
+   // Silence/scratch du cho mot lat toi da 8192 frame; block dai hon
+   // chia lat, timestamp cong dung offset. Khong cap phat trong
+   // callback, khong doc/ghi vuot mang im lang 1 mau nhu ban cu.
+   static const float silence[8192]={};
+   static thread_local float scratchL[8192];
+   static thread_local float scratchR[8192];
+   for(int off=0;off<frames;off+=8192){
+    const int m=frames-off<8192?frames-off:8192;
+    const float* ins[2]={l?l+off:silence,r?r+off:silence};
+    float* outL=ol?ol+off:scratchL;
+    float* outR=(orr&&orr!=ol)?orr+off:scratchR;
+    cb(ins,n,outL,outR,m,ts+(double)off/sampleRate,
+       off==0&&(disc||badBlock));}});}
  virtual juce::Result start()=0; virtual void stop()=0; virtual void close()=0;
  virtual juce::String status() const=0;
  virtual int latencyFrames() const{return 0;} virtual uint64_t xruns() const{return 0;}

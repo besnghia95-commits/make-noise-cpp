@@ -20,8 +20,7 @@ bool stage5SelfTest(juce::String& log){
         double rmsDb=10*std::log10(e/n), peakDb=20*std::log10(juce::jmax(1e-9,peak));
         log+="GOLDEN gen "+juce::String(names[t])+" RMS "+juce::String(rmsDb,2)
              +" dBFS peak "+juce::String(peakDb,2)+" dBFS\n";
-        double tol=(t==6)?2.0:1.5; // quet nhieu hong lowpass: RMS giay dau ~-24.5 o muc -20
-        chk(near(rmsDb,(t==6)?-24.5:-20,tol),names[t]);
+        chk(near(rmsDb,-20,1.5),names[t]); // PinkSweep da bu gain theo ft, RMS giay dau ~muc dat
         if(t==2) chk(near(peakDb,-20+3.01,0.5),"Sine peak=RMS+3.01");
         if(t==3) chk(near(peakDb,-20,0.5),"Square peak=RMS");
     }
@@ -89,7 +88,7 @@ bool stage5SelfTest(juce::String& log){
           &&Generator::crestDb(1)>4.7&&Generator::crestDb(1)<4.85,
           "Crest Pink >=13.5 (do that 12.8@10s), White 4.77");
       chk(clampTrimDb(std::numeric_limits<double>::quiet_NaN())==0
-          &&clampTrimDb(std::numeric_limits<double>::infinity())==24
+          &&clampTrimDb(std::numeric_limits<double>::infinity())==12&&clampTrimDb(24)==12&&clampTrimDb(12)==12
           &&clampTrimDb(-std::numeric_limits<double>::infinity())==-60
           &&clampGenLevelDb(std::numeric_limits<double>::quiet_NaN())==-48
           &&clampGenLevelDb(std::numeric_limits<double>::infinity())==-48,
@@ -129,6 +128,7 @@ bool stage5SelfTest(juce::String& log){
     { Generator g; g.type=5; g.levelDb=-20; g.on=true;
       std::vector<float> a(4800,0.25f), b(2400,-0.5f);
       g.setWavData(a,48000);
+      for(int i=0;i<4800;++i)g.next(sr); // qua fade bat/lam mem muc
       bool finite=true; double e1=0;
       for(int i=0;i<4800;++i){float v=g.next(sr);e1+=(double)v*v;
         if(!std::isfinite(v))finite=false;}
@@ -231,6 +231,46 @@ bool stage5SelfTest(juce::String& log){
       chk(polarityCheck(mea,ref,std::numeric_limits<double>::quiet_NaN(),sr).verdict==0
           &&polarityCheck(mea,ref,5.0,std::numeric_limits<double>::quiet_NaN()).verdict==0,
           "Polarity delay/sr NaN chua ro, khong UB"); }
+    // Vong E: fade bat/tat/doi loai/doi muc ngoai Sweep/PinkSweep
+    { Generator g; g.type=2; g.freq=1000; g.levelDb=-20; g.on=true;
+      float first=g.next(sr);
+      double peakEarly=0; for(int i=0;i<96;++i)peakEarly=juce::jmax(peakEarly,(double)std::abs(g.next(sr)));
+      for(int i=0;i<4800;++i)g.next(sr);
+      double peakFull=0; for(int i=0;i<4800;++i)peakFull=juce::jmax(peakFull,(double)std::abs(g.next(sr)));
+      chk(std::abs(first)<0.01f&&peakEarly<peakFull*0.6&&peakFull>0.1,
+          "Fade bat 10ms khong click, sau fade du muc");
+      g.on=false; double tail=0; int tailN=0; float v=0;
+      do{ v=g.next(sr); tail=juce::jmax(tail,(double)std::abs(v)); ++tailN; }
+      while(v!=0.0f&&tailN<4800);
+      chk(tail>0&&tailN>100&&tailN<960&&g.next(sr)==0.0f,
+          "Fade tat 10ms roi im lang");
+      // Doi loai khi dang nghe: khong nhay bien do cung
+      Generator sw; sw.type=3; sw.freq=1000; sw.levelDb=-20; sw.on=true;
+      float prev=0; for(int i=0;i<4800;++i)prev=sw.next(sr);
+      sw.type=2; double dip=1e9;
+      for(int i=0;i<960;++i){double pk=0; // cua so 20 mau quanh diem chuyen
+        for(int k=0;k<20;++k)pk=juce::jmax(pk,(double)std::abs(sw.next(sr)));
+        if(i>20)dip=juce::jmin(dip,pk);}
+      chk(dip<0.02,"Doi loai fade xuong gan 0 roi loai moi fade len");
+      // Doi muc lam mem: nhay -48 -> -20 khong vot ngay mau dau
+      Generator lv; lv.type=3; lv.freq=1000; lv.levelDb=-48; lv.on=true;
+      for(int i=0;i<4800;++i)lv.next(sr);
+      lv.levelDb=-20; float jumpV=lv.next(sr);
+      chk(std::abs(jumpV)<0.02f,"Doi muc lam mem tau 10ms");
+      chk(near(pinkSweepGain(20),2.08,0.15)&&pinkSweepGain(20000)<1.05
+          &&near(genExpectedRmsDb(-20,14),-20,1e-9)
+          &&near(genExpectedRmsDb(0,14),-14.1,1e-9),
+          "pinkSweepGain bu thap/cao, RMS ky vong sau kep crest"); }
+    // Vong E: PinkSweep RMS tung giay quanh muc dat (nhan RMS that)
+    { Generator g; g.type=6; g.levelDb=-20; g.on=true;
+      bool winOk=true; double worst=0;
+      for(int w=0;w<10;++w){ double e=0; int n=48000;
+        for(int i=0;i<n;++i){float v=g.next(sr);e+=(double)v*v;}
+        double db=10*std::log10(e/n);
+        log+="GOLDEN pinksweep giay "+juce::String(w)+" RMS "+juce::String(db,2)+" dBFS\n";
+        worst=juce::jmax(worst,std::abs(db+20));
+        if(std::abs(db+20)>2.0)winOk=false; }
+      chk(winOk,"PinkSweep RMS tung giay quanh muc dat +-2dB"); }
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;
