@@ -1913,6 +1913,8 @@ private:
    return juce::Result::fail(msg);
   };
 
+  int nCh=cfg.inputChannelCount; // khai ngoai try: status sau catch con dung (CI278 C2065)
+  int formatCh=cfg.input.inputChannels;
   try{
   st->wakeEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);
   if(!st->wakeEvent)
@@ -1925,11 +1927,11 @@ private:
   if(auto r=checkCapsMatch(cfg,inId,outId);r.failed())
    return fail(r.getErrorMessage());
 
-  int nCh=cfg.inputChannelCount;
+  nCh=cfg.inputChannelCount;
   // In1 tuyet doi: mo format theo kenh THAT cua thiet bi (stereo),
   // chi lay kenh 1 theo stride; mo mono tren thiet bi stereo co the
   // downmix L+R thanh In1 gia.
-  int formatCh=cfg.input.inputChannels;
+  formatCh=cfg.input.inputChannels;
   st->formatChannels=formatCh;
   WAVEFORMATEX fmt=pcm16Format(cfg.sampleRate,formatCh);
   // QUERY|DIRECT + open DIRECT: ACM khong duoc doi rate/kenh im lang.

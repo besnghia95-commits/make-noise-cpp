@@ -415,7 +415,7 @@ juce::Result AudioEngine::start(){
  for(auto&e:tfEngines)e.reset(); analyzer.clear(); ring.clear(); seenCallback=false;
  actualInputChannels=0; streamRunning=true; // callback co the den truoc start() tra ve
  streamStartMs=juce::Time::getMillisecondCounter()|1; // expire neu callback khong den
- juce::Result r;
+ juce::Result r=juce::Result::ok(); // Result khong co ctor mac dinh (CI278 C2248)
  try{ r=backend->start(); }
  catch(const std::exception& ex){
   r=juce::Result::fail(juce::String::fromUTF8(
