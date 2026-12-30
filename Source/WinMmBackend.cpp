@@ -1,10 +1,13 @@
 #include "Backends.h"
-// WinMM successor vong E (identity/position/gap/leak/status theo
-// AudioTypes 51096f83 + Backends 08626520): validate kind/rate/cap
-// mo ho truoc khi dong stream cu, In1 tuyet doi khong downmix mono,
-// identity model-only ghi ro, position nhay nguoc/doi unit danh gap,
-// lost co ly do+MMRESULT, latency capture+render queue, leak history
-// co tran. Khong doi AudioTypes/Backends.
+// WinMM successor vong F (latency thread-safety + identity/caps theo
+// AudioTypes d1587dc4 + Backends 8bf81225): latencyFrames() chi doc
+// atomic mirror, khong doc WAVEHDR.dwFlags/dwBufferLength tu thread
+// bat ky (driver/worker ghi hai truong do); watchdog/start doi chieu
+// caps day du (identity+ten+kenh+bit rate dwFormats), wMid/wPid
+// thu/phat khac nhau hien canh bao status, identity ve sinh ky tu
+// dieu khien. Giu nguyen validate/In1/position/gap/leak vong E.
+// Khong doi AudioTypes/Backends (comment latency trong Backends.h
+// vong F can cap nhat o luot Backends ke).
 #if JUCE_WINDOWS
 #include <windows.h>
 #include <mmsystem.h>
@@ -24,7 +27,31 @@ juce::String U(const char* t){ return juce::String::fromUTF8(t); }
 // open() doi chieu caps tai index voi identity+ten+kenh da khai,
 // lech la loi ro, khong mo nham im lang.
 juce::String winMmIdentity(WORD mid,WORD pid,const juce::String& name){
- return "winmm:"+juce::String((int)mid)+":"+juce::String((int)pid)+":"+name;
+ // Ve sinh ky tu dieu khien/newline trong ten driver: identity duoc
+ // luu vao file cau hinh, newline tho co the pha dinh dang luu va
+ // lam identity sau khi nap lai khong khop caps (chan mo oan) hoac
+ // chen dong gia. Thay bang dau cach o ca listDevices lan doi
+ // chieu caps nen hai phia nhat quan; ten goc van doi chieu rieng.
+ juce::String clean;
+ for(int i=0;i<name.length();++i){
+  auto c=name[i];
+  clean+=c<0x20||c==0x7F?juce::juce_wchar(' '):c;
+ }
+ return "winmm:"+juce::String((int)mid)+":"+juce::String((int)pid)+":"+clean;
+}
+// Tach wMid/wPid tu identity winmm:<mid>:<pid>:<ten> (ten co the chua
+// dau ':' nen chi tach hai truong so dau). Tra false neu sai dinh dang.
+bool parseWinMmMidPid(const juce::String& identity,int& mid,int& pid){
+ if(!identity.startsWith("winmm:")) return false;
+ auto rest=identity.substring(6);
+ auto midText=rest.upToFirstOccurrenceOf(":",false,false);
+ auto tail=rest.fromFirstOccurrenceOf(":",false,false);
+ auto pidText=tail.upToFirstOccurrenceOf(":",false,false);
+ if(midText.isEmpty()||pidText.isEmpty()
+    ||!midText.containsOnly("0123456789")
+    ||!pidText.containsOnly("0123456789")) return false;
+ mid=midText.getIntValue(); pid=pidText.getIntValue();
+ return true;
 }
 bool parseWinMmId(const juce::String& s,const char* prefix,UINT maxDev,UINT& out){
  if(!s.startsWith(prefix)) return false;
@@ -112,6 +139,15 @@ struct WinMmState{
  std::atomic<uint64_t> frameCounter{0};
  std::atomic<uint64_t> xrunCount{0};
  std::atomic<bool> outInUse[numBuffers]{};
+ // Mirror atomic so frame phat dang xep tung buffer cho
+ // latencyFrames(): worker ghi truoc waveOutWrite, xoa khi
+ // drainOut/reconcile/start giai phong buffer. latencyFrames() goi
+ // tu thread bat ky chi doc atomic nay, KHONG doc
+ // outHdr[].dwFlags/dwBufferLength (driver/worker ghi, doc cheo
+ // thread la data race). dwFlags chi con doc o worker/lifecycle
+ // (quyet dinh xep lai buffer theo chuan WinMM).
+ std::atomic<int> outQueuedFrames[numBuffers]{};
+ std::atomic<bool> midPidMismatch{false}; // wMid/wPid thu!=phat
  // Trang thai buffer thu: 0 stranded/free, 1 queued (INQUEUE),
  // 2 pending (WIM_DATA da xep hang cho worker), 3 processing (N2).
  std::atomic<int> inState[numBuffers]{};
@@ -202,6 +238,9 @@ struct WinMmState{
       &&running.load(std::memory_order_acquire))
     s+=U(" | position driver chưa xác lập (unit không hỗ trợ), "
          "gap chỉ dựa exhaustion/stall");
+   if(midPidMismatch.load(std::memory_order_acquire))
+    s+=U(" | wMid/wPid thu/phát khác nhau: ghép cặp chỉ dựa tên, "
+         "chưa chứng minh cùng chiếc/clock — kiểm tra đúng một soundcard");
    if(stallGapReported.load(std::memory_order_acquire))
     s+=U(" | capture stall (không callback thu quá ngưỡng), đã đếm xrun+gap");
   }
@@ -221,16 +260,20 @@ struct WinMmState{
         " cũ (giữ lost/xrun) và thiết bị cũ có thể vẫn bị chiếm");
   return s;
  }
- // latencyFrames = tong dem thu xep hang (framesPerBuffer x
- // numBuffers): phan dem backend tu xep, KHONG gom dem driver/USB
- // cua WinMM (khong doc duoc), nen la can duoi cua do tre thu that.
+ // latencyFrames = dem thu xep hang (framesPerBuffer x numBuffers)
+ // + frame phat dang xep theo mirror atomic outQueuedFrames: phan
+ // dem backend tu xep, KHONG gom dem driver/USB cua WinMM (khong
+ // doc duoc), nen la can duoi cua do tre that. Goi duoc tu thread
+ // bat ky: chi doc atomic (opened/outQueuedFrames) va
+ // framesPerBuffer bat bien sau open (ghi truoc opened.store
+ // release, doc sau opened.load acquire). Khong doc WAVEHDR nao.
  int latencyFrames() const{
   if(!opened.load(std::memory_order_acquire)) return 0;
   uint64_t total=(uint64_t)framesPerBuffer*(uint64_t)numBuffers;
-  for(int i=0;i<numBuffers;++i)
-   if(outInUse[i].load(std::memory_order_acquire)
-      ||(outHdr[i].dwFlags&WHDR_INQUEUE))
-    total+=(uint64_t)(outHdr[i].dwBufferLength/4); // stereo 16-bit
+  for(int i=0;i<numBuffers;++i){
+   int q=outQueuedFrames[i].load(std::memory_order_acquire);
+   if(q>0) total+=(uint64_t)q;
+  }
   return total>2147483647ull?2147483647:(int)total;
  }
 
@@ -419,6 +462,7 @@ struct WinMmState{
    if(!aged(outSubmitMs[i].load(std::memory_order_relaxed))) continue;
    // DONE lac hoac khong INQUEUE/DONE: giai phong co gap (4).
    outInUse[i].store(false,std::memory_order_release);
+   outQueuedFrames[i].store(0,std::memory_order_release);
    xrunCount.fetch_add(1,std::memory_order_relaxed);
    gapPending.store(true,std::memory_order_release);
   }
@@ -517,8 +561,10 @@ struct WinMmState{
    if(idx<(uint32_t)numBuffers) outEventQueued[idx].store(false,std::memory_order_release);
    if(idx<(uint32_t)numBuffers
       &&gen==(generation.load(std::memory_order_acquire)&0xFFFFFFu)
-      &&!(outHdr[idx].dwFlags&WHDR_INQUEUE))
+      &&!(outHdr[idx].dwFlags&WHDR_INQUEUE)){
     outInUse[idx].store(false,std::memory_order_release);
+    outQueuedFrames[idx].store(0,std::memory_order_release);
+   }
   }
   return any;
  }
@@ -582,17 +628,11 @@ struct WinMmState{
     gapPending.store(true,std::memory_order_release);
    }
   }
-  bool gone=false;
-  WAVEINCAPSW ic{};
-  if(inId>=waveInGetNumDevs()
-     ||waveInGetDevCapsW(inId,&ic,sizeof(ic))!=MMSYSERR_NOERROR
-     ||winMmIdentity(ic.wMid,ic.wPid,juce::String(ic.szPname))!=expectedInIdentity)
-   gone=true;
-  WAVEOUTCAPSW oc{};
-  if(!gone&&(outId>=waveOutGetNumDevs()
-     ||waveOutGetDevCapsW(outId,&oc,sizeof(oc))!=MMSYSERR_NOERROR
-     ||winMmIdentity(oc.wMid,oc.wPid,juce::String(oc.szPname))!=expectedOutIdentity))
-   gone=true;
+  // Doi chieu caps DAY DU nhu start (identity+ten+kenh+bit rate),
+  // khong chi identity: doi sang thiet bi cung model/ten nhung khac
+  // kenh, hoac driver doi che do mat bit rate, cung la mat thiet bi
+  // da khai, khong chay tiep tren caps khac im lang.
+  bool gone=!capsStillMatch();
   // Index doi khi cam/rut thiet bi khac cung lam identity tai index
   // lech va watchdog bao mat: bao thu, khong doan thiet bi con dung.
   if(gone&&markLost(3)){
@@ -693,6 +733,9 @@ struct WinMmState{
    gapPending.store(true,std::memory_order_release);
    return;
   }
+  // Mirror latency ghi ngay khi chiem buffer (frame sap phat),
+  // truoc waveOutWrite; moi duong giai phong ben duoi xoa mirror.
+  outQueuedFrames[idx].store(frames,std::memory_order_release);
   auto& dst=outData[idx];
   for(int i=0;i<frames;++i){
    // Sanitize finite truoc cast int16: NaN/inf -> 0, kep [-1,1];
@@ -710,6 +753,7 @@ struct WinMmState{
      ||lostFlag.load(std::memory_order_acquire)
      ||procGen!=(generation.load(std::memory_order_acquire)&0xFFFFFFu)){
    outInUse[idx].store(false,std::memory_order_release);
+   outQueuedFrames[idx].store(0,std::memory_order_release);
    gapPending.store(true,std::memory_order_release);
    return;
   }
@@ -720,6 +764,7 @@ struct WinMmState{
                             :MMSYSERR_INVALHANDLE;
   if(writeRc!=MMSYSERR_NOERROR){
    outInUse[idx].store(false,std::memory_order_release);
+   outQueuedFrames[idx].store(0,std::memory_order_release);
    noteIoError("waveOutWrite",false,(int)writeRc);
   }else{
    noteIoOk(false);
@@ -760,6 +805,15 @@ struct WinMmState{
      ||juce::String(oc.szPname)!=expectedOutName
      ||(int)oc.wChannels!=config.output.outputChannels)
    return false;
+  // Bit rate stereo 16-bit phai con nhu luc open (checkCapsMatch):
+  // driver doi che do/mat bit rate giua chung thi start/watchdog
+  // bao mat thiet bi, khong de driver resample im lang.
+  DWORD bit=config.sampleRate==44100?WAVE_FORMAT_4S16
+           :config.sampleRate==48000?WAVE_FORMAT_48S16
+           :config.sampleRate==96000?WAVE_FORMAT_96S16:0;
+  if(bit==0) return false;
+  if((int)ic.wChannels>=2&&!(ic.dwFormats&bit)) return false;
+  if(!(oc.dwFormats&bit)) return false;
   return true;
  }
  // N3: epoch moi + ghi lai dwUser moi header. Chi goi khi quiescent
@@ -857,6 +911,7 @@ struct WinMmState{
   if(queued<numBuffers)
    gapPending.store(true,std::memory_order_release);
   for(auto& f:outInUse) f.store(false,std::memory_order_release);
+  for(auto& q:outQueuedFrames) q.store(0,std::memory_order_release);
   outIndex.store(0,std::memory_order_release);
   frameCounter.store(0,std::memory_order_release);
   lastInCallbackMs32.store((uint32_t)timeGetTime(),std::memory_order_relaxed);
@@ -1335,6 +1390,17 @@ private:
   st->expectedOutIdentity=cfg.output.identity;
   st->expectedInName=cfg.input.name;
   st->expectedOutName=cfg.output.name;
+  {
+   // wMid/wPid thu/phat khac nhau la bang chung co the khac san
+   // pham/clock, nhung mot so driver khai pid khac nhau cho hai
+   // chieu cua cung mot chiec nen khong chan cung (tranh chan oan
+   // dan that): ghi canh bao status de nguoi dung kiem tra.
+   int inMid=0,inPid=0,outMid=0,outPid=0;
+   bool parsed=parseWinMmMidPid(cfg.input.identity,inMid,inPid)
+            &&parseWinMmMidPid(cfg.output.identity,outMid,outPid);
+   st->midPidMismatch.store(!parsed||inMid!=outMid||inPid!=outPid,
+                            std::memory_order_release);
+  }
   // Dem that dung cfg.bufferFrames, ke ca <256: khong nang 256 im lang.
   st->framesPerBuffer=cfg.bufferFrames;
 

@@ -4602,6 +4602,18 @@ void MainComponent::showMenu(int which){
  st.lightSkin=lightSkin; st.readoutSpl=readoutSpl; st.peakHoldOn=peakHoldOn;
  for(int i=0;i<9;++i)st.presetValid[(size_t)i]=presets[i].valid;
  st.hasTrace=!capture.history.empty();st.showArchived=showArchived;
+ // Menu vong F: nap trang thai THAT luc mo menu, khong de mac dinh true.
+ // Dang chay = co the tuong ung dang bat VA engine dang chay that;
+ // the TF con phai enabled (dong bo voi tfCardRunning o nut the).
+ {const bool live=engine.meters().running.load();
+  st.specRunning=false;st.tfRunning=false;
+  for(int i=0;i<juce::jmin(4,specEngineCount);++i)
+   if(specCardRunning[i]&&live)st.specRunning=true;
+  for(int i=0;i<juce::jmin(4,tfEngineCount);++i)
+   if(tfCardRunning[i]&&engine.tfSettings[i].enabled&&live)st.tfRunning=true;
+  const int sel=captureIdxBox.getSelectedId()-1;
+  st.hasSelectedTrace=sel>=0&&sel<(int)capture.history.size();
+  st.hasTfTrace=capture.countKind(mn::CaptureStore::kindTF)>0;}
  st.showSpectro=showSpectroFrame;st.activeTab=activeTab;
  for(auto&t:tabs)st.tabNames.add(t.name);
  for(int i=0;i<3;++i)st.tfSlot[i]=tfSlotVisible[i];
@@ -4803,7 +4815,8 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   double lastMs=1000.0;
   check("SPL pause dt=0 baseline doi",splLiveDtSec(3000.0,lastMs,false)==0.0&&lastMs==3000.0);
   check("SPL live sau pause chi dt that",std::abs(splLiveDtSec(3050.0,lastMs,true)-0.05)<1e-9);
-  check("SPL doi engine/kenh/thiet bi reset",splSourceChanged(1,0,"k",0,0,"k")&&splSourceChanged(0,1,"k",0,0,"k")&&splSourceChanged(0,0,"k2",0,0,"k")&&!splSourceChanged(0,0,"k",0,0,"k"));}
+  check("SPL doi engine/kenh/thiet bi reset",splSourceChanged(1,0,"k",0,0,"k")&&splSourceChanged(0,1,"k",0,0,"k")&&splSourceChanged(0,0,"k2",0,0,"k")&&!splSourceChanged(0,0,"k",0,0,"k"));
+  check("SPL dong roi mo lai cung thiet bi van reset",splSourceChanged(0,0,"",0,0,"k")&&splSourceChanged(0,0,"k",0,0,""));}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -6118,7 +6131,10 @@ void MainComponent::timerCallback(){
   static int lastSplSel=-1,lastSplChan=-1; static juce::String lastSplKey;
   const int splSel=sel; const int splChan=splChannel();
   juce::String splKey=splDeviceKey(splChan);
-  if(splRunning&&splSourceChanged(splSel,splChan,splKey,lastSplSel,lastSplChan,lastSplKey)){
+  // Reset ca khi doi nguon luc dung/dong thiet bi: last* ghi lai
+  // moi trang thai (ke ca key rong khi dong) nen mo lai cung thiet
+  // bi sau rut USB van reset, khong cong Leq phien cu.
+  if(splSourceChanged(splSel,splChan,splKey,lastSplSel,lastSplChan,lastSplKey)){
    double co=calOffsetCh[splChan];int w=splMeter.weight;bool fa=splMeter.fast;
    splMeter.reset();splMeter.calOffset=co;splMeter.weight=w;splMeter.fast=fa;
    calOffsetEditor.setText(juce::String(co,1),juce::dontSendNotification);
@@ -6139,11 +6155,11 @@ void MainComponent::timerCallback(){
     int sw=engine.tfSettings[juce::jlimit(0,3,tfSelBox.getSelectedId()-1)].specWeight;
     double have=sw==1?mn::SpectrumEngine::aWeightDb(f):(sw==2?mn::SpectrumEngine::cWeightDb(f):0.0);
     return want-have;},
-   rawDisplayFrame.peakDbfs>=-0.1,rawDisplayFrame.valid);}}
+   rawDisplayFrame.valid&&std::isfinite(rawDisplayFrame.peakDbfs)&&rawDisplayFrame.peakDbfs>=-0.1,rawDisplayFrame.valid);}}
  {juce::String splState;
   if(!engine.meters().running.load())splState=juce::String::fromUTF8(" • chưa chạy — không cộng Leq");
   else if(!rawDisplayFrame.valid)splState=juce::String::fromUTF8(" • frame KHÔNG HỢP LỆ — giữ số cũ, không cộng Leq");
-  else if(rawDisplayFrame.peakDbfs>=-0.1)splState=juce::String::fromUTF8(" • CLIP (peak ≥ -0,1 dBFS) — không cộng Leq");
+  else if(std::isfinite(rawDisplayFrame.peakDbfs)&&rawDisplayFrame.peakDbfs>=-0.1)splState=juce::String::fromUTF8(" • CLIP (peak ≥ -0,1 dBFS) — không cộng Leq");
   juce::String t=splMeter.summary()+splCalLabel()+splState;
   if(t!=splLabel.getText())splLabel.setText(t,juce::dontSendNotification);}
  bool sweepDone=engine.sweepFinished();

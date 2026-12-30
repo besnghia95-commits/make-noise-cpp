@@ -4,7 +4,6 @@
 #include <functional>
 #include <vector>
 // Giai doan 6: Auto PEQ chi DE XUAT nhap tay DSP, khong tu ghi DSP.
-// Khong dai hop le/diem ngoai bien an toan: valid=false, export rong.
 // Gop 1-8 trace Capture (trung binh cong suat, trace NaN/lech
 // kich thuoc bi tu choi), target Flat/House +6,
 // toi uu toan cuc uu tien cut, Q/gain bien thien, mo phong dap ung PEQ
@@ -30,6 +29,12 @@ struct PeqResult {
     double rmsBefore = 0, rmsAfter = 0;      // RMS lech target, vung hop le
     double maxDevBefore = 0, maxDevAfter = 0;
     std::vector<double> traceRmsBefore, traceRmsAfter;
+    std::vector<juce::String> excludedTraces;
+    juce::String anchorName; double anchorRefDb=0;
+    double coveragePct=0, maeBefore=0, maeAfter=0;
+    juce::String worstTraceName; double worstTraceMaeAfter=0;
+    double boostMaxDb=0;
+    std::vector<double> traceCoveragePct, traceMaeBefore, traceMaeAfter;
     juce::StringArray warnings;              // vi tri xau di sau du doan
 };
 // targetType: 0 Flat 0dB, 1 House +6dB tram (tap dan ve 0 o 250Hz)
@@ -57,5 +62,7 @@ void recomputePeqPredictionCustom(PeqResult& r,
                                   const std::function<double(double)>& targetFn);
 juce::String peqExportText(const PeqResult& r);
 juce::String peqExportCsv(const PeqResult& r);
+bool peqPointsValid(const std::vector<PeqPoint>& pts);
+bool peqPointsValid(const std::vector<PeqPoint>& pts, juce::String* error);
 bool stage6SelfTest(juce::String& log);
 } // namespace mn

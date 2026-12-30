@@ -203,9 +203,17 @@ bool stage5SelfTest(juce::String& log){
       m4.update({70},{1000},0.05,w0);
       chk(m4.current<=-119&&m4.rejectedUpdates==1,"SPL calOffset NaN tu choi");
       SplMeter m5; m5.update({70},{1000},1.0,w0);
-      m5.update({90},{1000},1.0,w0,true); // clip: khong cong Leq
-      chk(near(m5.leq(),70,0.6)&&m5.clippedUpdates==1,
-          "SPL clip khong cong Leq gia"); }
+      double cur5=m5.current,lmax5=m5.lmax,lmin5=m5.lmin,leq5=m5.leq();
+      m5.update({90},{1000},1.0,w0,true); // clip cao: giu nguyen
+      m5.update({40},{1000},1.0,w0,true); // clip thap: giu nguyen
+      chk(near(m5.leq(),leq5,1e-9)&&m5.current==cur5
+          &&m5.lmax==lmax5&&m5.lmin==lmin5&&m5.clippedUpdates==2,
+          "SPL clip khong cap nhat current/Lmax/Lmin/Leq");
+      long rej5=m5.rejectedUpdates;
+      m5.update({90},{1000},0.0,w0); // pause/demo dt=0: giu nguyen
+      chk(m5.current==cur5&&m5.lmax==lmax5&&m5.lmin==lmin5
+          &&near(m5.leq(),leq5,1e-9)&&m5.rejectedUpdates==rej5,
+          "SPL dt=0 giu nguyen khong rejected"); }
     // Vong B: PinkNoise theo sr + dbToGain mien an toan + bien Scope/Polarity
     { bool pinkOk=true;
       for(double rate:{44100.0,48000.0,96000.0}){
@@ -246,7 +254,7 @@ bool stage5SelfTest(juce::String& log){
           "Fade tat 10ms roi im lang");
       // Doi loai khi dang nghe: khong nhay bien do cung
       Generator sw; sw.type=3; sw.freq=1000; sw.levelDb=-20; sw.on=true;
-      float prev=0; for(int i=0;i<4800;++i)prev=sw.next(sr);
+      for(int i=0;i<4800;++i)sw.next(sr);
       sw.type=2; double dip=1e9;
       for(int i=0;i<960;++i){double pk=0; // cua so 20 mau quanh diem chuyen
         for(int k=0;k<20;++k)pk=juce::jmax(pk,(double)std::abs(sw.next(sr)));
@@ -271,6 +279,44 @@ bool stage5SelfTest(juce::String& log){
         worst=juce::jmax(worst,std::abs(db+20));
         if(std::abs(db+20)>2.0)winOk=false; }
       chk(winOk,"PinkSweep RMS tung giay quanh muc dat +-2dB"); }
+    // Vong G: SMPTE sr thap khong alias 7k, Square PolyBLEP RMS,
+    // Sweep bat lai sau het luot, AGC Pink doi sr, SPL L0/L100,
+    // Scope NaN, Polarity Mea im
+    { Generator sm; sm.type=7; sm.levelDb=-20; sm.on=true;
+      double e=0,peak=0; int n=8000;
+      for(int i=0;i<n;++i){float v=sm.next(8000);e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}
+      chk(near(10*std::log10(e/n),-20,1.5)&&peak<=0.99,"SMPTE sr8000 bo 7k alias RMS giu muc");
+      Generator sq; sq.type=3; sq.freq=1000; sq.levelDb=-20; sq.on=true;
+      e=0;peak=0; for(int i=0;i<48000;++i){float v=sq.next(sr);e+=(double)v*v;peak=juce::jmax(peak,(double)std::abs(v));}
+      chk(near(10*std::log10(e/48000),-20,0.7)&&peak<0.13,"Square PolyBLEP RMS/peak ~1");
+      Generator sw; sw.type=4; sw.levelDb=-20; sw.on=true;
+      long cnt=0; while(sw.on.load()&&cnt<sr*12){sw.next(sr);++cnt;}
+      chk(sw.sweepDone.load(),"Sweep het luot truoc bat lai");
+      sw.on=true; double e2=0; for(int i=0;i<48000;++i){float v=sw.next(sr);e2+=(double)v*v;}
+      chk(sw.on.load()&&e2>0,"Sweep bat lai quet moi khong done ngay");
+      Generator pk; pk.type=0; pk.levelDb=-20; pk.on=true;
+      for(int i=0;i<48000;++i)pk.next(sr);
+      e=0; for(int i=0;i<96000;++i){float v=pk.next(96000);e+=(double)v*v;}
+      chk(near(10*std::log10(e/96000),-20,2.0),"Pink AGC doi sr 48k->96k giu muc");
+      chk(PinkNoise::approxRawRms(44100)>0.17&&PinkNoise::approxRawRms(96000)<0.15
+          &&PinkNoise::approxRawRms(std::numeric_limits<double>::quiet_NaN())>0.17,
+          "approxRawRms theo sr, NaN ve 44.1k");
+      auto w0=[](double){return 0.0;};
+      SplMeter m; m.update({60},{1000},1.0,w0); m.update({80},{1000},1.0,w0);
+      chk(m.percentile(0)==80&&m.percentile(100)==60,"SPL L0=max L100=min");
+      long sk=m.skippedBands; m.update({60,70},{1000},1.0,w0);
+      chk(m.skippedBands==sk+1,"SPL band/hz lech dem skipped");
+      ScopeRing ring; float bad[3]={std::numeric_limits<float>::quiet_NaN(),
+          std::numeric_limits<float>::infinity(),0.5f};
+      ring.pushMono(bad,3); auto w=ring.window(3,0.0,false);
+      bool fin=true; for(float v:w.first)if(!std::isfinite(v))fin=false;
+      chk(fin,"Scope push NaN/inf sanitize");
+      std::vector<float> ref(8192),mea(8192,0.0f); uint32_t sd=7;
+      for(int i=0;i<8192;++i){sd=sd*1664525u+1013904223u;
+          ref[(size_t)i]=(float)(((sd>>8)/16777216.0)*0.2-0.1);
+          mea[(size_t)i]=ref[(size_t)i]*1e-5f;}
+      auto pr=polarityCheck(mea,ref,0.0,sr);
+      chk(pr.verdict==0&&pr.quality<0.1,"Polarity Mea gan im quality thap chua ro"); }
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;

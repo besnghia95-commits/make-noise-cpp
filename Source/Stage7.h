@@ -71,9 +71,11 @@ std::vector<double> subHeatmap(const SubMapConfig& cfg, int nx, int ny,
 // Polar 72 goc ban kinh 15 m, 0 do = truoc (+y), dB so voi huong truoc.
 std::vector<double> subPolarDb(const SubMapConfig& cfg);
 // Auto-optimization: ha toa do delay/gain tung sub. objective:
-// 0 phu deu khang gia, 1 giam sau san khau, 2 can bang. Khong lam xau
-// diem tren luoi score 15x11 (metrics bao cao 21x15); stack khong toi
-// uu. Objective la/cfg invalid: giu nguyen cfg, metrics NaN.
+// 0 phu deu khang gia, 1 giam sau san khau, 2 can bang. Buoc di kep
+// theo delay/gain HIEU DUNG sub+stack (delay <=40 ms, gain -12..6,
+// hieu dung da vuot san thi chi giam dan ve mien); ket qua lam xau
+// diem luoi bao cao 21x15 so ban dau thi hoan nguyen cfg. Stack
+// khong toi uu. Objective la/cfg invalid: giu nguyen cfg, metrics NaN.
 SubMapMetrics optimizeSubMap(SubMapConfig& cfg, int objective);
 juce::String subMapSerialize(const SubMapConfig& cfg);       // preset 6 so thap phan; cfg invalid -> chuoi rong
 // Ghi preset xuong file la viec caller (Main writeAtomicText); parse

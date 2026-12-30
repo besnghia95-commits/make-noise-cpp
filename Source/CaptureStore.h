@@ -33,6 +33,8 @@ public:
     std::vector<double> histDelayMs; // Delay luc chup (TF); NaN = khong biet/file cu
     std::vector<juce::String> histStamp; // 'yyyy-MM-dd HH:mm:ss' luc chup; rong = file cu
     bool hasCapture = false;
+    // So trace/engine hong bi bo qua o readFrom gan nhat (0 = sach).
+    int lastReadSkipped = 0;
 
     // colourIndex < 0: tu chon mau ke tiep chua dung nhieu nhat.
     // false: frame toan NaN/Hz hong bi chan, khong vao lich su.
@@ -68,12 +70,39 @@ public:
 
     // Phiên .szs đúng định dạng PowerShell v0630:
     // Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag;DelayMs;Stamp
-    // DelayMs/Stamp chưa có trong CaptureStore nên ghi rỗng như file cũ;
-    // nạp file cũ thiếu 2 cột này vẫn được. Nạp lỗi/không trace hợp lệ
-    // thì giữ nguyên history hiện tại, không xóa Data Bar.
+    // Điểm Magnitude NaN (khoảng trống Sweep) ghi LevelDb rỗng để nạp lại
+    // không cắt điểm/dịch lưới Hz. Offset/ẩn chỉ ghi thêm 2 trường cuối
+    // OffsetDb;Visible khi khác mặc định, file thường giữ nguyên dạng cũ.
+    // Nạp lỗi/không trace hợp lệ thì giữ nguyên history hiện tại.
     juce::String serializeSessionSzs() const;
     bool parseSessionSzs(const juce::String& text,
                          juce::String* error = nullptr);
+    // Lưu phiên atomic durable: khóa liên tiến trình theo đường dẫn
+    // (named mutex/flock, chờ 5 giây), validate snapshot, tmp duy
+    // nhất ghi + FlushFileBuffers, .bak nguyên tử đọc lại so byte,
+    // thay đích MoveFileExW WRITE_THROUGH (không khoảng trống mất
+    // file), đọc lại đích so byte. Phiên rỗng (header) nạp lại thành
+    // Data Bar rỗng. load: trần 64 MB kiểm trước khi đọc, UTF-8 chặt/
+    // UTF-16 BOM ghép surrogate, mất file chính thì khôi phục .bak
+    // có cảnh báo, file chính hỏng thì báo lỗi không tự nạp .bak.
+    bool saveSessionSzsAtomic(const juce::File& file,
+                              juce::String* error = nullptr) const;
+    bool loadSessionSzsFile(const juce::File& file,
+                            juce::String* error = nullptr);
+    // Một trace .trf (TF) / .srf (Spectrum): cùng hàng .szs của đúng một
+    // trace; nạp thì THÊM vào history (đầy 32 đẩy trace cũ nhất, có
+    // cảnh báo), sai loại/nhiều trace/lỗi giữ nguyên history.
+    // Tương thích định dạng hãng chưa chứng minh, chỉ tự mở lại bản này.
+    juce::String serializeTraceFile(int index) const;
+    bool parseTraceFile(const juce::String& text, int expectedKind,
+                        juce::String* error = nullptr);
+    // CSV trace đúng dạng Main export: "# tên" + Hz,Magnitude_dB,
+    // Phase_deg,Coherence; NaN ghi ô rỗng. Nạp thêm từng khối trace,
+    // nhận cả CSV Excel vi-VN (';' + thập phân phẩy), khối quá 32
+    // bỏ cả dữ liệu không gộp vào khối cuối.
+    juce::String serializeTraceCsv(int index) const;
+    bool parseTraceCsv(const juce::String& text, int kind,
+                       juce::String* error = nullptr);
 
     // Kiểm tra một bộ 4 chuỗi CSV Mag/Hz/Phase/Coh: rỗng hết (nếu allowEmpty)
     // hoặc cùng số phần tử, số hữu hạn và trong khoảng vật lý của từng đại lượng.

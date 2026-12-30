@@ -16,10 +16,18 @@
 // tên mục rỗng/toàn khoảng trắng bị bỏ (không mục giả); danh sách động
 // bị chặn đúng miền handler Main (Oct 130-134, Weighting 140-144,
 // FFT 150-153, tab 340-348) nên id không tràn sang nhóm khác.
-// Disabled thật (vòng E): Command Capture/Delay Finder cần TF engine
-// đã khai, Reset Avg/Peak Hold cần engine, dB/Auto PEQ/Giao Thoa/
-// SubMap cần trace; Duplicate/Delete/Move Tab cần activeTab hợp lệ
-// (handler Main truy cập tabs[activeTab] không kiểm). Nhãn tiếng Việt
+// Disabled thật (vòng E/F): Capture/Delay Finder/Polarity cần TF engine
+// ĐANG CHẠY (tfRunning), Capture All cần ít nhất một engine đang chạy,
+// Reset Avg/Peak Hold cần engine đã khai, dB lệch cần TF engine đã khai
+// (offset áp trace TF sống, không cần capture), Auto PEQ/Giao Thoa/
+// SubMap cần trace TF (hasTfTrace), File trace chọn cần hasSelectedTrace;
+// Duplicate/Delete/Move Tab cần activeTab hợp lệ (handler Main truy cập
+// tabs[activeTab] không kiểm); khung TF cuối cùng đang hiện bị khóa
+// (handler từ chối tắt khung cuối). Bốn trường vòng F mặc định true để
+// Main chưa nạp giữ hành vi vòng E; Main khi gộp PHẢI nạp thật:
+// specRunning/tfRunning = có thẻ tương ứng đang chạy && meters.running,
+// hasSelectedTrace = captureIdxBox chọn trong history,
+// hasTfTrace = có capture loại TF. Nhãn tiếng Việt
 // có dấu, giữ thuật ngữ Spectrum/TF/SPL/FFT/Weighting/Capture.
 // Trường chết backend/gen/engineCount/tfEnabled/pinkOn/traceVisible/
 // tabNamesCount đã gỡ: Main khi gộp phải bỏ các dòng nạp tương ứng
@@ -38,11 +46,14 @@ struct MenuState {
     bool tfView = false, showMeters = true, lightSkin = false;
     bool readoutSpl = false, peakHoldOn = true;
     bool hasTrace=false, showArchived=false, showSpectro=false;
+    bool specRunning=true, tfRunning=true;      // vòng F, Main nạp thật
+    bool hasSelectedTrace=true, hasTfTrace=true; // vòng F, Main nạp thật
     bool tfSlot[3]{true,true,true}; juce::StringArray tabNames; int activeTab=0;
     std::array<bool, 9> presetValid{};
 };
 juce::PopupMenu buildMenu(int which, const MenuState& st);
-// Tự kiểm tra dựng menu (id trùng/tick/disabled/which sai/nhãn Việt).
+// Tự kiểm tra dựng menu (id trùng/tick/disabled/running/trace chọn/
+// khung TF cuối/tab rỗng-trùng/which sai/nhãn Việt/phím tắt).
 bool menuBuilderSelfTest(juce::String& log);
 void showMenu(int which, juce::Component* target, const MenuState& st,
               std::function<void(int)> onId);

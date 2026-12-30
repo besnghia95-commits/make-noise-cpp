@@ -52,6 +52,14 @@ public:
   direct=(float)(0.5362*kd); delayGain=(float)(0.115926*kd);
  }
  double sampleRate() const {return sampleRate_;}
+ // RMS tho xap xi theo sr (do 10s seed42: 0,189@44,1k 0,182@48k
+ // 0,136@96k), noi suy log-log, kep 0,05..0,30. Chi de khoi tao
+ // AGC dung ngay khi doi sr, AGC van do mau that de chinh tiep.
+ static double approxRawRms(double sr){
+  double s=sanitizeSampleRate(sr);
+  double t=std::log(s/44100.0)/std::log(96000.0/44100.0);
+  double r=0.189*std::pow(0.136/0.189,t<0?0:(t>1?1:t));
+  return r<0.05?0.05:(r>0.30?0.30:r); }
  float next(double sr){ setSampleRate(sr); return next(); }
  float next(){ // raw pink; RMS ~0,189 @44,1k, ~0,182 @48k, ~0,136 @96k (10s, seed 42)
   state=state*1664525u+1013904223u;

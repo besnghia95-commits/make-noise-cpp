@@ -10,6 +10,7 @@
 #include "Stage9.h"
 #include "AudioEngine.h"
 #include "LiveIR.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -21,6 +22,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 #if JUCE_WINDOWS
  #ifndef WIN32_LEAN_AND_MEAN
@@ -32,6 +34,13 @@
  #include <windows.h>
 #endif
 
+// Successor vong F tren nen vong E 6fb6d32c: ten dump duy nhat
+// crash-<pid>-<ngay-gio>.dmp + rotation giu 5 dump moi nhat moi
+// thu muc (don luc khoi dong, khong trong handler), dump=skip cho
+// ma khong dang dump, kiem dump >0 byte, crash/terminate co tick/
+// pid/tid, watchdog fallback ghi native khi mutex log bi giu,
+// runtimeLog tra bool + tran cung 8 MiB khi rotation that bai,
+// selftest log tam ghi+flush Win32, ms live-ir do rieng suite do.
 // Successor vong E tren nen vong D f806216a: minidump local bang
 // dbghelp nap dong (khong doi CMake/link), crash log co pid/tid/
 // flags/fault, terminate ghi native, watchdog biet suite dang chay,
@@ -169,6 +178,57 @@ static std::string sanitizeTokenForLog(const std::string& tok) {
     return out;
 }
 
+// Ten dump cua app: crash-<pid>.dmp (vong E) hoac
+// crash-<pid>-<yyyyMMdd-HHmmss>.dmp (vong F). Chi file dung mau
+// nay moi bi rotation don; file nguoi dung tu dat ten khac giu
+// nguyen. Pid/ngay-gio chi chu so va dau gach.
+static bool isCrashDumpName(const std::string& name) {
+    if (name.rfind("crash-", 0) != 0) return false;
+    if (name.size() <= 10 || name.substr(name.size() - 4) != ".dmp")
+        return false;
+    const std::string mid = name.substr(6, name.size() - 10);
+    if (mid.empty() || mid.front() == '-' || mid.back() == '-')
+        return false;
+    bool hasDigit = false;
+    for (char c : mid) {
+        if (c >= '0' && c <= '9') hasDigit = true;
+        else if (c != '-') return false;
+    }
+    return hasDigit;
+}
+// Chon dump cu de don: giu keepNewest file moi nhat theo mtime
+// (hoa thi ten lon hon giu lai), tra chi so can xoa. Ham thuan
+// std-only de stub test; viec xoa that o pruneCrashDumps().
+static std::vector<size_t> crashDumpsToPrune(
+        const std::vector<std::pair<std::string, long long>>& dumps,
+        size_t keepNewest) {
+    std::vector<size_t> order(dumps.size());
+    for (size_t i = 0; i < dumps.size(); ++i) order[i] = i;
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        if (dumps[a].second != dumps[b].second)
+            return dumps[a].second > dumps[b].second;
+        return dumps[a].first > dumps[b].first;
+    });
+    if (order.size() <= keepNewest) return {};
+    return std::vector<size_t>(order.begin() + (long) keepNewest,
+                               order.end());
+}
+// Ve sinh mot dong log tu text ngoai (exception what/sourceFile):
+// ky tu dieu khien -> '?', cat 512 ky tu + "...". UTF-8 giu nguyen
+// byte >=0x80 (khong cat giua ky tu neu cat dung ranh gioi 512 thi
+// van co the dut chuoi UTF-8 o cuoi; chi anh huong hien thi log).
+static std::string sanitizeLogText(const std::string& text) {
+    std::string out;
+    const size_t limit = text.size() < 512 ? text.size() : 512;
+    out.reserve(limit + 3);
+    for (size_t i = 0; i < limit; ++i) {
+        const unsigned char c = (unsigned char) text[i];
+        out += (c >= 0x20 && c != 0x7f) ? (char) c : '?';
+    }
+    if (text.size() > limit) out += "...";
+    return out;
+}
+
 static const char* cmdUsage() {
     return "usage: [--selftest] [--ci-shot] [--view=<view>] "
            "[--darkskin|--lightskin] "
@@ -203,6 +263,14 @@ static bool tryAppendRuntimeLog(const juce::File& f, const juce::String& line) {
             auto old = f.getSiblingFile("runtime.old.log");
             old.deleteFile();
             f.moveFileTo(old); // that bai van append tiep, khong mat dong nay
+            // Rotation that bai keo dai (file bi khoa boi instance
+            // khac) khong duoc de log phinh vo han: vuot tran cung
+            // 8 MiB thi cat ve mot dong danh dau roi append tiep.
+            // Danh doi ghi ro: mat log cu hon tran cung trong truong
+            // hop rotation khong lam duoc, doi lay khong day dia.
+            if (f.getSize() > 8 * 1024 * 1024)
+                f.replaceWithText(
+                    "[runtime.log truncated: rotation failed]\n");
         }
         return f.appendText(line);
     } catch (...) {
@@ -211,21 +279,22 @@ static bool tryAppendRuntimeLog(const juce::File& f, const juce::String& line) {
 }
 static std::mutex runtimeLogMutex;
 static juce::File chosenRuntimeLog; // rong = chua chon
-static void runtimeLog(const juce::String& msg, bool tryOnly = false) {
+static bool runtimeLog(const juce::String& msg, bool tryOnly = false) {
     const juce::String line =
         juce::Time::getCurrentTime().toISO8601(true) + " " + msg + "\n";
     std::unique_lock<std::mutex> lock(runtimeLogMutex, std::defer_lock);
-    if (tryOnly) { if (!lock.try_lock()) return; }
+    if (tryOnly) { if (!lock.try_lock()) return false; }
     else lock.lock();
     if (chosenRuntimeLog != juce::File()
         && tryAppendRuntimeLog(chosenRuntimeLog, line))
-        return;
+        return true;
     for (auto candidate : {appDataLogFile(), tempLogFile()}) {
         if (tryAppendRuntimeLog(candidate, line)) {
             chosenRuntimeLog = candidate;
-            return;
+            return true;
         }
     }
+    return false;
     // Ca AppData lan temp deu khong ghi duoc: khong con noi nao de
     // bao loi; giu im lang thay vi crash (gioi han ghi trong NOTES).
 }
@@ -326,9 +395,16 @@ static bool writeCrashDump(EXCEPTION_POINTERS* info) {
         mei.threadId = GetCurrentThreadId();
         mei.exceptionPointers = info;
         mei.clientPointers = FALSE;
-        const BOOL ok = mnMiniDumpWriteDump(
+        BOOL ok = mnMiniDumpWriteDump(
             GetCurrentProcess(), GetCurrentProcessId(), h,
             mnMiniDumpNormal, &mei, nullptr, nullptr);
+        // MiniDumpWriteDump bao ok ma file 0 byte van la dump hong:
+        // kiem kich thuoc that truoc khi nhan, khong thi xoa + thu
+        // duong fallback nhu dump that bai.
+        if (ok) {
+            LARGE_INTEGER dumpSize{};
+            ok = GetFileSizeEx(h, &dumpSize) && dumpSize.QuadPart > 0;
+        }
         if (ok) FlushFileBuffers(h);
         CloseHandle(h);
         if (ok) return true;
@@ -344,23 +420,26 @@ static LONG WINAPI nativeCrashFilter(EXCEPTION_POINTERS* info) {
         return EXCEPTION_CONTINUE_SEARCH;
     if (info != nullptr && info->ExceptionRecord != nullptr) {
         const auto* rec = info->ExceptionRecord;
-        const bool dumpOk = crashCodeWorthDump(rec->ExceptionCode)
-                         && writeCrashDump(info);
+        const bool worthDump = crashCodeWorthDump(rec->ExceptionCode);
+        const bool dumpOk = worthDump && writeCrashDump(info);
         // AV/in-page: ExceptionInformation[1] la dia chi loi.
         const unsigned long long fault =
             rec->NumberParameters >= 2
                 ? (unsigned long long) rec->ExceptionInformation[1] : 0ULL;
-        char buf[384];
+        char buf[448];
         const int n = std::snprintf(
             buf, sizeof(buf),
             "crash native code=0x%08lX flags=0x%08lX address=0x%p "
-            "fault=0x%llX pid=%lu tid=%lu dump=%s\n",
+            "fault=0x%llX pid=%lu tid=%lu tick=%llu dump=%s\n",
             (unsigned long) rec->ExceptionCode,
             (unsigned long) rec->ExceptionFlags,
             rec->ExceptionAddress, fault,
             (unsigned long) GetCurrentProcessId(),
             (unsigned long) GetCurrentThreadId(),
-            dumpOk ? "ok" : "fail");
+            (unsigned long long) GetTickCount64(),
+            // Ma khong thuoc nhom chet (vd C++ exception 0xE06D7363
+            // lot toi day) ghi dump=skip, khong phai dump that bai.
+            !worthDump ? "skip" : (dumpOk ? "ok" : "fail"));
         if (n > 0) {
             const DWORD total = (DWORD) (n < (int) sizeof(buf)
                                              ? n
@@ -398,8 +477,15 @@ static void prepareCrashPaths(bool chosenFirst) {
                                           : appDataLogFile())
             : tempLogFile(),
     };
+    // Ten duy nhat theo pid + ngay-gio luc chuan bi duong: pid bi
+    // tai su dung khong ghi de dump crash truoc chua gui. Hai lan
+    // prepare (cai som + chon duong that) trong cung mot giay cho
+    // cung ten, khong sao vi chua crash. Rotation don dump cu o
+    // pruneCrashDumps() luc khoi dong, khong trong handler.
     const juce::String dumpName =
-        "crash-" + juce::String((int) GetCurrentProcessId()) + ".dmp";
+        "crash-" + juce::String((int) GetCurrentProcessId()) + "-"
+        + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S")
+        + ".dmp";
     for (int i = 0; i < 2; ++i) {
         candidates[i].getParentDirectory().createDirectory();
         copyWidePath(crashLogPathW[i],
@@ -438,6 +524,45 @@ static void installNativeCrashFilter() {
     nativeCrashFilterInstalled = true;
 }
 #endif
+// Rotation dump: giu 5 dump moi nhat moi thu muc (AppData + temp),
+// don dump cu hon luc khoi dong (initialise, sau dong start), KHONG
+// don trong crash handler. Chi xoa file dung mau crash-<...>.dmp
+// cua app (isCrashDumpName); dump nguoi dung doi ten giu nguyen.
+// Hai instance khoi dong cung luc co the cung don: giu 5 moi nhat
+// nen dump vua crash cua instance khac (moi nhat) khong bi don.
+// Tra so file da don de ghi log; xoa that bai thi bo qua, khong
+// chan mo app.
+static int pruneCrashDumps() {
+    int pruned = 0;
+    const juce::File dirs[] = {
+        appDataLogFile().getParentDirectory(),
+        tempLogFile().getParentDirectory(),
+    };
+    for (const auto& dir : dirs) {
+        try {
+            if (!dir.isDirectory()) continue;
+            juce::Array<juce::File> files;
+            dir.findChildFiles(files, juce::File::findFiles, false,
+                               "crash-*.dmp");
+            std::vector<std::pair<std::string, long long>> dumps;
+            std::vector<juce::File> dumpFiles;
+            for (const auto& f : files) {
+                if (!isCrashDumpName(f.getFileName().toStdString()))
+                    continue;
+                dumps.emplace_back(
+                    f.getFileName().toStdString(),
+                    (long long) f.getLastModificationTime()
+                        .toMilliseconds());
+                dumpFiles.push_back(f);
+            }
+            for (size_t idx : crashDumpsToPrune(dumps, 5))
+                if (dumpFiles[idx].deleteFile()) ++pruned;
+        } catch (...) {
+            // Don dump loi khong duoc chan mo app.
+        }
+    }
+    return pruned;
+}
 class MakeNoiseApplication final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return "Make Noise"; }
@@ -477,14 +602,11 @@ public:
                             const juce::String& sourceFile,
                             int lineNumber) override {
         // what()/sourceFile co the chua CR/LF: ep mot dong log.
-        auto oneLine = [](juce::String t) {
-            return t.replaceCharacter('\r', '?')
-                    .replaceCharacter('\n', '?');
-        };
         runtimeLog(juce::String("unhandledException ")
-                   + oneLine(e ? juce::String(e->what())
-                               : juce::String("unknown"))
-                   + " at " + oneLine(sourceFile) + ":"
+                   + sanitizeLogText(e ? std::string(e->what())
+                                       : std::string("unknown"))
+                   + " at "
+                   + sanitizeLogText(sourceFile.toStdString()) + ":"
                    + juce::String(lineNumber));
     }
     void initialise(const juce::String& cmd) override {
@@ -499,6 +621,9 @@ public:
         // (AppData hoac fallback temp), roi moi ghi logPath that.
         runtimeLog("start version=" + getApplicationVersion());
         runtimeLog("logPath=" + currentRuntimeLogFile().getFullPathName());
+        if (const int pruned = pruneCrashDumps(); pruned > 0)
+            runtimeLog("crash-dump-rotation pruned="
+                       + juce::String(pruned) + " keep=5-per-dir");
 #if JUCE_WINDOWS
         installNativeCrashFilter();
 #endif
@@ -507,7 +632,14 @@ public:
             // khong cap phat truoc, chi fallback runtimeLog tryOnly
             // khi duong native chua san/khong ghi duoc.
 #if JUCE_WINDOWS
-            if (!nativeCrashLogLine("terminate unhandled\n"))
+            char termBuf[160];
+            const int termN = std::snprintf(
+                termBuf, sizeof(termBuf),
+                "terminate unhandled pid=%lu tid=%lu tick=%llu\n",
+                (unsigned long) GetCurrentProcessId(),
+                (unsigned long) GetCurrentThreadId(),
+                (unsigned long long) GetTickCount64());
+            if (termN <= 0 || !nativeCrashLogLine(termBuf))
 #endif
                 runtimeLog("terminate unhandled", true);
             std::_Exit(5);
@@ -537,7 +669,15 @@ public:
         if (opt.ciShot || !opt.view.empty()) {
             std::thread([] {
                 std::this_thread::sleep_for(std::chrono::seconds(25));
-                runtimeLog("view watchdog timeout exit=3", true);
+                // Mutex log bi thread treo giu thi runtimeLog tryOnly
+                // tra false: ghi thang native khong cap phat de van
+                // co bang chung watchdog da ban.
+                if (!runtimeLog("view watchdog timeout exit=3", true)) {
+#if JUCE_WINDOWS
+                    nativeCrashLogLine(
+                        "view watchdog timeout exit=3 (native)\n");
+#endif
+                }
                 std::_Exit(3);
             }).detach();
         }
@@ -570,13 +710,34 @@ private:
             std::this_thread::sleep_for(std::chrono::seconds(25));
             const int done = selftestExitCode->load();
             if (done >= 0) {
-                runtimeLog("selftest watchdog shutdown-timeout exit="
-                           + juce::String(done), true);
+                if (!runtimeLog(
+                        "selftest watchdog shutdown-timeout exit="
+                        + juce::String(done), true)) {
+#if JUCE_WINDOWS
+                    char wdBuf[128];
+                    if (std::snprintf(
+                            wdBuf, sizeof(wdBuf),
+                            "selftest watchdog shutdown-timeout "
+                            "exit=%d (native)\n", done) > 0)
+                        nativeCrashLogLine(wdBuf);
+#endif
+                }
                 std::_Exit(done);
             }
             const char* suite = currentSuite->load();
-            runtimeLog(juce::String("selftest watchdog timeout suite=")
-                       + (suite != nullptr ? suite : "unknown"), true);
+            if (!runtimeLog(
+                    juce::String("selftest watchdog timeout suite=")
+                    + (suite != nullptr ? suite : "unknown"), true)) {
+#if JUCE_WINDOWS
+                char wdBuf[192];
+                if (std::snprintf(
+                        wdBuf, sizeof(wdBuf),
+                        "selftest watchdog timeout suite=%s "
+                        "(native)\n",
+                        suite != nullptr ? suite : "unknown") > 0)
+                    nativeCrashLogLine(wdBuf);
+#endif
+            }
             std::_Exit(4);
         }).detach();
 
@@ -640,11 +801,44 @@ private:
                     return false;
                 auto tmp = dest.getSiblingFile(
                     dest.getFileName() + ".tmp-"
-                    + juce::String((int) juce::Process::getProcessID()));
+                    + juce::String((int) GetCurrentProcessId()));
+#if JUCE_WINDOWS
+                // Ghi + FlushFileBuffers file tam truoc khi thay dich:
+                // MoveFileExW WRITE_THROUGH chi dam bao metadata thay
+                // the, du lieu tam chua flush co the mat khi mat dien
+                // ngay sau khi thay.
+                {
+                    const std::string utf8 = text.toStdString();
+                    const size_t total = utf8.size();
+                    HANDLE h = CreateFileW(
+                        tmp.getFullPathName().toWideCharPointer(),
+                        GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                        FILE_ATTRIBUTE_NORMAL, nullptr);
+                    if (h == INVALID_HANDLE_VALUE) return false;
+                    size_t offset = 0;
+                    bool complete = true;
+                    while (offset < total) {
+                        DWORD written = 0;
+                        const DWORD chunk = (DWORD) juce::jmin(
+                            total - offset, (size_t) 1024 * 1024);
+                        if (!WriteFile(h, utf8.data() + offset, chunk,
+                                       &written, nullptr)
+                            || written == 0) {
+                            complete = false;
+                            break;
+                        }
+                        offset += written;
+                    }
+                    if (complete) complete = FlushFileBuffers(h) != FALSE;
+                    CloseHandle(h);
+                    if (!complete) { tmp.deleteFile(); return false; }
+                }
+#else
                 if (!tmp.replaceWithText(text)) {
                     tmp.deleteFile();
                     return false;
                 }
+#endif
 #if JUCE_WINDOWS
                 const bool moved = MoveFileExW(
                     tmp.getFullPathName().toWideCharPointer(),
@@ -693,6 +887,13 @@ private:
         } catch (...) {
             irLog += "FAIL live-ir exception: unknown\n";
         }
+        // ms cua live-ir do rieng suite do: tinh ngay tai day, khong
+        // de sau vong suite khac roi cong ca thoi gian suite khac
+        // vao marker live-ir (loi vong E).
+        const long long irMs =
+            (long long) std::chrono::duration_cast<
+                std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - irStart).count();
         struct SuiteFn { const char* name; bool (*fn)(juce::String&); };
         const SuiteFn suiteFns[] = {
             {"settings", mn::settingsSelfTest},
@@ -744,10 +945,6 @@ private:
         }
         if (!irLog.empty() && irLog.back() != '\n') irLog += '\n';
         log += juce::String(irLog);
-        const long long irMs =
-            (long long) std::chrono::duration_cast<
-                std::chrono::milliseconds>(
-                std::chrono::steady_clock::now() - irStart).count();
         suites.push_back(finishSuite("live-ir", okIr,
                                      juce::String(irLog), irMs));
 

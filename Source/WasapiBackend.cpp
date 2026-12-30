@@ -1,6 +1,6 @@
-// WasapiBackend.cpp — successor vòng E (Make Noise C++).
-// Nền: ci-vong-c-backends-sua/WasapiBackend.cpp afe20725
-// (1366 dòng / 62694 byte, đã sửa W1-W5).
+// WasapiBackend.cpp — successor vòng F (Make Noise C++).
+// Nền: ci-vong-e-wasapi/WasapiBackend.cpp 08c680b8
+// (1653 dòng / 78031 byte, successor vòng E).
 // Hợp đồng: Backends.h 08626520 vòng E (makeWasapiBackend(bool),
 // status/latency/xrun/deviceLost chỉ thiết bị hiện tại),
 // AudioTypes.h 51096f83 vòng E (IAudioBackend open/openMulti/start/
@@ -82,6 +82,29 @@
 //  - Mẫu vào sanitize NaN/inf, mẫu ra limit +/-0.99 trước queue;
 //    data/dst null và capture stall đều đếm xrun+gap, không im lặng.
 //
+// Sửa vòng F (float32 exact/int conversion/GetStreamLatency):
+//  - Không còn chỉ float32 exact: thử exact (IsFormatSupported trả
+//    đúng S_OK, không nhận closest/S_FALSE) theo thứ tự float32,
+//    int32, int24-trong-32 (valid 24, căn trái), int24 đóng gói
+//    3 byte, int16 — dạng WAVE_FORMAT_EXTENSIBLE trước, PCM/IEEE
+//    thường sau cho driver exclusive không nhận extensible.
+//    Conversion decode/encode nằm trong backend, làm tròn tới mẫu
+//    nguyên gần nhất, không dither (dither đổi sàn nhiễu đo).
+//    Không dùng AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: engine tự đổi
+//    rate/kênh có thể trộn kênh, phá In1 tuyệt đối/Ref thật; format
+//    không exact thì báo lỗi rõ thay vì mở gần đúng. listDevices
+//    probe cùng danh sách candidate nên rate đã hứa mở được bằng
+//    một format exact thật. Status hiện format thu/phát đã mở.
+//  - GetStreamLatency sau Initialize cho cả capture/render, đổi
+//    REFERENCE_TIME (100 ns) sang frame theo sampleRate, kiểm miền
+//    (<=0 hoặc >10 s coi chưa xác lập, không làm open fail vì một
+//    số driver không báo). latencyFrames() mỗi phía lấy
+//    max(buffer thật, stream latency) rồi cộng queue: stream
+//    latency thường đã nằm trong buffer engine cấp nên cộng thẳng
+//    cả hai là đếm trùng; phía driver báo latency lớn hơn buffer
+//    thì số lớn hơn thắng. Vẫn là ước tính, không phải round-trip
+//    phần cứng đo được.
+//
 // CHƯA biên dịch trên Windows, CHƯA test soundcard/loa thật. Chỉ dùng
 // API WASAPI/COM chuẩn: IMMNotificationClient,
 // PKEY_Device_ContainerId, IMMDevice::GetState, StringFromGUID2,
@@ -97,6 +120,12 @@
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
 #include <avrt.h>
+#ifndef WAVE_FORMAT_PCM
+#define WAVE_FORMAT_PCM 1
+#endif
+#ifndef WAVE_FORMAT_IEEE_FLOAT
+#define WAVE_FORMAT_IEEE_FLOAT 3
+#endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -456,6 +485,173 @@ uint32_t queueCapacityFor(int bufferFrames, uint32_t captureFrames,
     return cap;
 }
 
+// [sample-format-begin]
+// Format mẫu exact backend tự conversion. containerBits là bề rộng
+// chứa trong buffer WASAPI, validBits là độ phân giải thật: int24
+// trong container 32 căn trái (bit hợp lệ ở phía MSB, 8 bit thấp
+// bằng 0 theo WAVE_FORMAT_EXTENSIBLE), int24 đóng gói là 3 byte
+// little-endian. Chỉ format IsFormatSupported trả đúng S_OK mới
+// được mở; closest/S_FALSE là engine sẽ conversion rate/kênh và bị
+// từ chối để không trộn In1/In2 hay đổi rate im lặng.
+enum class WasapiSampleFormat {
+    Unknown = 0, Float32, Int32, Int24In32, Int24Packed, Int16
+};
+struct SampleFormatSpec {
+    WasapiSampleFormat format;
+    int containerBits;
+    int validBits;
+    bool extensible;
+};
+constexpr SampleFormatSpec kSampleFormatCandidates[] = {
+    {WasapiSampleFormat::Float32,     32, 32, true},
+    {WasapiSampleFormat::Int32,       32, 32, true},
+    {WasapiSampleFormat::Int24In32,   32, 24, true},
+    {WasapiSampleFormat::Int24Packed, 24, 24, true},
+    {WasapiSampleFormat::Int16,       16, 16, true},
+    {WasapiSampleFormat::Int32,       32, 32, false},
+    {WasapiSampleFormat::Int24Packed, 24, 24, false},
+    {WasapiSampleFormat::Int16,       16, 16, false},
+};
+int sampleBytes(const SampleFormatSpec& spec) {
+    return spec.containerBits / 8;
+}
+const char* sampleFormatName(WasapiSampleFormat format) {
+    switch (format) {
+        case WasapiSampleFormat::Float32: return "float32";
+        case WasapiSampleFormat::Int32: return "int32";
+        case WasapiSampleFormat::Int24In32: return "int24-trong-32";
+        case WasapiSampleFormat::Int24Packed: return "int24-dong-goi";
+        case WasapiSampleFormat::Int16: return "int16";
+        default: return "chưa xác lập";
+    }
+}
+WAVEFORMATEXTENSIBLE makeWaveFormat(const SampleFormatSpec& spec,
+                                    int channels, int sampleRate) {
+    WAVEFORMATEXTENSIBLE f{};
+    const bool isFloat = spec.format == WasapiSampleFormat::Float32;
+    f.Format.wFormatTag = spec.extensible
+        ? (WORD)WAVE_FORMAT_EXTENSIBLE
+        : (WORD)(isFloat ? WAVE_FORMAT_IEEE_FLOAT : WAVE_FORMAT_PCM);
+    f.Format.nChannels = (WORD)channels;
+    f.Format.nSamplesPerSec = (DWORD)sampleRate;
+    f.Format.wBitsPerSample = (WORD)spec.containerBits;
+    f.Format.nBlockAlign = (WORD)(channels * sampleBytes(spec));
+    f.Format.nAvgBytesPerSec =
+        f.Format.nSamplesPerSec * f.Format.nBlockAlign;
+    f.Format.cbSize = spec.extensible ? 22 : 0;
+    f.Samples.wValidBitsPerSample = (WORD)spec.validBits;
+    f.dwChannelMask = channels == 1
+        ? SPEAKER_FRONT_CENTER
+        : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+    f.SubFormat = isFloat ? KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
+                          : KSDATAFORMAT_SUBTYPE_PCM;
+    return f;
+}
+// Decode một mẫu little-endian (WASAPI trên Windows x64) sang float
+// chuẩn hóa [-1, 1). Đọc từng byte/memcpy, không cast con trỏ chưa
+// căn chỉnh (int24 đóng gói lệch 3 byte). Mẫu float NaN/inf giữ
+// nguyên ở đây, caller sanitize như trước.
+float decodeSample(const BYTE* src, const SampleFormatSpec& spec) {
+    switch (spec.format) {
+        case WasapiSampleFormat::Float32: {
+            float v = 0.0f;
+            std::memcpy(&v, src, sizeof(v));
+            return v;
+        }
+        case WasapiSampleFormat::Int32: {
+            int32_t v = 0;
+            std::memcpy(&v, src, sizeof(v));
+            return (float)((double)v / 2147483648.0);
+        }
+        case WasapiSampleFormat::Int24In32: {
+            int32_t raw = 0;
+            std::memcpy(&raw, src, sizeof(raw));
+            return (float)((double)(raw >> 8) / 8388608.0);
+        }
+        case WasapiSampleFormat::Int24Packed: {
+            int32_t v = (int32_t)src[0] | ((int32_t)src[1] << 8)
+                      | ((int32_t)src[2] << 16);
+            if (v & 0x800000) v -= 0x1000000;
+            return (float)((double)v / 8388608.0);
+        }
+        case WasapiSampleFormat::Int16: {
+            int16_t v = 0;
+            std::memcpy(&v, src, sizeof(v));
+            return (float)((double)v / 32768.0);
+        }
+        default:
+            return 0.0f;
+    }
+}
+int64_t quantizeSample(float value, double scale,
+                       int64_t lo, int64_t hi) {
+    if (!std::isfinite(value)) return 0;
+    double clamped = (std::max)(-1.0, (std::min)(1.0, (double)value));
+    double q = std::llround(clamped * scale);
+    if (q < (double)lo) return lo;
+    if (q > (double)hi) return hi;
+    return (int64_t)q;
+}
+// Encode một mẫu float (caller đã limit +/-0.99, ở đây vẫn kẹp
+// miền nguyên) sang format đích, làm tròn gần nhất, không dither.
+void encodeSample(BYTE* dst, float value,
+                  const SampleFormatSpec& spec) {
+    switch (spec.format) {
+        case WasapiSampleFormat::Float32: {
+            float v = std::isfinite(value) ? value : 0.0f;
+            std::memcpy(dst, &v, sizeof(v));
+            break;
+        }
+        case WasapiSampleFormat::Int32: {
+            int32_t v = (int32_t)quantizeSample(
+                value, 2147483648.0, -2147483648ll, 2147483647ll);
+            std::memcpy(dst, &v, sizeof(v));
+            break;
+        }
+        case WasapiSampleFormat::Int24In32: {
+            int32_t v = (int32_t)(quantizeSample(
+                value, 8388608.0, -8388608ll, 8388607ll) << 8);
+            std::memcpy(dst, &v, sizeof(v));
+            break;
+        }
+        case WasapiSampleFormat::Int24Packed: {
+            uint32_t u = (uint32_t)quantizeSample(
+                value, 8388608.0, -8388608ll, 8388607ll) & 0xffffffu;
+            dst[0] = (BYTE)(u & 0xffu);
+            dst[1] = (BYTE)((u >> 8) & 0xffu);
+            dst[2] = (BYTE)((u >> 16) & 0xffu);
+            break;
+        }
+        case WasapiSampleFormat::Int16: {
+            int16_t v = (int16_t)quantizeSample(
+                value, 32768.0, -32768ll, 32767ll);
+            std::memcpy(dst, &v, sizeof(v));
+            break;
+        }
+        default:
+            std::memset(dst, 0, (size_t)sampleBytes(spec));
+            break;
+    }
+}
+// REFERENCE_TIME (đơn vị 100 ns) -> frame. Trả -1 khi chưa xác lập:
+// giá trị <=0, sampleRate sai, hoặc >10 giây (driver báo vô lý,
+// không đưa vào latency ước tính).
+int64_t streamLatencyToFrames(REFERENCE_TIME latency, int sampleRate) {
+    if (latency <= 0 || sampleRate <= 0) return -1;
+    if (latency > 100000000ll) return -1; // >10 s
+    return (int64_t)std::llround(
+        (double)latency * (double)sampleRate / 10000000.0);
+}
+// Latency hiệu dụng một phía: stream latency thường đã nằm trong
+// buffer engine cấp, cộng cả hai là đếm trùng; lấy số lớn hơn.
+uint64_t effectiveSideLatency(uint32_t bufferFrames,
+                              int64_t streamLatencyFrames) {
+    uint64_t stream = streamLatencyFrames > 0
+        ? (uint64_t)streamLatencyFrames : 0;
+    return std::max<uint64_t>((uint64_t)bufferFrames, stream);
+}
+// [sample-format-end]
+
 } // namespace
 
 class WasapiBackend final : public IAudioBackend {
@@ -538,7 +734,8 @@ public:
                     if (flow == eCapture) d.inputChannels = declared;
                     else d.outputChannels = declared;
 
-                    // Probe rate exact float32 đúng format sẽ mở:
+                    // Probe rate exact đúng format sẽ mở (float32/int32/
+                    // int24/int16, backend tự conversion):
                     // capture khai 2 kênh luôn mở format stereo kể
                     // cả khi chỉ yêu cầu In1 (lấy kênh 1 theo
                     // stride, không downmix mono), capture khai 1
@@ -561,41 +758,31 @@ public:
                                 [&](int probeChannels) {
                                 std::vector<int> rates;
                                 for (int sr : {44100, 48000, 96000}) {
-                                    WAVEFORMATEXTENSIBLE f{};
-                                    f.Format.wFormatTag =
-                                        WAVE_FORMAT_EXTENSIBLE;
-                                    f.Format.nChannels =
-                                        (WORD)probeChannels;
-                                    f.Format.nSamplesPerSec =
-                                        (DWORD)sr;
-                                    f.Format.wBitsPerSample = 32;
-                                    f.Format.nBlockAlign =
-                                        (WORD)(probeChannels * 4);
-                                    f.Format.nAvgBytesPerSec =
-                                        (DWORD)sr
-                                        * f.Format.nBlockAlign;
-                                    f.Format.cbSize = 22;
-                                    f.Samples.wValidBitsPerSample =
-                                        32;
-                                    f.dwChannelMask =
-                                        probeChannels == 1
-                                            ? SPEAKER_FRONT_CENTER
-                                            : (SPEAKER_FRONT_LEFT
-                                               | SPEAKER_FRONT_RIGHT);
-                                    f.SubFormat =
-                                        KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-                                    WAVEFORMATEX* closest = nullptr;
-                                    HRESULT hr = ac->IsFormatSupported(
-                                        exclusive
-                                            ? AUDCLNT_SHAREMODE_EXCLUSIVE
-                                            : AUDCLNT_SHAREMODE_SHARED,
-                                        &f.Format,
-                                        exclusive ? nullptr
-                                                  : &closest);
-                                    if (closest)
-                                        CoTaskMemFree(closest);
-                                    if (hr == S_OK)
-                                        rates.push_back(sr);
+                                    // Rate chỉ được hứa khi có ít
+                                    // nhất một format exact S_OK
+                                    // đúng kênh sẽ mở; closest/
+                                    // S_FALSE không tính (engine
+                                    // conversion có thể trộn kênh).
+                                    for (const auto& spec :
+                                             kSampleFormatCandidates) {
+                                        auto f = makeWaveFormat(
+                                            spec, probeChannels, sr);
+                                        WAVEFORMATEX* closest = nullptr;
+                                        HRESULT hr =
+                                            ac->IsFormatSupported(
+                                                exclusive
+                                                    ? AUDCLNT_SHAREMODE_EXCLUSIVE
+                                                    : AUDCLNT_SHAREMODE_SHARED,
+                                                &f.Format,
+                                                exclusive ? nullptr
+                                                          : &closest);
+                                        if (closest)
+                                            CoTaskMemFree(closest);
+                                        if (hr == S_OK) {
+                                            rates.push_back(sr);
+                                            break;
+                                        }
+                                    }
                                 }
                                 return rates;
                             };
@@ -628,6 +815,9 @@ public:
                     if (d.identity.isEmpty())
                         note += U("; không đọc được ContainerId, ghép "
                                   "cặp dựa tên");
+                    note += U("; chỉ mở format exact float32/int32/"
+                              "int24/int16, conversion trong backend, "
+                              "không engine tự đổi rate/kênh");
                     d.note = note;
                     out.push_back(d);
                 }
@@ -804,8 +994,27 @@ public:
                   + juce::String((int)renderFramesAtomic.load())
                   + U(", latency ước tính ")
                   + juce::String(latencyFrames())
-                  + U(" frame (capture+render+queue ")
+                  + U(" frame (max(buffer,stream latency) mỗi "
+                      "phía + queue ")
                   + juce::String((int)queue.occupancy()) + ")";
+            text += U(" | format thu ")
+                  + U(sampleFormatName((WasapiSampleFormat)
+                        captureFormatAtomic.load()))
+                  + U(", phát ")
+                  + U(sampleFormatName((WasapiSampleFormat)
+                        renderFormatAtomic.load()))
+                  + U(" | stream latency thu ")
+                  + (captureStreamLatencyKnown.load()
+                         ? juce::String((int64_t)
+                               captureStreamLatencyFrames.load())
+                               + U(" frame")
+                         : U("chưa xác lập"))
+                  + U(", phát ")
+                  + (renderStreamLatencyKnown.load()
+                         ? juce::String((int64_t)
+                               renderStreamLatencyFrames.load())
+                               + U(" frame")
+                         : U("chưa xác lập"));
             text += U(" | identity thu ")
                   + U(captureIdentityKnown.load()
                           ? "đã xác lập (ContainerId)"
@@ -840,12 +1049,23 @@ public:
         return text;
     }
 
-    // Ước tính frame: buffer capture thật + buffer render thật + frame
-    // đang chờ trong queue ra. Không phải đo round-trip phần cứng.
+    // Ước tính frame: mỗi phía max(buffer thật, GetStreamLatency)
+    // + frame đang chờ trong queue ra. Stream latency thường đã
+    // nằm trong buffer engine cấp nên không cộng cả hai (đếm
+    // trùng); driver báo lớn hơn buffer thì số lớn hơn thắng.
+    // Không phải đo round-trip phần cứng.
     int latencyFrames() const override {
         if (!opened.load()) return 0;
-        uint64_t total = (uint64_t)captureFramesAtomic.load()
-                       + (uint64_t)renderFramesAtomic.load()
+        uint64_t total = effectiveSideLatency(
+                             captureFramesAtomic.load(),
+                             captureStreamLatencyKnown.load()
+                                 ? captureStreamLatencyFrames.load()
+                                 : -1)
+                       + effectiveSideLatency(
+                             renderFramesAtomic.load(),
+                             renderStreamLatencyKnown.load()
+                                 ? renderStreamLatencyFrames.load()
+                                 : -1)
                        + (uint64_t)queue.occupancy();
         return total > 2147483647ull ? 2147483647 : (int)total;
     }
@@ -948,6 +1168,14 @@ private:
         shared->captureStalled.store(false);
         captureIdentityKnown.store(false);
         renderIdentityKnown.store(false);
+        captureFormatAtomic.store((int)WasapiSampleFormat::Unknown);
+        renderFormatAtomic.store((int)WasapiSampleFormat::Unknown);
+        captureStreamLatencyKnown.store(false);
+        renderStreamLatencyKnown.store(false);
+        captureStreamLatencyFrames.store(-1);
+        renderStreamLatencyFrames.store(-1);
+        captureSampleFormat = {};
+        renderSampleFormat = {};
         shared->xruns.store(0);
         droppedFrames.store(0);
         underrunFrames.store(0);
@@ -968,6 +1196,8 @@ private:
         queue.allocate(queueCapacityFor(
             cfg.bufferFrames, captureFramesAtomic.load(),
             renderFramesAtomic.load()));
+        renderScratch.assign(
+            (size_t)renderFramesAtomic.load() * 2, 0.0f);
 
         // Identity thật hai phía cùng xác lập mà khác nhau là khác
         // soundcard/clock dù cfg khai tên giống nhau: chặn trước mở.
@@ -1082,36 +1312,45 @@ private:
                     + juce::String(channels) + U(" kênh ")
                     + U(capture ? "(thu)" : "(phát)"));
         }
+        // Chọn format exact đầu tiên driver/engine xác nhận S_OK:
+        // float32 ưu tiên (không quantization), rồi int32/int24/
+        // int16 conversion trong backend. Closest/S_FALSE bị bỏ
+        // qua: mở format đó là engine tự đổi rate/kênh, có thể
+        // trộn In1/In2. Không candidate nào exact thì lỗi rõ.
         WAVEFORMATEXTENSIBLE fmt{};
-        fmt.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
-        fmt.Format.nChannels = (WORD)channels;
-        fmt.Format.nSamplesPerSec = (DWORD)config.sampleRate;
-        fmt.Format.wBitsPerSample = 32;
-        fmt.Format.nBlockAlign = (WORD)(channels * 4);
-        fmt.Format.nAvgBytesPerSec =
-            fmt.Format.nSamplesPerSec * fmt.Format.nBlockAlign;
-        fmt.Format.cbSize = 22;
-        fmt.Samples.wValidBitsPerSample = 32;
-        fmt.dwChannelMask = channels == 1
-                                ? SPEAKER_FRONT_CENTER
-                                : (SPEAKER_FRONT_LEFT
-                                   | SPEAKER_FRONT_RIGHT);
-        fmt.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
-
-        WAVEFORMATEX* closest = nullptr;
-        HRESULT hr = client->IsFormatSupported(
-            exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE
-                      : AUDCLNT_SHAREMODE_SHARED,
-            &fmt.Format, exclusive ? nullptr : &closest);
-        if (closest) CoTaskMemFree(closest);
-        if (hr != S_OK)
+        SampleFormatSpec chosen{};
+        bool formatFound = false;
+        for (const auto& spec : kSampleFormatCandidates) {
+            auto candidate = makeWaveFormat(spec, channels,
+                                            config.sampleRate);
+            WAVEFORMATEX* closest = nullptr;
+            HRESULT probeHr = client->IsFormatSupported(
+                exclusive ? AUDCLNT_SHAREMODE_EXCLUSIVE
+                          : AUDCLNT_SHAREMODE_SHARED,
+                &candidate.Format, exclusive ? nullptr : &closest);
+            if (closest) CoTaskMemFree(closest);
+            if (probeHr == S_OK) {
+                fmt = candidate;
+                chosen = spec;
+                formatFound = true;
+                break;
+            }
+        }
+        if (!formatFound)
             return juce::Result::fail(
-                U("WASAPI không hỗ trợ float32 ")
+                U("WASAPI không hỗ trợ format exact "
+                  "float32/int32/int24/int16 ")
                 + juce::String(channels) + U(" kênh ")
                 + juce::String(config.sampleRate)
                 + U(" Hz ở chế độ ")
-                + U(exclusive ? "Exclusive" : "Shared"));
-
+                + U(exclusive ? "Exclusive" : "Shared")
+                + U(capture ? " (thu)" : " (phát)")
+                + U(" — không mở gần đúng để engine tự đổi "
+                    "rate/kênh"));
+        (capture ? captureSampleFormat : renderSampleFormat) = chosen;
+        (capture ? captureFormatAtomic : renderFormatAtomic)
+            .store((int)chosen.format);
+        HRESULT hr = S_OK;
         // bufferFrames thật -> REFERENCE_TIME (đơn vị 100 ns).
         // Shared: periodicity 0, engine có thể cấp buffer lớn hơn,
         // số thật đọc lại bằng GetBufferSize và báo ở status.
@@ -1156,10 +1395,31 @@ private:
         if (FAILED(client->SetEventHandle(event)))
             return juce::Result::fail(U("WASAPI SetEventHandle lỗi"));
         UINT32 frames = 0;
-        if (FAILED(client->GetBufferSize(&frames)) || frames == 0)
-            return juce::Result::fail(U("WASAPI GetBufferSize lỗi"));
+        if (FAILED(client->GetBufferSize(&frames)) || frames == 0
+            || frames > 1048576)
+            return juce::Result::fail(
+                U("WASAPI GetBufferSize lỗi hoặc buffer vô lý: ")
+                + juce::String((int64_t)frames) + U(" frame"));
         (capture ? captureFramesAtomic : renderFramesAtomic)
             .store(frames);
+        // Stream latency driver/engine báo sau Initialize. Không
+        // đọc được/giá trị vô lý thì ghi chưa xác lập, không làm
+        // open fail: latencyFrames() khi đó dùng buffer thật.
+        {
+            REFERENCE_TIME streamLatency = 0;
+            HRESULT latencyHr =
+                client->GetStreamLatency(&streamLatency);
+            int64_t latencyFrames = SUCCEEDED(latencyHr)
+                ? streamLatencyToFrames(streamLatency,
+                                        config.sampleRate)
+                : -1;
+            (capture ? captureStreamLatencyFrames
+                     : renderStreamLatencyFrames)
+                .store(latencyFrames);
+            (capture ? captureStreamLatencyKnown
+                     : renderStreamLatencyKnown)
+                .store(latencyFrames >= 0);
+        }
         if (capture) {
             if (FAILED(client->GetService(
                     IID_PPV_ARGS(captureService.put()))))
@@ -1327,6 +1587,15 @@ private:
         shared->captureStalled.store(false);
         captureIdentityKnown.store(false);
         renderIdentityKnown.store(false);
+        captureFormatAtomic.store((int)WasapiSampleFormat::Unknown);
+        renderFormatAtomic.store((int)WasapiSampleFormat::Unknown);
+        captureStreamLatencyKnown.store(false);
+        renderStreamLatencyKnown.store(false);
+        captureStreamLatencyFrames.store(-1);
+        renderStreamLatencyFrames.store(-1);
+        captureSampleFormat = {};
+        renderSampleFormat = {};
+        renderScratch.clear();
         actualCaptureIdentity = {};
         actualRenderIdentity = {};
         captureFramesAtomic.store(0);
@@ -1350,6 +1619,8 @@ private:
         for (auto& b : insBuf) b.assign(8192, 0.0f);
         const int nCh = config.inputChannelCount; // 1..2, đã chặn ở open
         const int stride = captureFormatChannels; // format thật 1..2
+        const SampleFormatSpec sampleSpec = captureSampleFormat;
+        const int bytes = sampleBytes(sampleSpec);
         auto lastPacket = std::chrono::steady_clock::now();
         bool stallEpisode = false;
 
@@ -1385,7 +1656,7 @@ private:
                     (flags & (AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY
                               | AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR))
                     != 0;
-                const float* src = (const float*)data;
+                const BYTE* src = data;
                 // Packet lớn chia chunk <=8192, không bỏ cả packet.
                 for (UINT32 offset = 0;
                      offset < frames && shared->running.load();
@@ -1398,11 +1669,18 @@ private:
                     std::fill(outL.begin(), outL.begin() + chunk, 0.0f);
                     std::fill(outR.begin(), outR.begin() + chunk, 0.0f);
                     if (!silent && src != nullptr) {
+                        // Decode theo format exact đã mở, stride
+                        // kênh thật: In1 chỉ lấy kênh 1, không
+                        // downmix, int24 đóng gói lệch 3 byte.
                         for (UINT32 i = 0; i < chunk; ++i)
                             for (int c = 0; c < nCh; ++c)
                                 insBuf[c][i] = sanitizeSample(
-                                    src[(offset + i) * (UINT32)stride
-                                        + (UINT32)c]);
+                                    decodeSample(
+                                        src + ((size_t)(offset + i)
+                                                   * (size_t)stride
+                                               + (size_t)c)
+                                                  * (size_t)bytes,
+                                        sampleSpec));
                     } else if (!silent && src == nullptr
                                && chunk > 0) {
                         // Packet có frame mà không có data và không
@@ -1481,11 +1759,26 @@ private:
             markLost(shared, true, LostRender, hr);
             return false;
         }
-        auto* dst = (float*)dstBytes;
-        uint32_t copied = queue.popInterleaved(dst, want);
+        // Encode float queue sang format exact đã mở qua scratch
+        // (chỉ render thread chạm; cấp sẵn ở open, chỉ lớn thêm
+        // nếu driver cấp block lớn hơn buffer đã báo).
+        if (renderScratch.size() < (size_t)want * 2)
+            renderScratch.assign((size_t)want * 2, 0.0f);
+        uint32_t copied =
+            queue.popInterleaved(renderScratch.data(), want);
+        const SampleFormatSpec sampleSpec = renderSampleFormat;
+        const int bytes = sampleBytes(sampleSpec);
+        for (uint32_t i = 0; i < copied; ++i)
+            for (int c = 0; c < 2; ++c)
+                encodeSample(
+                    dstBytes + ((size_t)i * 2 + (size_t)c)
+                                   * (size_t)bytes,
+                    renderScratch[(size_t)i * 2 + (size_t)c],
+                    sampleSpec);
         if (copied < want) {
-            std::fill(dst + (size_t)copied * 2,
-                      dst + (size_t)want * 2, 0.0f);
+            std::memset(dstBytes + (size_t)copied * 2 * (size_t)bytes,
+                        0,
+                        (size_t)(want - copied) * 2 * (size_t)bytes);
             if (primed.load()) {
                 underrunFrames.fetch_add(want - copied);
                 shared->xruns.fetch_add(1);
@@ -1622,6 +1915,20 @@ private:
     std::atomic<bool> captureIdentityKnown{false};
     std::atomic<bool> renderIdentityKnown{false};
     int captureFormatChannels = 2; // chỉ lifecycle/capture thread đọc
+    // Format exact đã mở: lifecycle ghi ở open trước khi thread
+    // chạy, capture/render thread đọc bản sao cục bộ; atomic enum
+    // cho status() đọc từ thread bất kỳ.
+    SampleFormatSpec captureSampleFormat{};
+    SampleFormatSpec renderSampleFormat{};
+    std::atomic<int> captureFormatAtomic{
+        (int)WasapiSampleFormat::Unknown};
+    std::atomic<int> renderFormatAtomic{
+        (int)WasapiSampleFormat::Unknown};
+    std::atomic<int64_t> captureStreamLatencyFrames{-1};
+    std::atomic<int64_t> renderStreamLatencyFrames{-1};
+    std::atomic<bool> captureStreamLatencyKnown{false};
+    std::atomic<bool> renderStreamLatencyKnown{false};
+    std::vector<float> renderScratch; // chỉ render thread chạm
     juce::String actualCaptureIdentity, actualRenderIdentity;
     std::atomic<uint32_t> captureFramesAtomic{0};
     std::atomic<uint32_t> renderFramesAtomic{0};

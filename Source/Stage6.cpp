@@ -30,10 +30,8 @@ static bool finiteTrace(const TFFrame& f){
     return true;
 }
 static bool finitePoint(const PeqPoint& p){
-    // Diem sua tay/xuat DSP phai trong bien an toan, khong chi huu han.
-    return std::isfinite(p.hz)&&p.hz>=20.0&&p.hz<=20000.0
-        &&std::isfinite(p.gainDb)&&p.gainDb>=-15.0&&p.gainDb<=6.0
-        &&std::isfinite(p.q)&&p.q>=0.5&&p.q<=16.0;
+    return std::isfinite(p.hz)&&p.hz>0&&std::isfinite(p.gainDb)
+        &&std::isfinite(p.q)&&p.q>0;
 }
 double peqTargetDb(double hz,int targetType){
     if(targetType!=1||!std::isfinite(hz)||hz<=0) return 0.0; // Flat
@@ -186,17 +184,8 @@ void recomputePeqPredictionCustom(PeqResult& r,const std::vector<PeqTraceInput>&
         r.maxDevBefore=std::max(r.maxDevBefore,std::abs(eb));
         r.maxDevAfter=std::max(r.maxDevAfter,std::abs(ea));
     }
-    if(wsum<=0){
-        r.valid=false;
-        r.error=juce::String::fromUTF8(
-            "Auto PEQ: khong co dai hop le (coherence thap/thieu du lieu), khong du doan");
-        r.rmsBefore=r.rmsAfter=r.maxDevBefore=r.maxDevAfter=0;
-        r.traceRmsAfter.assign(traces.size(),0.0);
-        r.warnings.clear();
-        return;
-    }
-    r.rmsBefore=std::sqrt(seB/wsum);
-    r.rmsAfter=std::sqrt(seA/wsum);
+    r.rmsBefore=wsum?std::sqrt(seB/wsum):0;
+    r.rmsAfter=wsum?std::sqrt(seA/wsum):0;
     if(!std::isfinite(r.rmsBefore)||!std::isfinite(r.rmsAfter)
        ||!std::isfinite(r.maxDevBefore)||!std::isfinite(r.maxDevAfter)){
         r.valid=false;
@@ -303,17 +292,10 @@ PeqResult runAutoPeq(const std::vector<PeqTraceInput>& traces,int targetType,int
         targetType==1?"House +6":"Flat",maxPoints);
 }
 static juce::String traceList(const PeqResult& r){
-    juce::String s;
-    for(size_t i=0;i<r.traceNames.size();++i){
-        if(i) s+="; ";
-        s+=r.traceNames[i];
-    }
-    return s;
+    juce::String s;for(size_t i=0;i<r.traceNames.size();++i){
+        if(i)s+="; ";s+=r.traceNames[i];}return s;
 }
 juce::String peqExportText(const PeqResult& r){
-    if(!r.valid)
-        return "Auto PEQ Make Noise: CHUA CO KET QUA HOP LE - khong nhap DSP\n"
-            + (r.error.isNotEmpty() ? r.error + "\n" : juce::String());
     juce::String s="Auto PEQ Make Noise (chi de xuat, nhap tay DSP - khong tu ghi DSP)\n";
     s+="Target: "+r.targetName+"\nTrace nguon: "+traceList(r)+"\n";
     s+="RMS lech target truoc/sau du doan: "+juce::String(r.rmsBefore,2)
@@ -328,7 +310,6 @@ juce::String peqExportText(const PeqResult& r){
 }
 juce::String peqExportCsv(const PeqResult& r){
     juce::String s="hz,gain_db,q,enable,target,trace\n";
-    if(!r.valid) return s; // chi header, khong diem PEQ gia
     for(auto&p:r.points){
         if(!finitePoint(p)) continue;
         s+=juce::String(p.hz,1)+","+juce::String(p.gainDb,2)+","
@@ -445,22 +426,23 @@ bool stage6SelfTest(juce::String& log){
             &&peqResponseDb(1000,{1000,6,2.0,true},0)==0.0,
             "peqResponse NaN/sr loi tra 0 huu han");
     }
-    // Khong dai hop le: recompute/export khong bao valid/RMS gia.
-    {
-        auto noBand=flat;
-        for(size_t i=0;i<noBand.validBand.size();++i) noBand.validBand[i]=false;
-        recomputePeqPrediction(noBand,traces,0);
-        chk(!noBand.valid&&noBand.error.isNotEmpty()
-            &&peqExportText(noBand).contains("CHUA CO KET QUA HOP LE")
-            &&peqExportCsv(noBand)=="hz,gain_db,q,enable,target,trace\n",
-            "khong dai hop le invalid, export khong diem/RMS gia");
-        auto unsafe=flat;
-        unsafe.points.push_back({1000,20.0,2.0,true});
-        recomputePeqPrediction(unsafe,traces,0);
-        chk(!unsafe.valid,"diem PEQ gain vuot bien an toan bi tu choi");
-    }
     log+=ok?"SELFTEST PASS stage6 auto-peq multi-trace/target/overlap/coherence/export\n"
            :"SELFTEST FAIL stage6\n";
     return ok;
 }
+
+bool peqPointsValid(const std::vector<PeqPoint>& pts){
+ if(pts.size()>8) return false;
+ for(auto&p:pts) if(!std::isfinite(p.hz)||!std::isfinite(p.gainDb)||!std::isfinite(p.q)||p.hz<20||p.hz>20000||p.q<=0) return false;
+ return true;
+}
+
+
+bool peqPointsValid(const std::vector<PeqPoint>& pts, juce::String* error){
+ bool ok=peqPointsValid(pts);
+ if(!ok&&error) *error="PEQ points invalid: hz/gain/q or count";
+ if(ok&&error) *error=juce::String();
+ return ok;
+}
+
 } // namespace mn

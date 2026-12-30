@@ -101,8 +101,14 @@ struct Generator {
     // sau do do RMS truot (tau 250ms) va chinh gain mem (tau 100ms)
     // theo mau that, kep gain 2..12 (du cho 1/0,136=7,4 o 96 kHz).
     // Tau du dai de khong dieu bien bien do theo dao dong tan so thap.
-    double pinkMsEst=0.19*0.19, pinkAgcGain=1.0/0.19;
+    double pinkMsEst=0.19*0.19, pinkAgcGain=1.0/0.19, pinkAgcSr=0; bool prevWantOn=false;
     double normalizedPink(double sr){
+        // Doi sr thiet bi (48k->96k): RMS tho doi 0,182->0,136, AGC
+        // cu lam muc tut ~2,5dB trong tau 100ms. Khoi tao lai uoc
+        // luong theo approxRawRms(sr) ngay mau dau o sr moi.
+        if(pinkAgcSr!=sr){ pinkAgcSr=sr;
+            double r=PinkNoise::approxRawRms(sr);
+            pinkMsEst=r*r; pinkAgcGain=1.0/r; }
         double raw=pink.next(sr); // sr that -> he so Kellet theo sr
         if(!std::isfinite(raw)) raw=0;
         if(!std::isfinite(pinkMsEst)||pinkMsEst<=0) pinkMsEst=0.19*0.19;
@@ -184,14 +190,14 @@ struct Generator {
         // Crest that cua file (peak/RMS), khong gia dinh 12 dB.
         w->crestDb=(peak>0&&rms>0)?juce::jlimit(0.0,60.0,20*std::log10(peak/rms))
                                   :kPinkCrestDb;
-        w->norm=rms>0?1.0/rms:1.0;
+        w->norm=rms>0?juce::jlimit(0.0,1e6,1.0/rms):1.0; // file cuc nho khong norm inf
         w->gen=wavGen.load(std::memory_order_acquire)+1;
         publishWav(w);
     }
     void reset(){phase=0;phase7k=0;sweepT=0;bpLow=bpBand=lpPink=0;pink.reset(42);
         pinkMsEst=0.19*0.19;pinkAgcGain=1.0/0.19;
         rng=22222;wavPos=0;wavPosLocal=0;wavSeenGen=0;sweepDone=false;
-        fadeGain=0;smoothLevelDb=-48;activeType=-1;
+        fadeGain=0;smoothLevelDb=-48;activeType=-1;pinkAgcSr=0;prevWantOn=false;
         clippedSamples=0;crestCappedAtomic=false;}
     static double crestDb(int t){ // peak-RMS, gia dinh headroom (xem kPinkCrestDb)
         switch(clampGenType(t)){
@@ -207,6 +213,13 @@ struct Generator {
     }
     float next(double sr){
         bool wantOn=on.load();
+        // Bat lai Sweep/PinkSweep sau khi het luot (sweepT>=10) ma
+        // khong doi loai: truoc day next() bao done ngay, khong quet
+        // lai duoc neu caller chi bat on. Canh len on -> quet moi.
+        if(wantOn&&!prevWantOn&&(clampGenType(type.load())==4
+           ||clampGenType(type.load())==6)&&sweepT>=10.0){
+            sweepT=0;sweepDone=false;activeType=clampGenType(type.load()); }
+        prevWantOn=wantOn;
         if(!wantOn&&fadeGain<=0.0){audibleAtomic=false;crestCappedAtomic=false;return 0.0f;}
         // Bien callback tu sanitize: sr/level/freq/type ghi tu ngoai
         // (settings hong, snapshot cu) khong duoc lam mau NaN/inf lot
@@ -244,6 +257,10 @@ struct Generator {
         if(!std::isfinite(fadeGain)) fadeGain=0;
         double aLv=1.0-std::exp(-1.0/(sr*0.010));
         smoothLevelDb+=(targetDb-smoothLevelDb)*aLv;
+        // Doi sang loai crest cao hon: muc mem cu co the vuot tran
+        // peak vai ms. Kep ngay xuong capDb (chi keo xuong, khong
+        // keo len) de peak ky vong khong vuot -0,1 dBFS.
+        if(smoothLevelDb>capDb) smoothLevelDb=capDb;
         double rms=std::pow(10.0,smoothLevelDb/20.0);
         double fadeTarget=(wantOn&&!switching)?1.0:0.0;
         double step=1.0/(0.010*sr); // fade 10 ms
@@ -257,12 +274,19 @@ struct Generator {
         case 1: rng=rng*1664525u+1013904223u;
                 s=((rng>>8)/16777216.0*2.0-1.0)*1.7320508; break; // white RMS=1
         case 2: s=std::sin(phase)*1.41421356; phase+=twoPi*f/sr; break;
-        case 3: s=(std::sin(phase)>=0?1.0:-1.0); phase+=twoPi*f/sr; break; // RMS=peak=1
+        case 3: { // Square PolyBLEP: song vuong cung alias manh o f cao,
+                  // BLEP lam mem canh 1 mau, RMS/peak van ~1
+                  double ph=std::fmod(phase,twoPi)/twoPi; if(ph<0)ph+=1.0;
+                  double dt=f/sr; s=ph<0.5?1.0:-1.0;
+                  auto blep=[dt](double t){ if(t<dt){t/=dt;return t+t-t*t-1.0;}
+                      if(t>1.0-dt){t=(t-1.0)/dt;return t*t+t+t+1.0;} return 0.0; };
+                  s+=blep(ph)-blep(std::fmod(ph+0.5,1.0));
+                  phase+=twoPi*f/sr; break; }
         case 4: { // log sweep 20->20k, 10s, pha tich phan dung
-                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
+                  if(sweepT>=10.0){on=false;prevWantOn=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
                   double ft=juce::jmin(20.0*std::pow(1000.0,sweepT/10.0),0.45*sr);
                   s=std::sin(phase)*1.41421356*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); phase+=twoPi*ft/sr; sweepT+=1.0/sr; break; }
-        case 5: { if(!wav||wav->samples.empty()){audibleAtomic=false;return 0.0f;}
+        case 5: { if(!wav||wav->samples.empty()){fadeGain=juce::jmax(0.0,fadeGain-1.0/(0.010*sr));audibleAtomic=fadeGain>0;return 0.0f;}
                   if(wav->gen!=wavSeenGen){wavSeenGen=wav->gen;wavPosLocal=0;}
                   // Resample tuyen tinh theo rate file -> sr phat
                   // (ban cu bo qua wavRate, file 44,1k phat o 48k sai
@@ -284,15 +308,21 @@ struct Generator {
                   wavPos.store((size_t)wavPosLocal,std::memory_order_relaxed);
                   break; }
         case 6: { // quet nhieu hong: pink qua lowpass 1 cuc bam fr, fade 0.1s
-                  if(sweepT>=10.0){on=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
+                  if(sweepT>=10.0){on=false;prevWantOn=false;sweepDone=true;sweepDoneEpoch=epoch.load();fadeGain=0;audibleAtomic=false;return 0.0f;}
                   double ft=juce::jmin(20.0*std::pow(1000.0,sweepT/10.0),0.45*sr);
                   double a=1.0-std::exp(-twoPi*ft/sr);
                   lpPink+=a*(normalizedPink(sr)-lpPink);
                   s=lpPink*pinkSweepGain(ft)*juce::jmin(1.0,juce::jmin(sweepT/0.1,(10.0-sweepT)/0.1)); sweepT+=1.0/sr; break; }
         case 7: { // SMPTE 60Hz:7kHz 4:1, RMS=1; pha 7k rieng de viec
                   // wrap pha 60Hz khong lam nhay pha 7k (ti so khong nguyen)
-                  double a=std::sin(phase), b=std::sin(phase7k);
-                  s=(4.0*a+b)/std::sqrt((16.0+1.0)/2.0);
+                  double a=std::sin(phase);
+                  // sr thap (<~15,6k): 7kHz vuot 0,45*sr, phat thang
+                  // se alias thanh tan so gia. Bo thanh 7k, chuan hoa
+                  // lai RMS=1 bang 60Hz don (crest 3,01 thay 4,69,
+                  // tran cap dung crest 4,69 van an toan hon).
+                  if(7000.0<=0.45*sr){ double b=std::sin(phase7k);
+                      s=(4.0*a+b)/std::sqrt((16.0+1.0)/2.0); }
+                  else s=a*1.41421356;
                   phase+=twoPi*60.0/sr; phase7k+=twoPi*7000.0/sr; break; }
         default: s=0;
         }
@@ -327,18 +357,26 @@ struct SplMeter {
     // dtSec la thoi luong that frame nay dai dien. dtSec>2s coi la
     // gap (mat frame/nghi): chi bat lai current, khong cong ca khoang
     // gap vao Leq/histogram o muc inst. clipped=true (dau vao clip,
-    // muc doc thap hon that) hoac valid=false: khong cong Leq/hist.
+    // muc doc thap hon that): khong cap nhat current/Lmax/Lmin/
+    // Leq/histogram. valid=false/dt=0: giu nguyen moi so.
     // Noi goi (Main/AudioEngine) phai truyen dt that va co clip that;
     // truyen dt co dinh 0,05 khi frame thua/day hon la cong gia.
     template<typename W>
     void update(const std::vector<double>& bandDb,const std::vector<double>& hz,
                 double dtSec,W weightDb,bool clipped=false,bool valid=true){
+        // dt=0 (pause/demo/tick trung): giu nguyen moi so, khong
+        // tinh rejected, khong cong Leq/histogram.
+        if(dtSec==0.0) return;
         if(!valid||bandDb.empty()||hz.empty()
-           ||!std::isfinite(dtSec)||dtSec<=0.0
+           ||!std::isfinite(dtSec)||dtSec<0.0
            ||!std::isfinite(calOffset)||std::abs(calOffset)>200.0){
             ++rejectedUpdates; return; }
+        // Frame clip: muc doc thap hon that, KHONG cap nhat
+        // current/Lmax/Lmin/Leq/histogram; chi dem clippedUpdates.
+        if(clipped){ ++clippedUpdates; return; }
         double e=0; long used=0;
         size_t n=juce::jmin(bandDb.size(),hz.size());
+        skippedBands+=(long)(juce::jmax(bandDb.size(),hz.size())-n);
         for(size_t i=0;i<n;++i){
             double b=bandDb[i], f=hz[i];
             if(!std::isfinite(b)||!std::isfinite(f)||f<=0.0
@@ -363,9 +401,11 @@ struct SplMeter {
         if(!std::isfinite(current)) current=inst;
         lmax=juce::jmax(lmax,current); lmin=juce::jmin(lmin,current);
         if(gap){ ++gapUpdates; return; }        // khong cong gap
-        if(clipped){ ++clippedUpdates; return; } // khong cong muc clip
         leqEnergy+=std::pow(10.0,inst/10.0)*dtSec;
         leqTimeSec+=dtSec; ++leqCount;
+        // Do dai han muc cao: leqEnergy tran double sau nhieu ngay.
+        // Chia ca tu/mau 1e100 giu nguyen Leq, histSec khong doi.
+        if(leqEnergy>1e250){leqEnergy*=1e-100;leqTimeSec*=1e-100;}
         int bin=juce::jlimit(0,240,(int)std::lround(
             juce::jlimit(-120.0,120.0,current))+120);
         hist[(size_t)bin]++; histSec[(size_t)bin]+=dtSec;
@@ -376,6 +416,13 @@ struct SplMeter {
     double percentile(double p) const { // L10 = muc vuot 10% thoi gian
         if(!std::isfinite(p)) return -120;
         p=juce::jlimit(0.0,100.0,p);
+        // L0 = bin cao nhat co thoi gian, L100 = bin thap nhat:
+        // vong lap need=0 truoc day tra bin cao nhat dung L0 nhung
+        // need=total co the dung som o bin giua do cong don float.
+        { double tot=0; for(auto c:histSec)tot+=c;
+          if(!(tot>0))return -120;
+          if(p<=0){for(int i=240;i>=0;--i)if(histSec[(size_t)i]>0)return i-120;}
+          if(p>=100){for(int i=0;i<=240;++i)if(histSec[(size_t)i]>0)return i-120;} }
         double total=0; for(auto c:histSec)total+=c;
         if(!(total>0))return -120;
         double need=total*p/100.0, acc=0;
@@ -405,13 +452,13 @@ struct ScopeRing {
     void push(const float* l,const float* r,int n){
         if(!l||!r||n<=0) return;
         uint64_t w=writePos.load(std::memory_order_relaxed);
-        for(int i=0;i<n;++i){ L[(w+i)&(N-1)]=l[i]; R[(w+i)&(N-1)]=r[i]; }
+        for(int i=0;i<n;++i){ float a=l[i],b=r[i]; L[(w+i)&(N-1)]=std::isfinite(a)?juce::jlimit(-4.0f,4.0f,a):0.0f; R[(w+i)&(N-1)]=std::isfinite(b)?juce::jlimit(-4.0f,4.0f,b):0.0f; }
         writePos.store(w+(uint64_t)n,std::memory_order_release);
     }
     void pushMono(const float* l,int n){
         if(!l||n<=0) return;
         uint64_t w=writePos.load(std::memory_order_relaxed);
-        for(int i=0;i<n;++i){ L[(w+i)&(N-1)]=l[i]; R[(w+i)&(N-1)]=0.0f; }
+        for(int i=0;i<n;++i){ float a=l[i]; L[(w+i)&(N-1)]=std::isfinite(a)?juce::jlimit(-4.0f,4.0f,a):0.0f; R[(w+i)&(N-1)]=0.0f; }
         writePos.store(w+(uint64_t)n,std::memory_order_release);
     }
     // Lay cua so n mau ket thuc tai writePos, co trigger canh len muc trig
@@ -452,9 +499,11 @@ inline PolarityResult polarityCheck(const std::vector<float>& mea,
         xy+=m*f; xx+=m*m; yy+=f*f; ++n;
     }
     if(n<256||xx<1e-9||yy<1e-9) return r;
-    r.corr=xy/std::sqrt(xx*yy);
+    r.corr=juce::jlimit(-1.0,1.0,xy/std::sqrt(xx*yy));
     if(!std::isfinite(r.corr)) return PolarityResult{};
-    double rms=std::sqrt(yy/n);
+    // Chat luong theo RMS nho hon cua Mea/Ref: Ref to ma Mea gan
+    // im (mic hong) truoc day van quality cao/verdict theo nhieu.
+    double rms=juce::jmin(std::sqrt(yy/n),std::sqrt(xx/n));
     r.quality=juce::jlimit(0.0,1.0,std::abs(r.corr))*(rms>0.001?1.0:rms/0.001);
     if(std::abs(r.corr)>=0.5&&rms>0.001) r.verdict=r.corr>0?1:-1;
     return r;
