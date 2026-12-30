@@ -121,12 +121,12 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      hasBase=false;continue;}
     if(labelInvisibleCodePoint(cp))continue;
     if(labelCombiningCodePoint(cp)){
-     if(hasBase)out.appendChar(ch);
+     if(hasBase)out += juce::String::charToString(ch);
      continue;}
-    if(pendingBreaks>0){for(int i=0;i<pendingBreaks;++i)out.appendChar('\n');}
-    else if(pendingSpace)out.appendChar(' ');
+    if(pendingBreaks>0){for(int i=0;i<pendingBreaks;++i)out += "\n";}
+    else if(pendingSpace)out += " ";
     pendingBreaks=0;pendingSpace=false;
-    out.appendChar(ch);hasBase=true;}
+    out += juce::String::charToString(ch);hasBase=true;}
    return out;};
   // Vong O: hint wrap do glyph that theo tu (uoc ky tu cu lac quan
   // voi chu dam/hoa + ngat tu lam them dong, drawText ellipsis cat

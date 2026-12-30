@@ -210,17 +210,17 @@ inline juce::String cleanTooltipText(const juce::String& text) {
         }
         if (tooltipInvisibleCodePoint(cp)) continue;
         if (tooltipCombiningCodePoint(cp)) {
-            if (hasBase) out.appendChar(ch);
+            if (hasBase) out += juce::String::charToString(ch);
             continue;
         }
         if (pendingBreaks > 0)
             for (int i = 0; i < pendingBreaks; ++i)
-                out.appendChar('\n');
+                out += "\n";
         else if (pendingSpace)
-            out.appendChar(' ');
+            out += " ";
         pendingBreaks = 0;
         pendingSpace = false;
-        out.appendChar(ch);
+        out += juce::String::charToString(ch);
         hasBase = true;
     }
     return out;
