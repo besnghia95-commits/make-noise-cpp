@@ -770,8 +770,8 @@ void SuiteLookAndFeel::drawPopupMenuItemWithOptions(
                                 || item.subMenu->getNumItems() > 0);
     drawPopupItem(g, area, false, false,
                   true, isHighlighted, false, hasSubMenu,
-                  item.text, item.shortcutKeyDescription, item.icon.get(),
-                  item.useColour ? &item.colour : nullptr);
+                  item.text, item.shortcutKeyDescription, nullptr,
+                  nullptr);
 }
 void SuiteLookAndFeel::drawPopupMenuUpDownArrow(juce::Graphics& g, int w,
                                                 int h, bool isScrollUpArrow) {
