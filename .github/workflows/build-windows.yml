@@ -120,7 +120,7 @@ jobs:
           # Du marker tung suite (15 suite trong Main.cpp), thieu 1 la do.
           $suites = "settings","stage5","stage6","stage7","stage8","stage9","audio-backend","config-snapshot","spl-calibrator","engine-card-visibility","tf-delay-card","ctrl-repaint","capture-kind","io-tick-channel","live-ir"
           foreach ($suite in $suites) {
-            if ($log -notmatch ("(?m)^SELFTEST SUITE PASS " + [regex]::Escape($suite) + " pass=\\d+ fail=0\\s*$")) {
+            if ($log -notmatch ("(?m)^SELFTEST SUITE PASS " + [regex]::Escape($suite) + " pass=\d+ fail=0\s*$")) {
               throw "selftest thieu marker SELFTEST SUITE PASS $suite"
             }
           }
