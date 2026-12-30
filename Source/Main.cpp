@@ -34,6 +34,30 @@
  #include <windows.h>
 #endif
 
+// Successor vong T tren nen vong S b219718e: sanitize log dau
+// Arabic Extended U+0898-089F/U+08CA-08E1/U+08E3-08FF va dau
+// stress Indic/Vedic/Devanagari Ext mo coi thanh '?' (dong bo
+// Config/Stage7 T, no vong S ghi ro; U+08E2 format Cf van chan
+// rieng, U+1CE1 Mc chua xet).
+// Successor vong S tren nen vong R a4e94753: sanitize log dau
+// accent Hebrew U+0591-05AF + Arabic U+0610-061A mo coi thanh
+// '?' (dong bo Config/Stage7 S, no vong R ghi ro), parse
+// cmdline chuan hoa token fullwidth U+FF01-FF5E ve ASCII truoc
+// khi khop flag/view (token la van bao loi nguyen van).
+// Successor vong R tren nen vong Q 118d9f26: sanitize log dau
+// to hop Hebrew/Arabic/Indic/Tibetan/kana mo coi thanh '?'
+// (dong bo Config/Stage7 R), dem PASS/FAIL chuan hoa fullwidth
+// U+FF01-FF5E va khoang trang Unicode giua SELFTEST-PASS/bullet,
+// sua nhan ma crash 012C/012F/0130/0131 (PAGEFILE_QUOTA_EXCEEDED/
+// NOT_MZ/PROTECT/WIN_16) va them PAGEFILE_QUOTA/NE_FORMAT/
+// ILLEGAL_FLOAT_CONTEXT/IMAGE_CHECKSUM_MISMATCH/WIN_32/WIN_64
+// dang dump.
+// Successor vong Q tren nen vong P ef5c7b2b: sanitize log chan
+// format Cf con sot Menu/Config/Stage7 Q (U+0600-0605/U+06DD/
+// U+070F/U+0890-0891/U+08E2/U+110BD/U+110CD/U+13430-1343F),
+// dem PASS/FAIL tach dong U+2028/U+2029 va khoang trang Unicode
+// dau/cuoi/sau marker, ma crash anh DLL hash/relocation/init
+// logoff dang dump.
 // Successor vong P tren nen vong O cf5fe70f: sanitize log chan
 // toan tu vo hinh U+2061-2064 (dong bo Menu/Config P) va khoang
 // trang Unicode (NBSP/ogham/U+2000-200A/U+202F/U+205F/U+3000,
@@ -231,7 +255,34 @@ static CmdOptions parseCmdLine(const std::string& cmd) {
         opt.error = "<unbalanced-quote>";
         return opt;
     }
-    for (const auto& tok : tokens) {
+    for (const auto& rawTok : tokens) {
+        // Vong S: token go/dan dang fullwidth U+FF01-FF5E
+        // (vd --selftest/--view=tf/--dpi150 fullwidth) chuan
+        // hoa ve ASCII truoc khi khop, dong bo fullwidth cac
+        // vong S khac; token la van bao loi nguyen van rawTok,
+        // duong dan chua fullwidth khong khop flag nao.
+        std::string tok;
+        tok.reserve(rawTok.size());
+        for (size_t i = 0; i < rawTok.size();) {
+            const unsigned char b0 = (unsigned char) rawTok[i];
+            const unsigned char b1 = i + 1 < rawTok.size()
+                ? (unsigned char) rawTok[i + 1] : 0;
+            const unsigned char b2 = i + 2 < rawTok.size()
+                ? (unsigned char) rawTok[i + 2] : 0;
+            if (b0 == 0xEF && (b1 == 0xBC || b1 == 0xBD)
+                && (b2 & 0xC0) == 0x80) {
+                const unsigned long cp =
+                    ((unsigned long) (b0 & 0x0F) << 12)
+                    | ((unsigned long) (b1 & 0x3F) << 6)
+                    | (unsigned long) (b2 & 0x3F);
+                if (cp >= 0xFF01 && cp <= 0xFF5E) {
+                    tok += (char) (cp - 0xFEE0);
+                    i += 3;
+                    continue;
+                }
+            }
+            tok += rawTok[i++];
+        }
         if (tok.empty()) {
             // Token rong tu "" khong phai arg hop le: error rong
             // la dau hieu hop le o caller nen phai ghi marker ro,
@@ -255,10 +306,10 @@ static CmdOptions parseCmdLine(const std::string& cmd) {
             opt.scale = 1.5;
         } else if (tok.rfind("--view=", 0) == 0) {
             const std::string v = tok.substr(7);
-            if (!isKnownView(v)) { opt.error = tok; return opt; }
+            if (!isKnownView(v)) { opt.error = rawTok; return opt; }
             opt.view = v; // --view sau cung thang
         } else {
-            opt.error = tok;
+            opt.error = rawTok;
             return opt;
         }
     }
@@ -317,6 +368,45 @@ static std::string sanitizeForLog(const std::string& text,
     auto isCombining = [](unsigned long cp) {
         return (cp >= 0x0300 && cp <= 0x036F)
             || (cp >= 0x0483 && cp <= 0x0489)
+            // Vong R: dau Hebrew/Arabic/Indic/Tibetan/kana cung
+            // mien isCombiningMark Config/Stage7 R; mo coi dau
+            // dong/sau khoang trang thanh '?' nhu dau Latin, sau
+            // chu goc giu nguyen va cat cum khong tach khoi chu.
+            // Vong S: dau accent Hebrew U+0591-05AF + Arabic
+            // U+0610-061A (no vong R, dong bo Config/Stage7 S).
+            // Vong T: dau Arabic Extended-B U+0898-089F,
+            // Extended-A U+08CA-08E1/U+08E3-08FF (U+08E2 format
+            // Cf da chan rieng o duoi) + Indic stress Devanagari
+            // U+0951-0954/Bengali U+09FE/Gurmukhi U+0A51/Oriya
+            // U+0B55/Vedic U+1CD0-1CD2/U+1CD4-1CE0/U+1CE2-1CE8/
+            // U+1CED/U+1CF4/U+1CF8-1CF9 (tru U+1CE1 Mc) +
+            // Devanagari Ext U+A8E0-A8F1 (no vong S, dong bo
+            // Config/Stage7 T): mo coi thanh '?', sau chu goc
+            // giu nguyen, cat cum khong tach khoi chu.
+            || (cp >= 0x0591 && cp <= 0x05AF)
+            || (cp >= 0x0610 && cp <= 0x061A)
+            || (cp >= 0x0898 && cp <= 0x089F)
+            || (cp >= 0x08CA && cp <= 0x08E1)
+            || (cp >= 0x08E3 && cp <= 0x08FF)
+            || (cp >= 0x0951 && cp <= 0x0954) || cp == 0x09FE
+            || cp == 0x0A51 || cp == 0x0B55
+            || (cp >= 0x1CD0 && cp <= 0x1CD2)
+            || (cp >= 0x1CD4 && cp <= 0x1CE0)
+            || (cp >= 0x1CE2 && cp <= 0x1CE8) || cp == 0x1CED
+            || cp == 0x1CF4 || (cp >= 0x1CF8 && cp <= 0x1CF9)
+            || (cp >= 0xA8E0 && cp <= 0xA8F1)
+            || (cp >= 0x05B0 && cp <= 0x05BD) || cp == 0x05BF
+            || (cp >= 0x05C1 && cp <= 0x05C2)
+            || (cp >= 0x05C4 && cp <= 0x05C7)
+            || (cp >= 0x064B && cp <= 0x065F) || cp == 0x0670
+            || (cp >= 0x06D6 && cp <= 0x06DC)
+            || (cp >= 0x06DF && cp <= 0x06E4)
+            || (cp >= 0x06E7 && cp <= 0x06E8)
+            || (cp >= 0x06EA && cp <= 0x06ED)
+            || cp == 0x093C || cp == 0x09BC || cp == 0x0A3C
+            || cp == 0x0B3C || cp == 0x0C56 || cp == 0x0DCA
+            || (cp >= 0x0F71 && cp <= 0x0F84)
+            || cp == 0x3099 || cp == 0x309A
             || (cp >= 0x1AB0 && cp <= 0x1AFF)
             || (cp >= 0x1DC0 && cp <= 0x1DFF)
             || (cp >= 0x20D0 && cp <= 0x20FF)
@@ -357,6 +447,12 @@ static std::string sanitizeForLog(const std::string& text,
         const bool bad = (cp >= 0x80 && cp <= 0x9F)
                       || cp == 0x00AD || cp == 0x034F
                       || cp == 0x061C || cp == 0x17B4
+                      || (cp >= 0x0600 && cp <= 0x0605)
+                      || cp == 0x06DD || cp == 0x070F
+                      || cp == 0x0890 || cp == 0x0891
+                      || cp == 0x08E2
+                      || cp == 0x110BD || cp == 0x110CD
+                      || (cp >= 0x13430 && cp <= 0x1343F)
                       || cp == 0x17B5 || cp == 0x180E
                       || (cp >= 0x180B && cp <= 0x180D)
                       || cp == 0x180F
@@ -761,6 +857,7 @@ static bool crashCodeWorthDumpValue(unsigned long code) {
         case 0x80000002UL: // STATUS_DATATYPE_MISALIGNMENT
         case 0xC0000005UL: // STATUS_ACCESS_VIOLATION
         case 0xC0000006UL: // STATUS_IN_PAGE_ERROR
+        case 0xC0000007UL: // STATUS_PAGEFILE_QUOTA
         case 0xC0000008UL: // STATUS_INVALID_HANDLE
         case 0xC0000017UL: // STATUS_NO_MEMORY
         case 0xC000001DUL: // STATUS_ILLEGAL_INSTRUCTION
@@ -781,13 +878,21 @@ static bool crashCodeWorthDumpValue(unsigned long code) {
         case 0xC00000AAUL: // STATUS_INSTRUCTION_MISALIGNMENT
         case 0xC00000FDUL: // STATUS_STACK_OVERFLOW
         case 0xC000007BUL: // STATUS_INVALID_IMAGE_FORMAT
+        case 0xC000011BUL: // STATUS_INVALID_IMAGE_NE_FORMAT
+        case 0xC000012CUL: // STATUS_PAGEFILE_QUOTA_EXCEEDED
         case 0xC000012DUL: // STATUS_COMMITMENT_LIMIT
-        case 0xC000012CUL: // STATUS_INVALID_IMAGE_NOT_MZ
         case 0xC000012EUL: // STATUS_INVALID_IMAGE_LE_FORMAT
-        case 0xC000012FUL: // STATUS_INVALID_IMAGE_WIN_16
-        case 0xC0000130UL: // STATUS_INVALID_IMAGE_WIN_64
-        case 0xC0000131UL: // STATUS_INVALID_IMAGE_PROTECT
+        case 0xC000012FUL: // STATUS_INVALID_IMAGE_NOT_MZ
+        case 0xC0000130UL: // STATUS_INVALID_IMAGE_PROTECT
+        case 0xC0000131UL: // STATUS_INVALID_IMAGE_WIN_16
+        case 0xC0000359UL: // STATUS_INVALID_IMAGE_WIN_32
+        case 0xC000035AUL: // STATUS_INVALID_IMAGE_WIN_64
         case 0xC0000135UL: // STATUS_DLL_NOT_FOUND
+        case 0xC0000269UL: // STATUS_ILLEGAL_DLL_RELOCATION
+        case 0xC000026BUL: // STATUS_DLL_INIT_FAILED_LOGOFF
+        case 0xC0000428UL: // STATUS_INVALID_IMAGE_HASH
+        case 0xC0000221UL: // STATUS_IMAGE_CHECKSUM_MISMATCH
+        case 0xC000014AUL: // STATUS_ILLEGAL_FLOAT_CONTEXT
         case 0xC0000138UL: // STATUS_ORDINAL_NOT_FOUND
         case 0xC0000139UL: // STATUS_ENTRYPOINT_NOT_FOUND
         case 0xC0000142UL: // STATUS_DLL_INIT_FAILED
@@ -824,18 +929,45 @@ static void countPassFailLines(const std::string& segment,
     auto hasMarker = [](const std::string& line,
                         const char* marker) {
         const size_t len = std::strlen(marker);
-        return line == marker
-            || (line.size() > len
-                && line.compare(0, len, marker) == 0
-                && (line[len] == ' ' || line[len] == '\t'
-                    || line[len] == ':' || line[len] == '.'
-                    || line[len] == ')' || line[len] == ']'
-                    || line[len] == '-' || line[len] == ','
-                    || line[len] == ';' || line[len] == '('
-                    || line[len] == '='));
+        if (line == marker) return true;
+        if (line.size() <= len
+            || line.compare(0, len, marker) != 0)
+            return false;
+        const char after = line[len];
+        if (after == ' ' || after == '\t' || after == ':'
+            || after == '.' || after == ')' || after == ']'
+            || after == '-' || after == ',' || after == ';'
+            || after == '(' || after == '=')
+            return true;
+        // Khoang trang Unicode sau marker (NBSP/ogham/U+2000-
+        // 200A/U+202F/U+205F/U+3000, dong bo sanitize vong P):
+        // suite/log ngoai in "PASS<NBSP>..." van la dong that.
+        const std::string rest = line.substr(len);
+        return rest.rfind("\xC2\xA0", 0) == 0
+            || rest.rfind("\xE1\x9A\x80", 0) == 0
+            || rest.rfind("\xE2\x80\xAF", 0) == 0
+            || rest.rfind("\xE2\x81\x9F", 0) == 0
+            || rest.rfind("\xE3\x80\x80", 0) == 0
+            || (rest.size() >= 3
+                && (unsigned char) rest[0] == 0xE2
+                && (unsigned char) rest[1] == 0x80
+                && (unsigned char) rest[2] >= 0x80
+                && (unsigned char) rest[2] <= 0x8A);
     };
     for (size_t pos = 0; pos <= segment.size();) {
-        const size_t nl = segment.find('\n', pos);
+        // Tach ca U+2028/U+2029 (dong bo Stage5/Capture/Stage7
+        // Q): log suite dung tach dong/ doan Unicode khong con
+        // gop PASS/FAIL vao mot dong lam sot FAIL.
+        size_t nl = segment.find('\n', pos);
+        size_t sepLen = 1;
+        for (const char* sep : {"\xE2\x80\xA8", "\xE2\x80\xA9"}) {
+            const size_t at = segment.find(sep, pos);
+            if (at != std::string::npos
+                && (nl == std::string::npos || at < nl)) {
+                nl = at;
+                sepLen = 3;
+            }
+        }
         std::string line = segment.substr(
             pos, nl == std::string::npos ? nl : nl - pos);
         // Suite in thut le/tab hoac BOM o dau doan log, khoang
@@ -844,12 +976,101 @@ static void countPassFailLines(const std::string& segment,
         // sau PASS/FAIL tron, nen "SELFTEST PASS:"/"PASS\t..."
         // khong duoc dem va finishSuite bao khong co PASS oan.
         if (line.rfind("\xEF\xBB\xBF", 0) == 0) line.erase(0, 3);
-        const size_t first = line.find_first_not_of(" \t");
-        if (first == std::string::npos) {
-            line.clear();
-        } else {
-            const size_t last = line.find_last_not_of(" \t\r");
-            line = line.substr(first, last - first + 1);
+        // Thut le/khoang trang Unicode dau-cuoi dong (NBSP/
+        // ogham/U+2000-200A/U+202F/U+205F/U+3000) cung bo nhu
+        // space/tab/CR, khong lam sot dong marker that.
+        auto unicodeSpaceLen = [](const std::string& s,
+                                  size_t at) -> size_t {
+            const std::string rest = s.substr(at);
+            if (rest.rfind("\xC2\xA0", 0) == 0) return 2;
+            if (rest.rfind("\xE1\x9A\x80", 0) == 0
+                || rest.rfind("\xE2\x80\xAF", 0) == 0
+                || rest.rfind("\xE2\x81\x9F", 0) == 0
+                || rest.rfind("\xE3\x80\x80", 0) == 0)
+                return 3;
+            if (rest.size() >= 3
+                && (unsigned char) rest[0] == 0xE2
+                && (unsigned char) rest[1] == 0x80
+                && (unsigned char) rest[2] >= 0x80
+                && (unsigned char) rest[2] <= 0x8A)
+                return 3;
+            return 0;
+        };
+        size_t first = 0;
+        while (first < line.size()) {
+            if (line[first] == ' ' || line[first] == '\t') {
+                ++first;
+                continue;
+            }
+            const size_t sp = unicodeSpaceLen(line, first);
+            if (sp == 0) break;
+            first += sp;
+        }
+        size_t last = line.size();
+        while (last > first) {
+            const char tail = line[last - 1];
+            if (tail == ' ' || tail == '\t' || tail == '\r') {
+                --last;
+                continue;
+            }
+            bool trimmed = false;
+            for (size_t back = 2; back <= 3 && last >= back;
+                 ++back) {
+                if (unicodeSpaceLen(line, last - back) == back) {
+                    last -= back;
+                    trimmed = true;
+                    break;
+                }
+            }
+            if (!trimmed) break;
+        }
+        line = first >= last ? std::string()
+                             : line.substr(first, last - first);
+        // Chuan hoa de dem marker: chu/dau fullwidth U+FF01-
+        // FF5E (dan tu web/tai lieu, dong bo Stage7 R) ve ASCII
+        // va khoang trang Unicode (NBSP/ogham/U+2000-200A/
+        // U+202F/U+205F/U+3000) thanh space, ke ca giua
+        // SELFTEST-PASS va sau bullet; "PASSING" fullwidth van
+        // khong dem vi sau PASS la chu.
+        {
+            std::string norm;
+            norm.reserve(line.size());
+            for (size_t i = 0; i < line.size();) {
+                const unsigned char b0 = (unsigned char) line[i];
+                const unsigned char b1 = i + 1 < line.size()
+                    ? (unsigned char) line[i + 1] : 0;
+                const unsigned char b2 = i + 2 < line.size()
+                    ? (unsigned char) line[i + 2] : 0;
+                if (b0 == 0xEF && (b1 == 0xBC || b1 == 0xBD)
+                    && (b2 & 0xC0) == 0x80) {
+                    const unsigned long cp =
+                        ((unsigned long) (b0 & 0x0F) << 12)
+                        | ((unsigned long) (b1 & 0x3F) << 6)
+                        | (unsigned long) (b2 & 0x3F);
+                    if (cp >= 0xFF01 && cp <= 0xFF5E) {
+                        norm += (char) (cp - 0xFEE0);
+                        i += 3;
+                        continue;
+                    }
+                }
+                if (b0 == 0xC2 && b1 == 0xA0) {
+                    norm += ' ';
+                    i += 2;
+                    continue;
+                }
+                if ((b0 == 0xE1 && b1 == 0x9A && b2 == 0x80)
+                    || (b0 == 0xE2 && b1 == 0x80
+                        && ((b2 >= 0x80 && b2 <= 0x8A)
+                            || b2 == 0xAF))
+                    || (b0 == 0xE2 && b1 == 0x81 && b2 == 0x9F)
+                    || (b0 == 0xE3 && b1 == 0x80 && b2 == 0x80)) {
+                    norm += ' ';
+                    i += 3;
+                    continue;
+                }
+                norm += line[i++];
+            }
+            line = norm;
         }
         // Dang "[PASS] ..." mot so suite/log ngoai in: bo mot
         // ngoac vuong mo o dau, marker van phai dung sau do
@@ -873,7 +1094,7 @@ static void countPassFailLines(const std::string& segment,
                  || hasMarker(line, "SELFTEST FAIL"))
             ++fail;
         if (nl == std::string::npos) break;
-        pos = nl + 1;
+        pos = nl + sepLen;
     }
 }
 

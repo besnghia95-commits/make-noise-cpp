@@ -2,8 +2,8 @@
 #include <memory>
 #include "AudioTypes.h"
 namespace mn {
-// Hop dong factory vong Q (doi chieu WASAPI P 22bdb967 / WinMM
-// P 9a87d12d / AudioTypes P 741bb22a;
+// Hop dong factory vong T (doi chieu WASAPI S 40902457 / WinMM
+// S 536112dc / AudioTypes S a3b37586;
 // ASIO phia Vibe chua co file canonical phia Make de doi chieu,
 // callback inCh/discontinuity + openMulti da kenh con ghi no):
 // - Moi factory tra backend dung kind() tuong ung, hoac nullptr tren
@@ -37,9 +37,15 @@ namespace mn {
 //   noncharacter U+FDD0-FDEF + xFFFE/xFFFF moi mat phang, tag
 //   chua gan U+E0080-E00FF) + format vo hinh vong O (Mongolian
 //   variation selector U+180B-180D/U+180F, U+2065, specials
-//   U+FFF0-FFF8, AudioTypes P da gom vao helper chung) +
-//   toan tu vo hinh vong P (U+2061-2064, AudioTypes P chua
-//   gom, hai backend P ve sinh/chon rieng) thanh khoang trang;
+//   U+FFF0-FFF8) + toan tu vo hinh vong P (U+2061-2064,
+//   AudioTypes S da gom ca hai mien vao helper chung) +
+//   format Cf con sot vong Q (U+0600-0605/U+06DD/U+070F/
+//   U+0890-0891/U+08E2/U+110BD/U+110CD/U+13430-1343F) +
+//   surrogate le U+D800-DFFF/codepoint qua U+10FFFF
+//   (AudioTypes S da gom ca hai mien vao helper chung, hai
+//   backend S giu ve sinh/chon rieng tai nguon vo hai trung)
+//   thanh
+//   khoang trang;
 //   khoang trang
 //   Unicode (NBSP U+00A0, ogham U+1680, U+2000-200A, narrow
 //   U+202F, medium U+205F, ideographic U+3000) trong ten
@@ -48,9 +54,20 @@ namespace mn {
 //   tu, ten hai dau cach khong gia mao ten mot dau cach); dau
 //   to hop mo coi dau ten/sau khoang trang (WinMM ca sau dau hai
 //   cham phan ten identity) thanh khoang trang qua helper chung
-//   isCombiningMarkChar/hasOrphanCombiningMark AudioTypes P
-//   (backend P bo ban sao cuc bo, ban cu ambiguous voi hop dong
-//   P), tieng Viet phan ra sau chu goc giu nguyen, cat kep 256
+//   isCombiningMarkChar/hasOrphanCombiningMark AudioTypes S
+//   (da gom mien dau to hop Hebrew/Arabic/Indic/Tibetan/kana
+//   U+05B0-05BD/U+05BF/U+05C1-05C2/U+05C4-05C7/U+064B-065F/
+//   U+0670/U+06D6-06DC/U+06DF-06E4/U+06E7-06E8/U+06EA-06ED/
+//   nukta Indic/U+0C56/U+0DCA/U+0F71-0F84/U+3099/U+309A),
+//   cong dau accent Hebrew U+0591-05AF/Arabic U+0610-061A vong S
+//   va dau Arabic Extended-B U+0898-089F/Extended-A
+//   U+08CA-08E1/U+08E3-08FF + Indic stress/Vedic/Devanagari Ext
+//   vong T (tru U+1CE1 Mc chua xet) hai backend xet them tai
+//   nguon (AudioTypes T chua gom mien accent/stress); fullwidth
+//   U+FF01-FF5E trong ten friendly/caps chuan hoa ve ASCII khi doc
+//   (ten listed fullwidth khop ten ASCII trong identity exact,
+//   ngoai mien U+FF5F giu nguyen), tieng Viet phan ra sau chu goc
+//   giu nguyen, cat kep 256
 //   dung truoc dau to hop cua chu cuoi thi lui ca cum chu+dau o
 //   bien khi con noi dung that phia truoc; cum chu+dau chiem tron
 //   tran 256 thi giu phan da cat, khong lui ve rong/fallback mat
@@ -70,9 +87,15 @@ namespace mn {
 //   trim theo ten caps). Identity WASAPI
 //   ContainerId la manh chi khi GUID text dung dang
 //   {8-4-4-4-12 hex} khac GUID 0 (chuoi cut/thieu ngoac/sai
-//   gach/khong hex khong thanh identity manh gia; cfg identity
-//   cu van doi chieu exact luc open, validate khong siet GUID
-//   exact de khong pha hang doi), so GUID khong phan biet
+//   gach/khong hex khong thanh identity manh gia; validate
+//   backend WASAPI S va strongIdentity/validDeviceIdIdentity
+//   AudioTypes S deu siet identity khong rong dung dang
+//   wasapi:{8-4-4-4-12 hex} khac GUID 0, suffix khong GUID/
+//   thieu ngoac/cut/legacy khong tien to/tien to backend khac
+//   chan truoc khi dong stream cu (identity rong khong doc duoc
+//   ContainerId van qua), hex hoa van nhan vi open doi chieu
+//   lower-case; fixture wasapi:{container-A} khong con manh),
+//   so GUID khong phan biet
 //   hoa/thuong nhung dang luu canonical tien to thuong; WinMM
 //   wMid/wPid+ten chi la model, khong chung minh cung chiec/clock,
 //   hai chiec cung model/ten la mo ho va bi chan khi mo, con khac
@@ -82,12 +105,17 @@ namespace mn {
 //   chuan hoa AudioTypes L: WinMM winmm-in/out:<index so thuan toi
 //   da 6, khong khoang trang/so 0 dan dau>, identity
 //   winmm:<wMid>:<wPid>[:ten] WORD 0..65535, phan ten neu co phai
-//   co chu that va toi da 32 ky tu (rong/toan khoang trang la gia); WASAPI id/identity
+//   co chu that va toi da 32 ky tu (rong/toan khoang trang la gia);
+//   identity backend WinMM S phat ra exact
+//   winmm:<mid>:<pid>:<ten> voi phan ten bang ten cfg, validate
+//   backend va validDeviceIdIdentity AudioTypes S deu chan
+//   identity legacy khong tien to/thieu phan ten/phan ten lech
+//   ten cfg truoc khi dong stream cu; WASAPI id/identity
 //   khong khoang trang/ky tu dieu khien, GUID toan 0 la rong/gia;
 //   identity tien to da biet sai backend hoac dang hoa
 //   (WASAPI:/WinMM:/ASIO:) hoac suffix rong/chi ky tu vo hinh la
-//   gia (hasIdSuffix/samePhysicalDevice AudioTypes P), khong la bang
-//   chung cung chiec va khong di duong legacy hw:; identity ASIO
+//   gia (hasIdSuffix/samePhysicalDevice AudioTypes S), khong la bang
+//   chung cung chiec va khong di duong legacy hw:; identity moi backend
 //   khong khoang trang dau/cuoi; identity rong/legacy khong tien
 //   to da biet giu doi chieu exact luc open. Ghep cap: ten generic
 //   giong het khong tu ghep, token fallback wasapi/winmm/asio la
@@ -100,13 +128,13 @@ namespace mn {
 //   chua khai van ghep de backend open chung minh exact, hai phia
 //   da khai phai co rate san pham chung;
 //   danh sach rate da khai sai dang backend that ghi ra
-//   (validDeclaredRates AudioTypes P: toi da 64, khong trung,
+//   (validDeclaredRates AudioTypes S: toi da 64, khong trung,
 //   rate duong; ngoai ASIO chi 44,1/48/96k, ASIO duoc khai rate
 //   driver ngoai mien san pham) khong ghep/validate/fallback;
 //   id/identity sai dang trong danh sach khong ghep/chon mac dinh,
 //   khoa cap trung id mo ho (ke ca ban khong pairable) khong giu
 //   bang doan. Kenh cheo WinMM khac 0 khong pairable va bi chan o
-//   validateStreamConfig/openMulti AudioTypes P (thu khong co
+//   validateStreamConfig/openMulti AudioTypes S (thu khong co
 //   kenh ra, phat khong co kenh vao), kenh cheo ngoai 0..64
 //   khong pairable; kenh cheo ASIO that va WASAPI trong 0..64
 //   giu nguyen. validateDevicePair: cfg thu/phat phai bang listed
@@ -132,7 +160,7 @@ namespace mn {
 //   co kenh ra, phat khong co kenh vao); thiet bi thu WASAPI cfg
 //   khai >2 kenh chan ngay o validate (mix >2 tron In3-In8, can
 //   ASIO), khong dong stream cu roi moi fail o mix that.
-//   openMulti mac dinh (AudioTypes P) cung chan thu >2 kenh ngoai
+//   openMulti mac dinh (AudioTypes S) cung chan thu >2 kenh ngoai
 //   ASIO, sampleRates sai dang validDeclaredRates va rate da khai
 //   khong khop truoc open(); ASIO cung id driver
 //   qua duong mac dinh stereo, khac id/ngoai ASIO cung endpoint chan.
@@ -156,7 +184,7 @@ namespace mn {
 //   identity WASAPI chua khoang trang o bat ky vi tri nao chan
 //   vi identity that wasapi:{guid} khong khoang trang hoac rong)
 //   va ten/identity/note cfg chua ky tu tho chan o validate
-//   truoc khi dong stream cu: hasControlChar AudioTypes P gom
+//   truoc khi dong stream cu: hasControlChar AudioTypes S gom
 //   C0/DEL/C1/zero-width/tach dong-doan/bidi/BOM + format vo
 //   hinh U+00AD/U+061C/U+180E/U+206A-206F/U+FFF9-FFFB + format
 //   Main M (U+034F/U+17B4/U+17B5/U+2800/U+3164/U+FFA0/
@@ -165,49 +193,74 @@ namespace mn {
 //   filler U+115F/U+1160, object replacement U+FFFC,
 //   noncharacter U+FDD0-FDEF + xFFFE/xFFFF moi mat phang, tag
 //   chua gan toi U+E00FF) + format vong O (Mongolian variation
-//   selector U+180B-180D/U+180F, U+2065, specials U+FFF0-FFF8)
-//   qua helper chung isInvisibleOrControlChar
+//   selector U+180B-180D/U+180F, U+2065, specials U+FFF0-FFF8) +
+//   toan tu vo hinh vong P (U+2061-2064) + format Cf con sot
+//   vong Q (U+0600-0605/U+06DD/U+070F/U+0890-0891/U+08E2/
+//   U+110BD/U+110CD/U+13430-1343F) + surrogate le
+//   U+D800-DFFF/codepoint qua U+10FFFF (AudioTypes S gom ca
+//   ba mien) qua helper chung isInvisibleOrControlChar
 //   (validDeviceIdIdentity hai phia gom note va tran
 //   ten/identity/suffix tren, ghep cap/validateStreamConfig/
-//   openMulti ke ca ASIO cung chan, suffix chi ky tu format
-//   khong tinh ky tu that; ten rong/toan khoang trang moi
-//   backend, identity WinMM rong/toan khoang trang, identity
-//   WASAPI chua khoang trang, suffix WASAPI khong chu/so ASCII
-//   cung chan o AudioTypes P); khoang trang Unicode
+//   openMulti ke ca ASIO cung chan, suffix chi ky tu format/
+//   surrogate khong tinh ky tu that/khong thanh identity manh;
+//   ten rong/toan khoang trang moi backend, identity WinMM
+//   rong/toan khoang trang, identity WASAPI chua khoang trang,
+//   suffix WASAPI khong chu/so ASCII cung chan o AudioTypes S);
+//   khoang trang Unicode
 //   (NBSP/ogham/U+2000-200A/narrow/medium/ideographic) tho trong
 //   ten/id/identity cung chan o validDeviceIdIdentity AudioTypes
 //   P qua isUnicodeSpaceChar/hasUnicodeSpaceChar dung chung
-//   (backend P bo ban sao cuc bo, note chi hien thi van cho phep
+//   (backend bo ban sao cuc bo, note chi hien thi van cho phep
 //   khoang trang Unicode, ten/phan ten identity WinMM toan
 //   khoang trang Unicode la rong gia, suffix chi khoang trang
 //   Unicode khong tinh ky tu that);
-//   WASAPI/WinMM P con chan toan tu vo hinh vong P
-//   (U+2061-2064, AudioTypes P chua gom mien nay) tho trong
-//   ten/identity/id/note o validate backend/validEndpointId
-//   truoc khi dong stream cu; dau to hop mo coi dau ten/sau
+//   toan tu vo hinh vong P/format Cf con sot/surrogate le tho
+//   trong ten/identity/id/note nay chan qua helper chung
+//   AudioTypes S o ghep cap/validate/openMulti ke ca ASIO (hai
+//   backend S giu chan rieng tai nguon/validEndpointId vo hai
+//   trung truoc khi dong stream cu); dau to hop mo coi dau ten/sau
 //   khoang trang (WinMM ca sau dau hai cham phan ten identity)
 //   trong ten/id/identity/note chan qua hasOrphanCombiningMark
-//   AudioTypes P (suffix chi dau to hop khong tinh ky tu that o
-//   hasIdSuffix/identity legacy/phan ten WinMM); cfg ten moi
+//   AudioTypes S (da gom mien Hebrew/Arabic/Indic/Tibetan/kana)
+//   cong dau accent Hebrew U+0591-05AF/Arabic U+0610-061A vong S
+//   va dau Arabic Extended/Indic stress vong T hai backend xet
+//   them o validate/validEndpointId (endpoint id WASAPI/WinMM
+//   ASCII chua dau to hop/accent/stress bat ky vi tri cung chan;
+//   suffix chi dau to hop khong tinh ky tu that o hasIdSuffix/
+//   identity legacy/phan ten WinMM); cfg ten/id/identity/note
+//   con fullwidth U+FF01-FF5E chan o validate hai backend (dung
+//   chung helper hasFullwidthChar AudioTypes T, hai backend T bo
+//   ban sao cuc bo tranh ambiguous) truoc khi dong stream cu vi
+//   khong khop ten listed da
+//   chuan hoa ASCII/id/identity ASCII that (ngoai mien U+FF5F
+//   giu nguyen); cfg ten moi
 //   backend chua khoang trang doi va identity WinMM chua khoang
-//   trang doi chan o validDeviceIdIdentity AudioTypes P (ten/
-//   identity da gop mot dau cach khi doc), cfg ten (WinMM ca
-//   phan ten identity) chua khoang trang dau/cuoi chan o
-//   validate backend vi khong khop ten da trim luc open (ten
-//   WinMM chua ": " o giua van hop le, chi xet phan ten sau
-//   winmm:<mid>:<pid>:); tieng Viet phan ra sau chu goc giu
+//   trang doi chan o validDeviceIdIdentity AudioTypes S (ten/
+//   identity da gop mot dau cach khi doc), cfg ten moi backend
+//   ke ca ASIO va identity moi backend chua khoang trang
+//   dau/cuoi chan o validDeviceIdIdentity/validWinMmIdentity
+//   AudioTypes S (phan ten identity WinMM xet sau
+//   winmm:<mid>:<pid>:, ten WinMM chua ": " o giua van hop le;
+//   note khoang trang dau/cuoi van cho phep; AudioEngine da
+//   trim ten listed ke ca ASIO); tieng Viet phan ra sau chu goc giu
 //   nguyen qua validate, note van cho phep khoang trang
 //   doi/Unicode, khong qua validate roi moi lech doi chieu ten
 //   endpoint/caps da ve sinh luc open. Cfg cu chua format vong
-//   O/toan tu vo hinh vong P/dau to hop mo coi trong
-//   ten/id/identity/note, ten/identity khoang trang doi, ten/
-//   phan ten identity WinMM khoang trang dau/cuoi, hoac khoang
-//   trang Unicode trong ten/id/identity phai Lam moi/chon lai
-//   I-O. StringFromGUID2 tra chuoi rong/cut/sai
+//   O/toan tu vo hinh vong P/format Cf con sot vong Q/
+//   surrogate le/dau to hop mo coi (ke ca mien Hebrew/Arabic/
+//   Indic/Tibetan/kana, dau accent Hebrew/Arabic vong S va dau
+//   Arabic Extended/Indic stress vong T)/fullwidth U+FF01-FF5E
+//   trong ten/id/identity/note,
+//   identity WASAPI khong GUID exact/legacy, identity WinMM
+//   legacy/thieu phan ten/phan ten lech ten cfg, ten/identity
+//   khoang trang doi, ten moi backend ke ca ASIO/identity moi
+//   backend/phan ten identity WinMM khoang trang dau/cuoi, hoac
+//   khoang trang Unicode trong ten/id/identity phai Lam
+//   moi/chon lai I-O. StringFromGUID2 tra chuoi rong/cut/sai
 //   dang GUID/GUID 0 khong cong bo identity wasapi: suffix
 //   rong/gia. Rate cfg da khai: sampleRates khong rong ma
 //   khong chua rate chon thi chan o validate truoc khi dong
-//   stream cu (WASAPI/WinMM P, listDevices chi hua rate exact da
+//   stream cu (WASAPI/WinMM, listDevices chi hua rate exact da
 //   probe/query); ca hai backend con chan danh sach sai dang
 //   validDeclaredRates (trung, khong duong, dai >64, ngoai ASIO
 //   chua rate ngoai 44,1/48/96k). Danh sach rong = chua chung
@@ -215,6 +268,11 @@ namespace mn {
 //   backend nay, open phai chung minh format exact va
 //   validateStreamConfig doi chieu sampleRates listed exact
 //   quyet dinh.
+//   Cu phap MSVC: explicit template argument viet
+//   std::min<...>/std::max<...> khong ngoac quanh ten ham
+//   (dang (std::min)<...> la loi C2275 CI259, WASAPI S ke
+//   thua sua nay); (std::max)(...)/(std::min)(...) khong
+//   explicit template giu de chan macro windows.h.
 //   Format phai exact: WASAPI chi mo
 //   candidate probe S_OK (extensible truoc plain trong cung
 //   format, plain format cao hon truoc extensible format thap

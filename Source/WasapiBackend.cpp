@@ -326,6 +326,84 @@
 //    trước, cụm chiếm trọn trần thì giữ phần đã cắt như
 //    cutLabel Menu vòng P.
 //
+// Sửa vòng Q (identity/format còn lại, khớp AudioTypes/
+// Menu/Config/Stage7/Main vòng Q):
+//  - Format Cf còn sót toàn miền Cf Unicode Menu/Config/
+//    Stage7/Main vòng Q đã gom (U+0600-U+0605, U+06DD,
+//    U+070F, U+0890-U+0891, U+08E2, U+110BD, U+110CD,
+//    U+13430-U+1343F) vệ sinh thành khoảng trắng khi đọc
+//    friendly name và chặn ở validate/validEndpointId như
+//    format vòng L/M/N/O/P; AudioTypes vòng Q đã gom toán tử
+//    vô hình U+2061-U+2064 vào isInvisibleOrControlChar
+//    (backend giữ miền này ở isExtraFormatChar vô hại trùng)
+//    nhưng chưa gom miền Cf còn sót nên backend chặn riêng.
+//  - Surrogate lẻ U+DB80-U+DBFF/U+DC00-U+DFFF và codepoint
+//    quá U+10FFFF (Menu vòng Q) vệ sinh thành khoảng trắng
+//    khi đọc và chặn ở validate/validEndpointId: tên/id/
+//    identity/note chứa chúng không phải chuỗi Unicode hợp
+//    lệ, không khớp tên đã vệ sinh lúc open.
+//
+// Sửa vòng R (identity/trim còn lại, khớp AudioTypes/Backends/
+// Config/Stage7/Main vòng R; xếp sau Main.cpp vòng R):
+//  - Kế thừa sửa C2275 CI259 (Noise 275e5d68, PR #22): hai chỗ
+//    explicit template argument phải viết std::min<UINT32>(...)
+//    và std::min<uint32_t>(...) không ngoặc quanh tên hàm;
+//    dạng (std::min)<...> MSVC đọc thành cast nên lỗi C2275.
+//    Nền vòng Q đã đúng dạng này ở cả hai chỗ tương ứng, vòng R
+//    giữ nguyên và rà không còn (std::min)</(std::max)< nào;
+//    (std::max)(...) không explicit template vẫn giữ để chặn
+//    macro max của windows.h khi NOMINMAX đến muộn.
+//  - Identity siết GUID exact ở validate backend: identity
+//    không rỗng chỉ nhận "wasapi:{8-4-4-4-12 hex}" khác GUID 0
+//    (hex hoa vẫn nhận, đối chiếu lower-case lúc open như cũ).
+//    Suffix wasapi: không phải GUID ("wasapi:{container-A}"),
+//    thiếu ngoặc/cụt, identity legacy không tiền tố và tiền tố
+//    backend khác đều không thể khớp identity backend phát ra
+//    (rỗng hoặc wasapi:{guid} thường) nên chặn ở validate
+//    trước khi đóng stream cũ; cfg cũ dạng này phải Làm mới/
+//    chọn lại I-O. AudioTypes vòng R vẫn chưa siết ở
+//    strongIdentity/validDeviceIdIdentity (fixture tầng trên
+//    còn wasapi:{container-A}) nên backend chặn riêng.
+//  - Dấu tổ hợp Hebrew/Arabic/Indic/Tibetan/kana đồng bộ miền
+//    isCombiningMark Config/Stage7/Main vòng R (AudioTypes
+//    vòng R chưa gom): dấu mồ côi đầu tên/sau khoảng trắng vệ
+//    sinh thành khoảng trắng khi đọc friendly name và chặn ở
+//    validate/validEndpointId (tên/id/identity/note); sau chữ
+//    gốc giữ nguyên như dấu Latin, cắt trần 256 không tách
+//    cụm chữ+dấu. Trim tên/identity vòng P/Q giữ nguyên.
+//
+// Sửa vòng S (dấu accent/fullwidth còn lại, khớp Config/Stage7/
+// Main/AudioEngine vòng S; xếp sau Main.cpp vòng S):
+//  - Dấu accent Hebrew U+0591-U+05AF + Arabic U+0610-U+061A
+//    (nợ vòng R ghi rõ chưa xét) vào miền dấu tổ hợp backend:
+//    mồ côi đầu tên/sau khoảng trắng vệ sinh thành khoảng
+//    trắng khi đọc friendly name và chặn ở validate/
+//    validEndpointId (tên/id/identity/note) như dấu vòng R;
+//    sau chữ gốc giữ nguyên, cắt trần 256 không tách cụm.
+//  - Fullwidth U+FF01-U+FF5E chuẩn hoá về ASCII khi đọc
+//    friendly name (đồng bộ cleanText AudioEngine vòng S: tên
+//    listed fullwidth khớp tên ASCII trong identity exact);
+//    cfg tên/id/identity/note còn fullwidth không khớp được
+//    tên đã chuẩn hoá/id/identity ASCII thật nên chặn ở
+//    validate/validEndpointId trước khi đóng stream cũ.
+//    Ngoài miền U+FF5F giữ nguyên. Kế thừa C2275 vòng R:
+//    std::min<UINT32>/std::min<uint32_t> không ngoặc quanh
+//    tên hàm, (std::max)(...) giữ chặn macro windows.h.
+//
+// Sửa vòng T (dấu Arabic Extended/Indic stress, khớp Config/
+// Stage7/Main vòng T; xếp sau Main.cpp vòng T):
+//  - Dấu Arabic Extended-B U+0898-U+089F, Extended-A
+//    U+08CA-U+08E1/U+08E3-U+08FF (U+08E2 format Cf chặn riêng)
+//    + Indic stress Devanagari U+0951-U+0954/Bengali U+09FE/
+//    Gurmukhi U+0A51/Oriya U+0B55/Vedic (trừ U+1CE1 Mc) +
+//    Devanagari Ext U+A8E0-U+A8F1 vào miền dấu tổ hợp backend:
+//    mồ côi đầu tên/sau khoảng trắng vệ sinh thành khoảng
+//    trắng khi đọc friendly name và chặn ở validate/
+//    validEndpointId (tên/id/identity/note) như dấu vòng S;
+//    sau chữ gốc giữ nguyên, cắt trần 256 không tách cụm.
+//    Kế thừa C2275: std::min<UINT32>/std::min<uint32_t> không
+//    ngoặc quanh tên hàm, (std::max)(...) giữ chặn macro.
+//
 // CHƯA biên dịch
 // CHƯA biên dịch trên Windows, CHƯA test soundcard/loa thật. Chỉ dùng
 // API WASAPI/COM chuẩn: IMMNotificationClient,
@@ -424,6 +502,31 @@ bool guidTextUsable(const wchar_t* buf, int written) {
     }
     return anyNonZero;
 }
+// Vòng R: dạng GUID exact cho suffix identity cfg (chuỗi
+// juce::String, duyệt codepoint). Cùng chuẩn guidTextUsable:
+// {8-4-4-4-12 hex} khác GUID 0; hex hoa/thường đều nhận vì
+// đối chiếu identity lúc open hạ lower-case cả hai phía.
+bool guidSuffixUsable(const juce::String& suffix) {
+    if (suffix.length() != 38) return false;
+    bool anyNonZero = false;
+    int i = 0;
+    for (auto ch : suffix) {
+        int c = (int)ch;
+        if (i == 0 || i == 37) {
+            if (c != (i == 0 ? '{' : '}')) return false;
+        } else if (i == 9 || i == 14 || i == 19 || i == 24) {
+            if (c != '-') return false;
+        } else {
+            bool hex = (c >= '0' && c <= '9')
+                || (c >= 'a' && c <= 'f')
+                || (c >= 'A' && c <= 'F');
+            if (!hex) return false;
+            if (c != '0') anyNonZero = true;
+        }
+        ++i;
+    }
+    return i == 38 && anyNonZero;
+}
 bool isZeroGuid(const GUID& g) {
     return g.Data1 == 0 && g.Data2 == 0 && g.Data3 == 0
         && g.Data4[0] == 0 && g.Data4[1] == 0 && g.Data4[2] == 0
@@ -456,7 +559,15 @@ bool isExtraFormatChar(uint32_t cp) {
     // Vòng P thêm toán tử vô hình U+2061-U+2064 (Menu/Config/
     // Main vòng P); AudioTypes vòng P đã gom miền vòng O,
     // giữ ở đây vô hại trùng.
-    return cp == 0x00ad || cp == 0x034f || cp == 0x061c
+    // Vòng Q thêm format Cf còn sót (Menu/Config/Stage7/Main
+    // vòng Q) + surrogate lẻ/quá U+10FFFF; AudioTypes vòng Q
+    // đã gom toán tử vô hình, chưa gom miền Cf này.
+    return (cp >= 0x0600 && cp <= 0x0605) || cp == 0x06dd
+        || cp == 0x070f || (cp >= 0x0890 && cp <= 0x0891)
+        || cp == 0x08e2 || cp == 0x110bd || cp == 0x110cd
+        || (cp >= 0x13430 && cp <= 0x1343f)
+        || (cp >= 0xd800 && cp <= 0xdfff) || cp > 0x10ffff
+        || cp == 0x00ad || cp == 0x034f || cp == 0x061c
         || cp == 0x115f || cp == 0x1160
         || cp == 0x17b4 || cp == 0x17b5 || cp == 0x180e
         || (cp >= 0x180b && cp <= 0x180d) || cp == 0x180f
@@ -491,11 +602,88 @@ bool hasExtraFormatChar(const juce::String& s) {
         if (isExtraFormatChar((uint32_t)ch)) return true;
     return false;
 }
+// Vòng R: dấu tổ hợp Hebrew/Arabic/Indic/Tibetan/kana đồng bộ
+// miền isCombiningMark Config/Stage7/Main vòng R; AudioTypes
+// vòng R isCombiningMarkChar chưa gom miền này nên backend
+// xét thêm tại nguồn như format Cf vòng Q. Vòng S thêm dấu
+// accent Hebrew U+0591-U+05AF + Arabic U+0610-U+061A đồng bộ
+// Config/Stage7/Main vòng S (nợ vòng R ghi rõ chưa xét).
+// Vòng T thêm dấu Arabic Extended-B U+0898-U+089F, Extended-A
+// U+08CA-U+08E1/U+08E3-U+08FF (U+08E2 format Cf chặn riêng) +
+// Indic stress Devanagari U+0951-U+0954/Bengali U+09FE/
+// Gurmukhi U+0A51/Oriya U+0B55/Vedic U+1CD0-U+1CD2/
+// U+1CD4-U+1CE0/U+1CE2-U+1CE8/U+1CED/U+1CF4/U+1CF8-U+1CF9
+// (trừ U+1CE1 Mc chưa xét) + Devanagari Ext U+A8E0-U+A8F1
+// đồng bộ Config/Stage7/Main vòng T.
+bool isExtraCombiningMarkChar(uint32_t cp) {
+    return (cp >= 0x0591 && cp <= 0x05af)
+        || (cp >= 0x0610 && cp <= 0x061a)
+        || (cp >= 0x0898 && cp <= 0x089f)
+        || (cp >= 0x08ca && cp <= 0x08e1)
+        || (cp >= 0x08e3 && cp <= 0x08ff)
+        || (cp >= 0x0951 && cp <= 0x0954) || cp == 0x09fe
+        || cp == 0x0a51 || cp == 0x0b55
+        || (cp >= 0x1cd0 && cp <= 0x1cd2)
+        || (cp >= 0x1cd4 && cp <= 0x1ce0)
+        || (cp >= 0x1ce2 && cp <= 0x1ce8) || cp == 0x1ced
+        || cp == 0x1cf4 || (cp >= 0x1cf8 && cp <= 0x1cf9)
+        || (cp >= 0xa8e0 && cp <= 0xa8f1)
+        || (cp >= 0x05b0 && cp <= 0x05bd) || cp == 0x05bf
+        || (cp >= 0x05c1 && cp <= 0x05c2)
+        || (cp >= 0x05c4 && cp <= 0x05c7)
+        || (cp >= 0x064b && cp <= 0x065f) || cp == 0x0670
+        || (cp >= 0x06d6 && cp <= 0x06dc)
+        || (cp >= 0x06df && cp <= 0x06e4)
+        || (cp >= 0x06e7 && cp <= 0x06e8)
+        || (cp >= 0x06ea && cp <= 0x06ed)
+        || cp == 0x093c || cp == 0x09bc || cp == 0x0a3c
+        || cp == 0x0b3c || cp == 0x0c56 || cp == 0x0dca
+        || (cp >= 0x0f71 && cp <= 0x0f84)
+        || cp == 0x3099 || cp == 0x309a;
+}
+bool isAnyCombiningMarkChar(uint32_t cp) {
+    return isCombiningMarkChar((int)cp)
+        || isExtraCombiningMarkChar(cp);
+}
+// Dấu mồ côi xét cả miền vòng R; dấu sau ký tự format thêm
+// cũng mồ côi vì ký tự format đó vệ sinh thành khoảng trắng
+// khi đọc (và tự nó đã bị chặn ở validate/id).
+// Endpoint id thật là ASCII {0.0.x...}.{guid}: dấu tổ hợp ở
+// bất kỳ vị trí nào cũng không khớp id đã liệt kê.
+bool hasAnyCombiningMark(const juce::String& s) {
+    for (auto ch : s)
+        if (isAnyCombiningMarkChar((uint32_t)ch)) return true;
+    return false;
+}
+bool hasOrphanAnyCombiningMark(const juce::String& s) {
+    bool atStartOrSpace = true;
+    for (auto ch : s) {
+        uint32_t cp = (uint32_t)ch;
+        if (isAnyCombiningMarkChar(cp) && atStartOrSpace)
+            return true;
+        atStartOrSpace = cp == ' ' || cp == '\t' || cp == '\r'
+            || cp == '\n' || isUnicodeSpaceChar((int)cp)
+            || isInvisibleOrControlChar((int)cp)
+            || isExtraFormatChar(cp);
+    }
+    return false;
+}
 // Vòng O/P: dấu tổ hợp mồ côi đầu chuỗi/sau khoảng trắng
 // không có chữ gốc để bám, hiện như rỗng/dấu chấm vòng mà vẫn
 // chọn được; sau chữ gốc là tiếng Việt phân rã thật, giữ.
 // Dùng chung isCombiningMarkChar/hasOrphanCombiningMark
 // AudioTypes vòng P (bản sao cục bộ vòng O gây ambiguous).
+// Vòng S: fullwidth U+FF01-U+FF5E chuẩn hoá về ASCII đồng bộ
+// cleanText AudioEngine vòng S; cfg còn fullwidth không khớp
+// tên đã chuẩn hoá/id/identity ASCII thật.
+// Vòng T: AudioTypes vòng T đã có mn::hasFullwidthChar/
+// isFullwidthChar cùng chuẩn; bản sao cục bộ vòng S gây
+// ambiguous khi gộp lineage T (stub T bắt được) nên bỏ bản
+// sao, dùng chung helper AudioTypes. Chuẩn hoá từng ký tự
+// giữ helper cục bộ tên riêng tránh trùng overload.
+bool isFullwidthCp(uint32_t cp) {
+    return cp >= 0xff01 && cp <= 0xff5e;
+}
 juce::String sanitizeDeviceName(const juce::String& raw) {
     // Đệm codepoint (trần 256) để gộp khoảng trắng và lùi cụm
     // chữ+dấu ở biên cắt mà không quét chuỗi driver khổng lồ.
@@ -507,15 +695,16 @@ juce::String sanitizeDeviceName(const juce::String& raw) {
     for (auto c : raw) {
         if (++scanned > 8192) break; // tên thô khổng lồ không quét hết
         uint32_t cp = (uint32_t)c;
+        if (isFullwidthCp(cp)) cp -= 0xfee0; // vòng S: về ASCII
         if (count >= 256) {
             truncated = true;
-            nextIsCombining = isCombiningMarkChar((int)cp);
+            nextIsCombining = isAnyCombiningMarkChar(cp);
             break;
         }
         bool space = isDeviceNameControl(cp)
             || isUnicodeSpaceChar((int)cp) || cp == ' '
             || cp == '\t' || cp == '\r' || cp == '\n'
-            || (isCombiningMarkChar((int)cp)
+            || (isAnyCombiningMarkChar(cp)
                 && (count == 0 || buf[count - 1] == ' '));
         if (space) {
             // Gộp khoảng trắng liên tiếp thành một dấu cách.
@@ -533,7 +722,7 @@ juce::String sanitizeDeviceName(const juce::String& raw) {
         // fallback như cutLabel Menu vòng P.
         int retreat = count;
         while (retreat > 0
-               && isCombiningMarkChar((int)buf[retreat - 1]))
+               && isAnyCombiningMarkChar(buf[retreat - 1]))
             --retreat;
         if (retreat > 0 && buf[retreat - 1] != ' ') --retreat;
         bool anyLeft = false;
@@ -586,7 +775,8 @@ bool validEndpointId(const juce::String& endpointId) {
         && !hasUnicodeSpaceChar(endpointId)
         && !hasControlChar(endpointId)
         && !hasExtraFormatChar(endpointId)
-        && !hasOrphanCombiningMark(endpointId);
+        && !hasFullwidthChar(endpointId)
+        && !hasAnyCombiningMark(endpointId);
 }
 
 // Đọc friendly name + ContainerId từ cùng một property store.
@@ -1693,7 +1883,8 @@ private:
                 || suffix.containsAnyOf(" \t\r\n")
                 || hasUnicodeSpaceChar(id)
                 || hasControlChar(id) || hasExtraFormatChar(id)
-                || hasOrphanCombiningMark(id);
+                || hasFullwidthChar(id)
+                || hasAnyCombiningMark(id);
         };
         if (badEndpointId(cfg.input.id, "wasapi-in:"))
             return U("WASAPI id thiết bị thu không hợp lệ: ")
@@ -1701,10 +1892,9 @@ private:
         if (badEndpointId(cfg.output.id, "wasapi-out:"))
             return U("WASAPI id thiết bị phát không hợp lệ: ")
                  + cfg.output.id;
-        // Identity tiền tố backend khác hoặc wasapi: suffix
-        // rỗng/khoảng trắng là identity giả (AudioTypes H);
-        // identity legacy không tiền tố đã biết giữ đường đối
-        // chiếu exact lúc open.
+        // Identity tiền tố backend khác, legacy không tiền tố
+        // hoặc wasapi: suffix không phải GUID exact là identity
+        // giả (vòng R siết tại backend, xem đầu file).
         auto badIdentity = [](const juce::String& identity) {
             if (identity.isEmpty()) return false;
             // Vòng M: identity thật không chứa khoảng trắng ở
@@ -1716,7 +1906,8 @@ private:
                 || hasUnicodeSpaceChar(identity)
                 || hasControlChar(identity)
                 || hasExtraFormatChar(identity)
-                || hasOrphanCombiningMark(identity))
+                || hasFullwidthChar(identity)
+                || hasOrphanAnyCombiningMark(identity))
                 return true;
             // Vòng I: tiền tố đã biết phải canonical chữ thường
             // (AudioTypes I), GUID toàn 0 là identity rỗng giả.
@@ -1726,15 +1917,14 @@ private:
                     && !identity.startsWith(prefix))
                     return true;
             if (isZeroGuidIdentity(identity)) return true;
-            if (identity.startsWith("asio:")
-                || identity.startsWith("winmm:"))
-                return true;
-            if (identity.startsWith("wasapi:")) {
-                auto suffix = identity.substring(7);
-                return suffix.isEmpty()
-                    || suffix.containsAnyOf(" \t\r\n");
-            }
-            return false;
+            // Vòng R: identity không rỗng chỉ nhận GUID exact
+            // wasapi:{8-4-4-4-12 hex} khác 0. Suffix không phải
+            // GUID, identity legacy không tiền tố và tiền tố
+            // backend khác không khớp được identity backend
+            // phát ra lúc open, chặn trước khi đóng stream cũ.
+            if (identity.startsWith("wasapi:"))
+                return !guidSuffixUsable(identity.substring(7));
+            return true;
         };
         // Vòng J/L: tên cfg thô hoặc dài hơn 256 không khớp được
         // tên endpoint đã vệ sinh kẹp 256 (fallback ngắn hơn) lúc
@@ -1752,7 +1942,8 @@ private:
                 || hasUnicodeSpaceChar(name)
                 || hasControlChar(name)
                 || hasExtraFormatChar(name)
-                || hasOrphanCombiningMark(name);
+                || hasFullwidthChar(name)
+                || hasOrphanAnyCombiningMark(name);
         };
         if (badName(cfg.input.name) || badName(cfg.output.name))
             return U("WASAPI tên thiết bị thu/phát không hợp lệ ")
@@ -1763,7 +1954,8 @@ private:
         auto badNote = [](const juce::String& note) {
             return note.length() > 1024 || hasControlChar(note)
                 || hasExtraFormatChar(note)
-                || hasOrphanCombiningMark(note);
+                || hasFullwidthChar(note)
+                || hasOrphanAnyCombiningMark(note);
         };
         if (badNote(cfg.input.note) || badNote(cfg.output.note))
             return U("WASAPI ghi chú thiết bị thu/phát không hợp lệ ")

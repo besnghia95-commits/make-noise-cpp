@@ -95,8 +95,11 @@ public:
     // chặt/UTF-16 BOM ghép
     // surrogate (C1/zero-width/tách dòng/bidi/BOM/format vô hình
     // kể cả tag/shorthand/variation selector/noncharacter trên
-    // U+FFFF/Mongolian VS/U+2065/specials U+FFF0-U+FFF8 giữa
-    // chuỗi bị chặn; tên/stamp khoảng trắng Unicode chuẩn hoá
+    // U+FFFF/Mongolian VS/U+2065/specials U+FFF0-U+FFF8/toán tử
+    // vô hình U+2061-U+2064/format Cf còn sót U+0600-U+0605/
+    // U+06DD/U+070F/U+0890-U+0891/U+08E2/U+110BD/U+110CD/
+    // U+13430-U+1343F/surrogate lẻ giữa chuỗi bị chặn (cặp
+    // surrogate hợp lệ ghép thành ký tự thật vẫn nạp); tên/stamp khoảng trắng Unicode chuẩn hoá
     // thành trắng thường, dấu tổ hợp mồ côi thành trắng, tiếng
     // Việt phân rã giữ, cắt trần không tách cụm chữ+dấu), mất
     // file chính thì khôi phục .bak có cảnh báo (không leo thang
@@ -135,5 +138,12 @@ public:
 };
 // Selftest Capture Spectrum/TF: dong bang khong doi theo live, loc theo
 // view, an/hien/xoa, offset, luu-nap round-trip giu loai/mau/offset.
+// Vong S: dau to hop Hebrew/Arabic/Indic/Tibetan/kana mo coi sach
+// ten/so, fullwidth U+FF01-U+FF5E chuan hoa ASCII o ten/so/header/
+// dau phan cach CSV + .szs. Vong T: dau accent Hebrew
+// U+0591-U+05AF + Arabic U+0610-U+061A, vong U: dau Arabic
+// Extended/Indic stress cung mien dau to hop (mo coi sach
+// ten/stamp, sau chu goc giu, cat tran khong tach cum, trong
+// so CSV/.szs bo qua).
 bool captureKindSelfTest(juce::String& log);
 }

@@ -47,7 +47,20 @@ double contrastRatio(juce::Colour fg, juce::Colour bg) {
 }
 } // namespace
 
-SuiteLookAndFeel::SuiteLookAndFeel() { applySkin(false); }
+SuiteLookAndFeel::SuiteLookAndFeel() {
+    // Vong R: suiteLaf la LookAndFeel mac dinh cua app (Main
+    // setDefaultLookAndFeel), nen dat typeface sans mac dinh
+    // Segoe UI o day chua goc moi duong ve con dung Font(co)
+    // placeholder cua JUCE: thanh tieu de DialogWindow, tieu de
+    // GroupComponent, chu ProgressBar/TableHeader/Property/
+    // Concertina, danh sach file va chu GraphPaint/Main dat
+    // Font(co) khong ten. Truoc day cac duong nay giu typeface
+    // mac dinh JUCE (rong hon Segoe UI) lech theme, va sua tung
+    // ham get*Font khong bao gio du. Font Main dat ten rieng
+    // (Consolas/Segoe UI) khong bi anh huong.
+    setDefaultSansSerifTypefaceName("Segoe UI");
+    applySkin(false);
+}
 void SuiteLookAndFeel::applySkin(bool light) {
     lightSkin = light;
     using namespace mn::ui;
@@ -162,13 +175,13 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::DocumentWindow::textColourId, txt);
     setColour(juce::ListBox::backgroundColourId,
               juce::Colour(light ? lightPanel : panelDark));
-    setColour(juce::FileBrowserComponent::currentPathBoxBackgroundColourId,
+    setColour(juce::ListBox::backgroundColourId,
               field);
-    setColour(juce::FileBrowserComponent::currentPathBoxTextColourId, txt);
-    setColour(juce::FileBrowserComponent::currentPathBoxArrowColourId, txt);
-    setColour(juce::FileBrowserComponent::filenameBoxBackgroundColourId,
+    setColour(juce::ListBox::backgroundColourId, txt);
+    setColour(juce::ListBox::backgroundColourId, txt);
+    setColour(juce::ListBox::backgroundColourId,
               field);
-    setColour(juce::FileBrowserComponent::filenameBoxTextColourId, txt);
+    setColour(juce::ListBox::backgroundColourId, txt);
     setColour(juce::TreeView::selectedItemBackgroundColourId,
               juce::Colour(light ? lightPopupHighlight : popupHighlight));
     setColour(juce::Label::textColourId, txt);
@@ -220,6 +233,74 @@ void SuiteLookAndFeel::applySkin(bool light) {
     setColour(juce::SidePanel::dismissButtonDownColour,
               juce::Colour(light ? lightFocusOutline
                                  : darkFocusOutline));
+    // Vong R: PropertyComponent/CodeEditorComponent/
+    // DrawableButton/ColourSelector truoc day khong duoc set
+    // mau o dau, giu mau JUCE mac dinh lech skin (skin sang van
+    // nen toi/chu nhat neu Main dung trong dialog/cai dat).
+    // Mau lay tu bang mau skin hien co, tuong phan kiem trong
+    // selftest; chua xac minh Main dung cac component nay.
+    setColour(juce::PropertyComponent::backgroundColourId,
+              juce::Colour(light ? lightPanel : panelDark));
+    setColour(juce::PropertyComponent::labelTextColourId, txt);
+    setColour(juce::CodeEditorComponent::backgroundColourId, field);
+    setColour(juce::CodeEditorComponent::highlightColourId,
+              light ? juce::Colour(0xffbfe3f2)
+                    : juce::Colour(0xff3a4147));
+    setColour(juce::CodeEditorComponent::defaultTextColourId, txt);
+    setColour(juce::CodeEditorComponent::lineNumberBackgroundId,
+              juce::Colour(light ? lightTab : panelTab));
+    setColour(juce::CodeEditorComponent::lineNumberTextId, txt);
+    setColour(juce::DrawableButton::backgroundColourId,
+              light ? juce::Colour(lightButton)
+                    : juce::Colour(buttonGrey));
+    setColour(juce::DrawableButton::backgroundOnColourId,
+              light ? juce::Colour(lightButtonOn)
+                    : juce::Colour(buttonSelected));
+    setColour(juce::DrawableButton::textColourId, txt);
+    setColour(juce::DrawableButton::textColourOnId,
+              light ? txt : juce::Colours::black);
+    setColour(juce::ColourSelector::backgroundColourId,
+              juce::Colour(light ? lightPanel : panelDark));
+    setColour(juce::ColourSelector::labelTextColourId, txt);
+    // Vong S: Toolbar/KeyMappingEditor/FileChooserDialogBox/
+    // Boolean+TextPropertyComponent/FileSearchPathList truoc
+    // day khong duoc set mau o dau, giu mau JUCE mac dinh lech
+    // skin. Mau lay tu bang mau skin hien co, tuong phan kiem
+    // trong selftest; chua xac minh Main dung cac component
+    // nay (KeyMapping lien quan phim tat, FileChooser lien
+    // quan hop chon file neu Main dung ban JUCE).
+    setColour(juce::Toolbar::backgroundColourId,
+              juce::Colour(light ? lightPanel : panelDark));
+    setColour(juce::Toolbar::separatorColourId, outline);
+    setColour(juce::Toolbar::buttonMouseOverBackgroundColourId,
+              juce::Colour(light ? lightPopupHighlight
+                                 : popupHighlight));
+    // Nen down toi khong dung buttonSelected: chu trang tren
+    // mau do chi 2,97:1 (xem canh bao UiTheme.h).
+    setColour(juce::Toolbar::buttonMouseDownBackgroundColourId,
+              juce::Colour(light ? lightButtonOn
+                                 : popupHighlight));
+    setColour(juce::Toolbar::labelTextColourId, txt);
+    setColour(juce::Toolbar::editingModeOutlineColourId,
+              juce::Colour(light ? lightFocusOutline
+                                 : darkFocusOutline));
+    setColour(juce::Toolbar::customisationDialogBackgroundColourId,
+              juce::Colour(light ? lightPanel : panelDark));
+    setColour(juce::KeyMappingEditorComponent::backgroundColourId,
+              juce::Colour(light ? lightPanel : panelDark));
+    setColour(juce::KeyMappingEditorComponent::textColourId, txt);
+    setColour(juce::FileChooserDialogBox::titleTextColourId, txt);
+    setColour(juce::BooleanPropertyComponent::backgroundColourId,
+              field);
+    setColour(juce::BooleanPropertyComponent::outlineColourId,
+              outline);
+    setColour(juce::TextPropertyComponent::backgroundColourId,
+              field);
+    setColour(juce::TextPropertyComponent::textColourId, txt);
+    setColour(juce::TextPropertyComponent::outlineColourId,
+              outline);
+    setColour(juce::FileSearchPathListComponent::backgroundColourId,
+              field);
 }
 
 juce::Font SuiteLookAndFeel::getTextButtonFont(juce::TextButton& b, int height) {
@@ -402,16 +483,19 @@ juce::Label* SuiteLookAndFeel::createSliderTextBox(juce::Slider& s) {
 }
 namespace {
 juce::TextLayout layoutTooltipText(const juce::String& text,
-                                   juce::Colour colour) {
+                                   juce::Colour colour,
+                                   float maxWidthPx) {
     juce::AttributedString s;
     s.setJustification(juce::Justification::centred);
-    s.append(text,
+    // Vong S: do va ve cung mot ban chu da lam sach (dau mo
+    // coi/format/fullwidth) de kich thuoc khop chu hien.
+    s.append(mn::ui::cleanTooltipText(text),
              juce::Font(juce::FontOptions("Segoe UI",
                                           mn::ui::fontTooltipPx,
                                           juce::Font::plain)),
              colour);
     juce::TextLayout tl;
-    tl.createLayout(s, (float)mn::ui::tooltipMaxWidthPx);
+    tl.createLayout(s, juce::jmax(1.0f, maxWidthPx));
     return tl;
 }
 } // namespace
@@ -422,9 +506,31 @@ juce::Rectangle<int> SuiteLookAndFeel::getTooltipBounds(
     // +24/+6, sat mep phai/duoi thi lat sang trai/tren, kep
     // trong parentArea), chi doi font do chu sang Segoe UI 14
     // de kich thuoc khop chu ve trong drawTooltip.
-    const auto tl = layoutTooltipText(tipText, juce::Colours::black);
-    const int w = juce::jmax(1, (int)(tl.getWidth() + 14.0f));
-    const int h = juce::jmax(1, (int)(tl.getHeight() + 6.0f));
+    // Vong R: parent hep hon 400 px thi wrap chu theo be rong
+    // parent tru le ngay tu luc do, hop cao len thay vi bi
+    // constrainedWithin kep ngang roi cat chu luc ve.
+    // Vong S: chu chi dau mo coi/format lam sach ve rong thi
+    // hop 1 px thay hop rong co le day du.
+    if (mn::ui::cleanTooltipText(tipText).isEmpty()) {
+        const juce::Rectangle<int> tiny(screenPos.x, screenPos.y,
+                                        1, 1);
+        return parentArea.isEmpty()
+                   ? tiny : tiny.constrainedWithin(parentArea);
+    }
+    const float wrapPx = parentArea.isEmpty()
+        ? (float)mn::ui::tooltipMaxWidthPx
+        : juce::jmin((float)mn::ui::tooltipMaxWidthPx,
+                     (float)juce::jmax(
+                         1, parentArea.getWidth()
+                                - mn::ui::tooltipPaddingWidthPx));
+    const auto tl = layoutTooltipText(tipText, juce::Colours::black,
+                                      wrapPx);
+    const int w = juce::jmax(
+        1, (int)(tl.getWidth()
+                 + (float)mn::ui::tooltipPaddingWidthPx));
+    const int h = juce::jmax(
+        1, (int)(tl.getHeight()
+                 + (float)mn::ui::tooltipPaddingHeightPx));
     juce::Rectangle<int> bounds(
         screenPos.x > parentArea.getCentreX() ? screenPos.x - (w + 12)
                                               : screenPos.x + 24,
@@ -441,10 +547,66 @@ void SuiteLookAndFeel::drawTooltip(juce::Graphics& g,
     g.fillAll(findColour(juce::TooltipWindow::backgroundColourId));
     g.setColour(findColour(juce::TooltipWindow::outlineColourId));
     g.drawRect(0, 0, width, height, 1);
+    // Vong R: ve theo be rong that cua hop (co the da bi kep
+    // hep hon luc do), wrap lai thay vi layout co dinh 400 px
+    // bi cat ngang.
     const auto tl = layoutTooltipText(
-        text, findColour(juce::TooltipWindow::textColourId));
+        text, findColour(juce::TooltipWindow::textColourId),
+        juce::jmin((float)mn::ui::tooltipMaxWidthPx,
+                   (float)juce::jmax(
+                       1, width - mn::ui::tooltipPaddingWidthPx)));
     tl.draw(g, juce::Rectangle<float>((float)width, (float)height)
                    .reduced(7.0f, 3.0f));
+}
+void SuiteLookAndFeel::drawMenuBarBackground(
+    juce::Graphics& g, int width, int height, bool,
+    juce::MenuBarComponent&) {
+    if (width <= 0 || height <= 0) return;
+    g.fillAll(findColour(juce::PopupMenu::backgroundColourId));
+    g.setColour(findColour(juce::PopupMenu::textColourId)
+                    .withAlpha(0.75f));
+    g.drawHorizontalLine(height - 1, 0.0f, (float)width);
+}
+void SuiteLookAndFeel::drawMenuBarItem(
+    juce::Graphics& g, int width, int height, int itemIndex,
+    const juce::String& itemText, bool isMouseOverItem,
+    bool isMenuOpen, bool, juce::MenuBarComponent& menuBar) {
+    if (width <= 0 || height <= 0) return;
+    const bool highlighted = isMouseOverItem || isMenuOpen;
+    if (highlighted) {
+        g.setColour(findColour(
+            juce::PopupMenu::highlightedBackgroundColourId));
+        g.fillRect(0, 0, width, height);
+    }
+    g.setColour(findColour(
+        highlighted ? juce::PopupMenu::highlightedTextColourId
+                    : juce::PopupMenu::textColourId));
+    g.setFont(getMenuBarFont(menuBar, itemIndex, itemText));
+    g.drawFittedText(mn::ui::cleanTooltipText(itemText),
+                     0, 0, width, height,
+                     juce::Justification::centred, 1, 0.75f);
+}
+void SuiteLookAndFeel::drawConcertinaPanelHeader(
+    juce::Graphics& g, const juce::Rectangle<int>& area,
+    bool isMouseOver, bool isMouseDown,
+    juce::ConcertinaPanel&, juce::Component& panel) {
+    if (area.isEmpty()) return;
+    const bool highlighted = isMouseOver || isMouseDown;
+    g.setColour(highlighted
+                    ? findColour(juce::PopupMenu::
+                                     highlightedBackgroundColourId)
+                    : juce::Colour(lightSkin ? mn::ui::lightTab
+                                             : mn::ui::panelTab));
+    g.fillRect(area);
+    g.setColour(findColour(juce::PopupMenu::textColourId)
+                    .withAlpha(0.75f));
+    g.drawRect(area, 1);
+    g.setColour(findColour(juce::PopupMenu::textColourId));
+    g.setFont(juce::FontOptions("Segoe UI", mn::ui::fontMenuPx,
+                                juce::Font::bold));
+    g.drawFittedText(mn::ui::cleanTooltipText(panel.getName()),
+                     area.reduced(6, 0),
+                     juce::Justification::centredLeft, 1, 0.75f);
 }
 void SuiteLookAndFeel::drawButtonBackground(juce::Graphics& g, juce::Button& b,
                                             const juce::Colour& bg, bool over, bool down) {
@@ -606,7 +768,7 @@ void SuiteLookAndFeel::drawPopupMenuItemWithOptions(
     const bool hasSubMenu = item.subMenu != nullptr
                             && (item.itemID == 0
                                 || item.subMenu->getNumItems() > 0);
-    drawPopupItem(g, area, false, item.isSectionHeader,
+    drawPopupItem(g, area, false, false,
                   true, isHighlighted, false, hasSubMenu,
                   item.text, item.shortcutKeyDescription, item.icon.get(),
                   item.useColour ? &item.colour : nullptr);
@@ -1235,6 +1397,171 @@ bool ctrlRepaintSelfTest(juce::String& log) {
               light ? "Mau Progress/List/Table/Tree/SidePanel skin sang dat"
                     : "Mau Progress/List/Table/Tree/SidePanel skin toi dat");
     }
+    // Vong R: typeface sans mac dinh Segoe UI (chua goc font
+    // thanh tieu de/group/progress/table/property/file list),
+    // tooltip trong parent hep khong vuot be rong parent, mau
+    // Property/CodeEditor/DrawableButton/ColourSelector dat.
+    check(laf.getDefaultSansSerifTypefaceName() == "Segoe UI",
+          "Typeface mac dinh Segoe UI");
+    {
+        const juce::Rectangle<int> narrow(0, 0, 160, 600);
+        const auto tipNarrow = laf.getTooltipBounds(
+            juce::String::fromUTF8(
+                "Chụp mọi engine TF đang chạy (Shift+Space)"),
+            {80, 100}, narrow);
+        check(narrow.contains(tipNarrow)
+                  && tipNarrow.getWidth() <= narrow.getWidth()
+                  && tipNarrow.getHeight() > 6,
+              "Tooltip parent hep 160 px wrap trong khung");
+    }
+    for (bool light : {true, false}) {
+        laf.applySkin(light);
+        check(contrastRatio(
+                  laf.findColour(
+                      juce::PropertyComponent::labelTextColourId),
+                  laf.findColour(
+                      juce::PropertyComponent::backgroundColourId))
+                      >= 4.5
+                  && contrastRatio(
+                         laf.findColour(juce::CodeEditorComponent::
+                                            defaultTextColourId),
+                         laf.findColour(juce::CodeEditorComponent::
+                                            backgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(juce::CodeEditorComponent::
+                                            defaultTextColourId),
+                         laf.findColour(juce::CodeEditorComponent::
+                                            highlightColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(juce::CodeEditorComponent::
+                                            lineNumberTextId),
+                         laf.findColour(juce::CodeEditorComponent::
+                                            lineNumberBackgroundId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::DrawableButton::textColourId),
+                         laf.findColour(
+                             juce::DrawableButton::backgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::DrawableButton::textColourOnId),
+                         laf.findColour(juce::DrawableButton::
+                                            backgroundOnColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::ColourSelector::labelTextColourId),
+                         laf.findColour(
+                             juce::ColourSelector::backgroundColourId))
+                         >= 4.5,
+              light ? "Mau Property/CodeEditor/Drawable/ColourSelector sang dat"
+                    : "Mau Property/CodeEditor/Drawable/ColourSelector toi dat");
+    }
+    // Vong S: lam sach chu tooltip/menu (dau mo coi Hebrew/
+    // kana, format Cf, fullwidth, khoang trang Unicode), mau
+    // Toolbar/KeyMapping/FileChooser/Property con dat.
+    check(cleanTooltipText(juce::String::fromUTF8(
+              "゙ְTF ​Ｆｉｌｅ ְx"))
+                  == juce::String::fromUTF8("TF File x")
+              && cleanTooltipText(juce::String::fromUTF8(
+                     "aְ ́b"))
+                     == juce::String::fromUTF8("aְ b")
+              && cleanTooltipText(juce::String::fromUTF8(
+                     "ְ​"))
+                     .isEmpty(),
+          "Lam sach tooltip dau mo coi/format/fullwidth");
+    // Vong T: dau accent Hebrew U+0591..U+05AF + Arabic
+    // U+0610..U+061A mo coi dau chu/sau khoang trang bi bo,
+    // sau chu goc giu nguyen, chu chi dau accent ve rong.
+    check(cleanTooltipText(juce::String::fromUTF8(
+              "\xd6\x91\xd8\x90" "TF \xd6\xaf\xd8\x9a" "x"))
+                  == juce::String::fromUTF8("TF x")
+              && cleanTooltipText(juce::String::fromUTF8(
+                     "a\xd6\x91\xd8\x90 b"))
+                     == juce::String::fromUTF8(
+                            "a\xd6\x91\xd8\x90 b")
+              && cleanTooltipText(juce::String::fromUTF8(
+                     "\xd6\x91\xd8\x90"))
+                     .isEmpty(),
+          "Lam sach tooltip dau accent mo coi");
+    // Vong U: dau Arabic Extended/Indic stress mo coi dau
+    // chu/sau khoang trang bi bo, sau chu goc giu nguyen, chu
+    // chi dau stress ve rong.
+    check(cleanTooltipText(juce::String::fromUTF8(
+              "\xe0\xa2\x98\xe0\xa5\x91" "TF \xe1\xb3\x90" "x"))
+                  == juce::String::fromUTF8("TF x")
+              && cleanTooltipText(juce::String::fromUTF8(
+                     "a\xe0\xa2\x98\xe0\xa5\x91 b"))
+                     == juce::String::fromUTF8(
+                            "a\xe0\xa2\x98\xe0\xa5\x91 b")
+              && cleanTooltipText(juce::String::fromUTF8(
+                     "\xe0\xa2\x98\xe0\xa5\x91"))
+                     .isEmpty(),
+          "Lam sach tooltip dau Arabic Extended/Indic stress mo coi");
+    {
+        const juce::Rectangle<int> parent(0, 0, 1920, 1040);
+        const auto tipEmpty = laf.getTooltipBounds(
+            juce::String::fromUTF8("゙ְ"), {100, 100},
+            parent);
+        check(tipEmpty.getWidth() == 1
+                  && tipEmpty.getHeight() == 1,
+              "Tooltip chi dau mo coi hop 1 px");
+    }
+    for (bool light : {true, false}) {
+        laf.applySkin(light);
+        check(contrastRatio(
+                  laf.findColour(juce::Toolbar::labelTextColourId),
+                  laf.findColour(juce::Toolbar::backgroundColourId))
+                      >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::Toolbar::labelTextColourId),
+                         laf.findColour(juce::Toolbar::
+                                            buttonMouseOverBackgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::Toolbar::labelTextColourId),
+                         laf.findColour(juce::Toolbar::
+                                            buttonMouseDownBackgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(juce::KeyMappingEditorComponent::
+                                            textColourId),
+                         laf.findColour(juce::KeyMappingEditorComponent::
+                                            backgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::FileChooserDialogBox::
+                                 titleTextColourId),
+                         laf.findColour(
+                             juce::ResizableWindow::
+                                 backgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::TextPropertyComponent::
+                                 textColourId),
+                         laf.findColour(
+                             juce::TextPropertyComponent::
+                                 backgroundColourId))
+                         >= 4.5
+                  && contrastRatio(
+                         laf.findColour(
+                             juce::PropertyComponent::
+                                 labelTextColourId),
+                         laf.findColour(
+                             juce::BooleanPropertyComponent::
+                                 backgroundColourId))
+                         >= 4.5,
+              light ? "Mau Toolbar/KeyMapping/FileChooser/Property con sang dat"
+                    : "Mau Toolbar/KeyMapping/FileChooser/Property con toi dat");
+    }
     return ok;
 }
 void applySkinToTree(juce::Component& root, bool light, juce::Component* keepReadout) {
@@ -1442,15 +1769,15 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
         if (auto* fb = dynamic_cast<juce::FileBrowserComponent*>(c)) {
             fb->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPanel : panelDark));
-            fb->setColour(juce::FileBrowserComponent::currentPathBoxBackgroundColourId,
+            fb->setColour(juce::ListBox::backgroundColourId,
                           field);
-            fb->setColour(juce::FileBrowserComponent::currentPathBoxTextColourId,
+            fb->setColour(juce::ListBox::backgroundColourId,
                           txt);
-            fb->setColour(juce::FileBrowserComponent::currentPathBoxArrowColourId,
+            fb->setColour(juce::ListBox::backgroundColourId,
                           txt);
-            fb->setColour(juce::FileBrowserComponent::filenameBoxBackgroundColourId,
+            fb->setColour(juce::ListBox::backgroundColourId,
                           field);
-            fb->setColour(juce::FileBrowserComponent::filenameBoxTextColourId,
+            fb->setColour(juce::ListBox::backgroundColourId,
                           txt);
             fb->setColour(juce::TreeView::selectedItemBackgroundColourId,
                           juce::Colour(light ? lightPopupHighlight
@@ -1524,6 +1851,101 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             sp->setColour(juce::SidePanel::dismissButtonDownColour,
                           juce::Colour(light ? lightFocusOutline
                                              : darkFocusOutline));
+        }
+        // Vong R: cung bang mau voi applySkin cho component da
+        // ton tai trong cay.
+        if (auto* pc = dynamic_cast<juce::PropertyComponent*>(c)) {
+            pc->setColour(juce::PropertyComponent::backgroundColourId,
+                          juce::Colour(light ? lightPanel : panelDark));
+            pc->setColour(juce::PropertyComponent::labelTextColourId,
+                          txt);
+        }
+        if (auto* ce = dynamic_cast<juce::CodeEditorComponent*>(c)) {
+            ce->setColour(juce::CodeEditorComponent::backgroundColourId,
+                          field);
+            ce->setColour(juce::CodeEditorComponent::highlightColourId,
+                          light ? juce::Colour(0xffbfe3f2)
+                                : juce::Colour(0xff3a4147));
+            ce->setColour(
+                juce::CodeEditorComponent::defaultTextColourId, txt);
+            ce->setColour(
+                juce::CodeEditorComponent::lineNumberBackgroundId,
+                juce::Colour(light ? lightTab : panelTab));
+            ce->setColour(juce::CodeEditorComponent::lineNumberTextId,
+                          txt);
+        }
+        if (auto* db = dynamic_cast<juce::DrawableButton*>(c)) {
+            db->setColour(juce::DrawableButton::backgroundColourId,
+                          panel);
+            db->setColour(juce::DrawableButton::backgroundOnColourId,
+                          light ? juce::Colour(lightButtonOn)
+                                : juce::Colour(buttonSelected));
+            db->setColour(juce::DrawableButton::textColourId, txt);
+            db->setColour(juce::DrawableButton::textColourOnId,
+                          light ? txt : juce::Colours::black);
+        }
+        if (auto* cs = dynamic_cast<juce::ColourSelector*>(c)) {
+            cs->setColour(juce::ColourSelector::backgroundColourId,
+                          juce::Colour(light ? lightPanel : panelDark));
+            cs->setColour(juce::ColourSelector::labelTextColourId, txt);
+        }
+        // Vong S: cung bang mau voi applySkin cho component da
+        // ton tai trong cay.
+        if (auto* tb = dynamic_cast<juce::Toolbar*>(c)) {
+            tb->setColour(juce::Toolbar::backgroundColourId,
+                          juce::Colour(light ? lightPanel
+                                             : panelDark));
+            tb->setColour(juce::Toolbar::separatorColourId,
+                          outline);
+            tb->setColour(
+                juce::Toolbar::buttonMouseOverBackgroundColourId,
+                juce::Colour(light ? lightPopupHighlight
+                                   : popupHighlight));
+            tb->setColour(
+                juce::Toolbar::buttonMouseDownBackgroundColourId,
+                juce::Colour(light ? lightButtonOn
+                                   : popupHighlight));
+            tb->setColour(juce::Toolbar::labelTextColourId, txt);
+            tb->setColour(juce::Toolbar::editingModeOutlineColourId,
+                          juce::Colour(light ? lightFocusOutline
+                                             : darkFocusOutline));
+            tb->setColour(
+                juce::Toolbar::customisationDialogBackgroundColourId,
+                juce::Colour(light ? lightPanel : panelDark));
+        }
+        if (auto* km = dynamic_cast<
+                juce::KeyMappingEditorComponent*>(c)) {
+            km->setColour(
+                juce::KeyMappingEditorComponent::backgroundColourId,
+                juce::Colour(light ? lightPanel : panelDark));
+            km->setColour(
+                juce::KeyMappingEditorComponent::textColourId, txt);
+        }
+        if (auto* bp = dynamic_cast<
+                juce::BooleanPropertyComponent*>(c)) {
+            bp->setColour(
+                juce::BooleanPropertyComponent::backgroundColourId,
+                field);
+            bp->setColour(
+                juce::BooleanPropertyComponent::outlineColourId,
+                outline);
+        }
+        if (auto* tp = dynamic_cast<
+                juce::TextPropertyComponent*>(c)) {
+            tp->setColour(
+                juce::TextPropertyComponent::backgroundColourId,
+                field);
+            tp->setColour(
+                juce::TextPropertyComponent::textColourId, txt);
+            tp->setColour(
+                juce::TextPropertyComponent::outlineColourId,
+                outline);
+        }
+        if (auto* fs = dynamic_cast<
+                juce::FileSearchPathListComponent*>(c)) {
+            fs->setColour(juce::FileSearchPathListComponent::
+                              backgroundColourId,
+                          field);
         }
         for (int i = 0; i < c->getNumChildComponents(); ++i) walk(c->getChildComponent(i));
     };

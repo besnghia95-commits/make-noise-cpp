@@ -76,6 +76,35 @@
 // (precomposed trung decomposed), tran quet tmp/corrupt chi dem
 // file cua minh khong bi file la khop mau rong (* / ? trong ten)
 // an tran.
+// Vong Q: format Cf con sot Menu Q (U+0600..U+0605/U+06DD/U+070F/
+// U+0890..U+0891/U+08E2/U+110BD/U+110CD/U+13430..U+1343F) bi tu
+// choi/bo khoi so legacy, khoa trung ten phan ra de quy chuan
+// Latin/Greek/Cyrillic, JSON trung khoa/escape hong/NUL/surrogate
+// le bi bao corrupt truoc parse, ban corrupt lon so trung bang
+// streaming va rollback tu ban sao corrupt khi byte goc qua tran
+// doc vao RAM.
+// Vong R: khoa trung ten phan ra chuan toan BMP (1.486 muc gom
+// Arabic/Indic/Tibetan/kana/Hebrew/CJK tuong thich BMP/Ohm/
+// Kelvin/Angstrom) + am tiet Hangul phan ra thuat toan thanh jamo
+// (dong bo Menu R), dau Hebrew/Arabic/Indic/Tibetan/kana mo coi
+// bi chan, surrogate le/qua U+10FFFF trong ten/id bi tu choi va
+// bo khoi so legacy. Chi con phan ra astral (7 muc CJK tuong
+// thich phan astral) giu nguyen codepoint.
+// Vong S: fullwidth U+FF01..U+FF5E chuan hoa ASCII o khoa trung
+// ten o + khoa/dau bang/gia tri cfg legacy (Driver/id/friendly/
+// Cal), dau accent Hebrew U+0591..U+05AF + Arabic U+0610..U+061A
+// mo coi bi chan va sap xep lop ket hop chuan, dau to hop bo
+// khoi so legacy nhu format vo hinh.
+// Vong T: dau Arabic Extended U+0898..U+089F/U+08CA..U+08FF
+// (tru U+08E2 format) + stress Indic U+0951..U+0954/U+09FE/
+// U+0A51/U+0B55/Vedic/Devanagari Ext mo coi bi chan, sap xep
+// lop ket hop chuan (dau lop 0 khong vuot starter), so legacy
+// bo qua; id/friendly/deviceId fullwidth tho trong snapshot
+// validate truc tiep bi tu choi nhu cfg WASAPI/WinMM S.
+// Vong U: dau nguyen am Indic Mc/Mn lop ket hop 0 (181
+// codepoint khoi Indic + U+1CE1/U+1CF7/U+A8FF) mo coi dau
+// ten/sau khoang trang bi chan, sau chu goc giu nguyen, la
+// starter trong khoa trung ten, so legacy bo qua.
 namespace mn {
 
 class ConfigSnapshotStore {

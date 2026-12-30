@@ -110,9 +110,12 @@ SubMapMetrics optimizeSubMap(SubMapConfig& cfg, int objective);
 juce::String subMapSerialize(const SubMapConfig& cfg);       // preset 6 so thap phan; cfg invalid -> chuoi rong
 // Ghi preset xuong file la viec caller (Main writeAtomicText); parse
 // chiu BOM UTF-8, dau tru/gach noi/khoang trang Unicode, ky tu
-// format vo hinh/variation selector cung mien vong O va dau to
-// hop cung mien AudioTypes vong P khi sua tay/dan (preset chi
-// khoa/so ASCII nen dau to hop khong mang nghia),
+// format vo hinh/variation selector cung mien vong O, dau to
+// hop cung mien AudioTypes vong P + Hebrew/Arabic/Indic/Tibetan/
+// kana vong R + accent Hebrew/Arabic vong S + Arabic Extended/
+// Indic stress vong T, surrogate le CESU/qua U+10FFFF va chu/so/dau
+// fullwidth U+FF01..U+FF5E khi sua tay/dan (preset chi khoa/so
+// ASCII nen cac dang tren khong mang nghia),
 // chan text >64 KB, UTF-8 hong/NUL va hon 16 sub ngay khi nap.
 bool subMapParse(const juce::String& text, SubMapConfig& cfg); // thieu khoa/cat cut -> false, cfg giu nguyen
 // CSV delay 4 thap phan/gain 5 thap phan de buoc tinh chinh

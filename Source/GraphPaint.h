@@ -620,11 +620,16 @@ inline bool fittedLabelFitsFloorPx(int textChars,int availW,float floorPx){
 // Khong doi mau chu/net trace Nguyen da chot.
 inline juce::Colour labelBackdropColour(){
  return juce::Colours::black.withAlpha(0.88f);}
-// Vong Q: mien ky tu lam sach hint/ten legend dong bo AudioTypes
-// P/Q + WASAPI/WinMM P + Menu/Config/Main P: format Mongolian VS,
-// specials, toan tu vo hinh, khoang trang Unicode, tach dong/
-// doan, dau to hop mo coi. cleanLabelText trong .cpp dung chung
-// cac ham nay; tieng Viet phan ra sau chu goc giu nguyen.
+// Vong Q/R/S: mien ky tu lam sach hint/ten legend dong bo
+// AudioTypes P/Q/R/S + WASAPI/WinMM P/Q/R + Menu/Config/Main P/Q/R:
+// format Mongolian VS, specials, toan tu vo hinh, format Cf con
+// sot vong Q (U+0600-0605/06DD/070F/0890-0891/08E2/110BD/
+// 110CD/13430-1343F), surrogate le/qua U+10FFFF, khoang trang
+// Unicode, tach dong/doan, dau to hop mo coi. cleanLabelText
+// trong .cpp dung chung cac ham nay; tieng Viet phan ra sau chu
+// goc giu nguyen. Truoc vong R ky tu Cf con sot bi coi la chu
+// goc: glyph hop trong hint/legend va dau to hop sau no bam vao
+// ky tu vo hinh thay bi bo nhu dau mo coi.
 inline bool labelSpaceCodePoint(std::uint32_t ch){
  return ch==0x09||ch==0x20||ch==0x00a0||ch==0x1680
   ||(ch>=0x2000&&ch<=0x200a)||ch==0x202f||ch==0x205f||ch==0x3000;}
@@ -634,18 +639,58 @@ inline bool labelLineBreakCodePoint(std::uint32_t ch){
 inline bool labelInvisibleCodePoint(std::uint32_t ch){
  if(labelSpaceCodePoint(ch)||labelLineBreakCodePoint(ch))return false;
  return ch<0x20||(ch>=0x7f&&ch<=0x9f)||ch==0x00ad||ch==0x034f
-  ||ch==0x061c||ch==0x115f||ch==0x1160||ch==0x17b4||ch==0x17b5
+  ||(ch>=0x0600&&ch<=0x0605)||ch==0x061c||ch==0x06dd||ch==0x070f
+  ||ch==0x0890||ch==0x0891||ch==0x08e2
+  ||ch==0x115f||ch==0x1160||ch==0x17b4||ch==0x17b5
   ||(ch>=0x180b&&ch<=0x180d)||ch==0x180f
   ||(ch>=0x200b&&ch<=0x200f)||(ch>=0x202a&&ch<=0x202e)
   ||(ch>=0x2060&&ch<=0x206f)||ch==0x3164
   ||(ch>=0xfe00&&ch<=0xfe0f)||ch==0xfeff||ch==0xffa0
+  ||(ch>=0xd800&&ch<=0xdfff)||ch>0x10ffff
   ||(ch>=0xfff0&&ch<=0xfffc)||(ch>=0xfdd0&&ch<=0xfdef)
-  ||(ch&0xfffe)==0xfffe||ch==0xe0001
+  ||(ch&0xfffe)==0xfffe||ch==0x110bd||ch==0x110cd
+  ||(ch>=0x13430&&ch<=0x1343f)||ch==0xe0001
   ||(ch>=0xe0020&&ch<=0xe007f)||(ch>=0xe0100&&ch<=0xe01ef);}
 inline bool labelCombiningCodePoint(std::uint32_t ch){
  return (ch>=0x0300&&ch<=0x036f)||(ch>=0x0483&&ch<=0x0489)
+  // Vong S: dau Hebrew/Arabic/Indic/Tibetan/kana dong bo
+  // isCombiningMarkChar AudioTypes S + Config/Stage7/Main/
+  // WASAPI/WinMM R (GraphPaint R chua gom): mo coi dau hint/
+  // ten legend/sau khoang trang bi bo nhu dau Latin, sau chu
+  // goc giu nguyen, hint chi cac dau nay ve rong dung du phong.
+  // Vong T: dau accent Hebrew U+0591..U+05AF + Arabic
+  // U+0610..U+061A (no vong R/S, dong bo isCombiningMarkChar
+  // AudioTypes T + Config/Stage7/Main/WASAPI/WinMM S) cung
+  // mien: mo coi dau hint/ten legend/sau khoang trang bi bo,
+  // sau chu goc giu nguyen, hint chi cac dau nay ve rong dung
+  // du phong TF.
+  // Vong U: dau Arabic Extended-B U+0898..U+089F/Extended-A
+  // U+08CA..U+08E1/U+08E3..U+08FF + Indic stress/Vedic/
+  // Devanagari Ext (tru U+1CE1 Mc) dong bo isCombiningMarkChar
+  // AudioTypes U cung mien.
+  ||(ch>=0x0591&&ch<=0x05af)||(ch>=0x0610&&ch<=0x061a)
+  ||(ch>=0x0898&&ch<=0x089f)||(ch>=0x08ca&&ch<=0x08e1)
+  ||(ch>=0x08e3&&ch<=0x08ff)
+  ||(ch>=0x0951&&ch<=0x0954)||ch==0x09fe||ch==0x0a51||ch==0x0b55
+  ||(ch>=0x1cd0&&ch<=0x1cd2)||(ch>=0x1cd4&&ch<=0x1ce0)
+  ||(ch>=0x1ce2&&ch<=0x1ce8)||ch==0x1ced||ch==0x1cf4
+  ||(ch>=0x1cf8&&ch<=0x1cf9)||(ch>=0xa8e0&&ch<=0xa8f1)
+  ||(ch>=0x05b0&&ch<=0x05bd)||ch==0x05bf
+  ||(ch>=0x05c1&&ch<=0x05c2)||(ch>=0x05c4&&ch<=0x05c7)
+  ||(ch>=0x064b&&ch<=0x065f)||ch==0x0670
+  ||(ch>=0x06d6&&ch<=0x06dc)||(ch>=0x06df&&ch<=0x06e4)
+  ||(ch>=0x06e7&&ch<=0x06e8)||(ch>=0x06ea&&ch<=0x06ed)
+  ||ch==0x093c||ch==0x09bc||ch==0x0a3c||ch==0x0b3c
+  ||ch==0x0c56||ch==0x0dca
+  ||(ch>=0x0f71&&ch<=0x0f84)||ch==0x3099||ch==0x309a
   ||(ch>=0x1ab0&&ch<=0x1aff)||(ch>=0x1dc0&&ch<=0x1dff)
   ||(ch>=0x20d0&&ch<=0x20ff)||(ch>=0xfe20&&ch<=0xfe2f);}
+// Vong S: chu/so/dau fullwidth U+FF01..U+FF5E dan tu web chuan
+// hoa ve ASCII dong bo Stage7/Main/Stage5 S truoc khi do glyph/
+// cat legend (glyph fullwidth rong gap doi lam hint/legend bi
+// an/cat oan); ngoai mien giu nguyen codepoint.
+inline std::uint32_t labelNormalisedCodePoint(std::uint32_t ch){
+ return (ch>=0xff01&&ch<=0xff5e)?ch-0xfee0:ch;}
 
 // Sanitize ban sao state truoc khi ve (B-M13): moi truong so ngoai
 // mien/NaN/Inf ve mac dinh an toan, loai khung theo dung slot, so

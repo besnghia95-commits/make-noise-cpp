@@ -89,12 +89,22 @@ inline bool parseGenLevelDb(const juce::String& text,double& out){
  // vong Q, cung mien WASAPI/WinMM/AudioTypes) va ky tu
  // format vo hinh (them object replacement/noncharacter/tag
  // chua gan, Mongolian VS/specials, dau to hop mo coi/sau so
- // gom U+0483..U+0489 dong bo AudioTypes vong Q)
+ // gom U+0483..U+0489, format Cf con sot vong Q/R va
+ // surrogate le/qua U+10FFFF dong bo AudioTypes vong R;
+ // vong S them dau to hop Hebrew/Arabic/Indic/Tibetan/kana
+ // dong bo isCombiningMarkChar AudioTypes S va chu/so/dau
+ // fullwidth U+FF01..U+FF5E dan tu web dong bo Stage7/Main R;
+ // vong T them dau accent Hebrew U+0591..U+05AF + Arabic
+ // U+0610..U+061A dong bo isCombiningMarkChar AudioTypes T;
+ // vong U them dau Arabic Extended-B U+0898..U+089F/Extended-A
+ // U+08CA..U+08E1/U+08E3..U+08FF + Indic stress/Vedic/
+ // Devanagari Ext dong bo isCombiningMarkChar AudioTypes U)
  // truoc day bi tu choi du muc doc ro rang. Chuan hoa ve
  // ASCII/bo format truoc khi parse, van chan ky tu la.
  juce::String clean;
  for(int k=0;k<text.length();++k){juce::juce_wchar c=text[k];
-  if(c==0x2212||(c>=0x2010&&c<=0x2015))clean+="-";
+  if(c>=0xFF01&&c<=0xFF5E)clean+=juce::String::charToString(c-0xFEE0);
+  else if(c==0x2212||(c>=0x2010&&c<=0x2015))clean+="-";
   else if(c==0x00A0||c==0x1680||(c>=0x2000&&c<=0x200A)
    ||c==0x2028||c==0x2029
    ||c==0x202F||c==0x205F||c==0x3000)clean+=" ";
@@ -104,12 +114,31 @@ inline bool parseGenLevelDb(const juce::String& text,double& out){
    ||(c>=0x2060&&c<=0x206F)||c==0x2800||c==0x3164
    ||(c>=0x180B&&c<=0x180D)||c==0x180F
    ||(c>=0x0300&&c<=0x036F)||(c>=0x0483&&c<=0x0489)
+   ||(c>=0x0591&&c<=0x05AF)||(c>=0x0610&&c<=0x061A)
+   ||(c>=0x0898&&c<=0x089F)||(c>=0x08CA&&c<=0x08E1)
+   ||(c>=0x08E3&&c<=0x08FF)
+   ||(c>=0x0951&&c<=0x0954)||c==0x09FE||c==0x0A51||c==0x0B55
+   ||(c>=0x1CD0&&c<=0x1CD2)||(c>=0x1CD4&&c<=0x1CE0)
+   ||(c>=0x1CE2&&c<=0x1CE8)||c==0x1CED||c==0x1CF4
+   ||(c>=0x1CF8&&c<=0x1CF9)||(c>=0xA8E0&&c<=0xA8F1)
+   ||(c>=0x05B0&&c<=0x05BD)||c==0x05BF
+   ||(c>=0x05C1&&c<=0x05C2)||(c>=0x05C4&&c<=0x05C7)
+   ||(c>=0x064B&&c<=0x065F)||c==0x0670
+   ||(c>=0x06D6&&c<=0x06DC)||(c>=0x06DF&&c<=0x06E4)
+   ||(c>=0x06E7&&c<=0x06E8)||(c>=0x06EA&&c<=0x06ED)
+   ||c==0x093C||c==0x09BC||c==0x0A3C||c==0x0B3C
+   ||c==0x0C56||c==0x0DCA
+   ||(c>=0x0F71&&c<=0x0F84)||c==0x3099||c==0x309A
    ||(c>=0x1AB0&&c<=0x1AFF)
    ||(c>=0x1DC0&&c<=0x1DFF)||(c>=0x20D0&&c<=0x20FF)
    ||(c>=0xFE00&&c<=0xFE0F)||(c>=0xFE20&&c<=0xFE2F)
    ||c==0xFEFF||c==0xFFA0||c==0xFFFC
    ||(c>=0xFFF0&&c<=0xFFFB)||(c>=0xFDD0&&c<=0xFDEF)
    ||(c&0xFFFE)==0xFFFE
+   ||(c>=0x0600&&c<=0x0605)||c==0x06DD||c==0x070F
+   ||(c>=0x0890&&c<=0x0891)||c==0x08E2
+   ||c==0x110BD||c==0x110CD||(c>=0x13430&&c<=0x1343F)
+   ||(c>=0xD800&&c<=0xDFFF)||c>0x10FFFF
    ||(c>=0x1BCA0&&c<=0x1BCA3)||(c>=0x1D173&&c<=0x1D17A)
    ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF)
    ||(c>=0xE0100&&c<=0xE01EF))continue;

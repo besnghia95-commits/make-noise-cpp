@@ -13,13 +13,17 @@
 #include "TFEngine.h"
 #include "LiveIR.h"
 namespace mn {
+// Vong S: fixture identity GUID exact AudioTypes S, cleanText
+// dau to hop Hebrew/Arabic/Indic/Tibetan/kana + fullwidth.
+// Vong T: cleanText dau accent Hebrew/Arabic AudioTypes T.
+// Vong U: cleanText dau Arabic Extended/Indic stress AudioTypes U.
 // Tran mau vao truoc meter/ring/FFT/TF/analyzer/ghi Sweep: float
 // ASIO/WASAPI co the vuot 1.0 hop le (headroom), nhung mau huu han
 // cuc lon (1e30, driver loi) qua sanitizeSample (chi NaN/inf->0)
 // se lam tran FFT float, EMA TF/Spectrum hong vinh vien va RMS
 // meter vo nghia. Kep +/-4 (+12 dBFS) giu headroom that, chan
 // huge-finite; NaN/inf thanh 0 nhu sanitizeSample.
-// kMaxInputSample/clampInputSample: dinh nghia duy nhat o AudioTypes.h.
+// kMaxInputSample/clampInputSample: dinh nghia duy nhat o AudioTypes.h
 inline bool inputSampleBad(float v){
  return !std::isfinite(v)||std::abs(v)>kMaxInputSample;}
 class AudioEngine{
@@ -197,7 +201,12 @@ public:
   double sr=config.sampleRate;recSampleRate=sr;
   // Chi ghi khi engine dang chay that va thiet bi chua mat: ghi
   // truoc Run/Play-before-Run khong tao ban ghi stale ngay tu dau.
-  if(!streamRunning.load()||deviceLost()
+  // Callback dung qua nguong meterStale (rut USB/treo driver ma
+  // backend chua bao lost) cung khong bat dau ghi (vong Q, nhu
+  // tfUsable vong P/scope vong O): streamRunning con true khong
+  // chung minh con mau Mea/Ref de ghi. Chua co callback nao cua
+  // luot chay (last/start deu 0) meterStale=false nhu cu.
+  if(!streamRunning.load()||deviceLost()||meterStale()
    ||!std::isfinite(sr)||sr<8000||sr>384000||recMeaCh<0||recMeaCh>7||recRefCh<0||recRefCh>7||recMeaCh.load()==recRefCh.load()||recMeaCh>=actualInputChannels.load()||recRefCh>=actualInputChannels.load()
    ||!(channelPresentMask.load()>>recMeaCh&1)||!(channelPresentMask.load()>>recRefCh&1)
    ||!(inUseMask.load()>>recMeaCh&1)||!(inUseMask.load()>>recRefCh&1)){recording=false;recCount=0;recPlayStarted=false;return false;}
@@ -373,6 +382,8 @@ public:
  uint64_t backendXruns() const {refreshBackendCounters();
   expireStaleMeterLevels();
   return backendXrunsCached.load(std::memory_order_acquire);}
+ // Callback dung qua nguong meterStale: analyzeLoopback (sync
+ // va async) chan, khong tra valid tren du lieu dong bang (R).
  LoopbackResult analyzeLoopback();
  // Phan tich tren thread rieng an toan vong doi: thread giu
  // shared_ptr analyzer + khoa + generation, khong cham this sau
@@ -412,10 +423,15 @@ public:
  // Spectrum chi live khi dang chay that, da co callback, thiet bi
  // chua mat, engine dang khai, specChan co mat that + tick Use.
  // Bo tick/vuot kenh/Stop/rut USB: frame dong bang khong con valid
- // cho chong hu/SPL (giong tfUsable).
+ // cho chong hu/SPL (giong tfUsable). Callback dung qua nguong
+ // meterStale cung khong live (vong Q): spectrum()/feedbackSpectrum()
+ // da chan bang spectrumFresh 600ms, nhung spectrumLive() mot
+ // minh (UI/caller khac) khong duoc bao live khi callback da dung
+ // qua nguong het han chung meter/polarity/scope/TF.
  bool spectrumLive(int idx=0) const{
    int i=idx&3; int ch=tfSettings[i].specChan;
    return i<specActive.load()&&streamRunning.load()&&seenCallback.load()
+     &&!meterStale()
      &&!(backend&&backend->deviceLost())
      &&ch>=0&&ch<=7&&ch<actualInputChannels.load()
      &&(channelPresentMask.load()>>ch&1)

@@ -87,7 +87,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
    return juce::GlyphArrangement::getStringWidth(
      juce::Font(juce::FontOptions("Segoe UI",fs,
        bold?juce::Font::bold:juce::Font::plain)),text)<=maxW;};
-  // Vong P/Q: hint/ten legend tu Main/Capture co the chua ky tu
+  // Vong P/Q/R: hint/ten legend tu Main/Capture co the chua ky tu
   // dieu khien/dinh dang vo hinh, khoang trang Unicode khong ngat
   // hoac dau to hop mo coi: glyph do mot dang, drawText wrap mot
   // dang khac lam cat dong cuoi/ten, ten " Line" gia mao "Line".
@@ -96,14 +96,21 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
   // trim dau/cuoi dong), tach dong/doan thanh xuong dong (toi da
   // 1 dong trong), format/toan tu vo hinh bo, dau to hop mo coi
   // dau chuoi/sau khoang trang bo, tieng Viet phan ra sau chu
-  // goc giu nguyen. Hint chi gom ky tu vo hinh ve rong de noi
+  // goc giu nguyen; format Cf con sot/surrogate le vong R cung
+  // bo nhu format vo hinh, khong lam chu goc cho dau to hop.
+  // Vong S: dau Hebrew/Arabic/Indic/Tibetan/kana mo coi cung
+  // bo, fullwidth U+FF01..U+FF5E chuan hoa ve ASCII truoc khi
+  // do glyph/cat legend.
+  // Hint chi gom ky tu vo hinh ve rong de noi
   // goi dung cau du phong/an nen, khong ve hop trong.
   auto cleanLabelText=[&](const juce::String& text){
    juce::String out;auto p=text.getCharPointer();
    bool hasBase=false,pendingSpace=false,lastWasCR=false;
    int pendingBreaks=0;
-   while(!p.isEmpty()){const auto ch=p.getAndAdvance();
-    const std::uint32_t cp=(std::uint32_t)ch;
+   while(!p.isEmpty()){const auto rawCh=p.getAndAdvance();
+    const std::uint32_t cp=labelNormalisedCodePoint(
+     (std::uint32_t)rawCh);
+    const auto ch=(juce::juce_wchar)cp;
     if(labelLineBreakCodePoint(cp)){
      if(!(ch=='\n'&&lastWasCR)&&out.isNotEmpty())
       pendingBreaks=juce::jmin(2,pendingBreaks+1);
@@ -2429,9 +2436,58 @@ bool graphPaintPerfSelfTest(juce::String& log) {
          &&tfColourContrastRatio(gridMinorQ,juce::Colours::black)
             <tfColourContrastRatio(gridMajorQ,juce::Colours::black)
          &&gridMajorQ==juce::Colour(0xff59636c);
-        bool b13=tinyOk&&sanOk&&alphaOk&&fOk&&gOk&&hOk&&iOk&&jOk&&kOk&&lOk&&mOk&&nOk&&oOk&&pOk&&qOk;
+        // Vong R: format Cf con sot + surrogate le vao mien vo
+        // hinh hint/legend dong bo AudioTypes R/WASAPI-WinMM Q.
+        bool rOk=labelInvisibleCodePoint(0x0600)&&labelInvisibleCodePoint(0x0605)
+         &&labelInvisibleCodePoint(0x06dd)&&labelInvisibleCodePoint(0x070f)
+         &&labelInvisibleCodePoint(0x0890)&&labelInvisibleCodePoint(0x08e2)
+         &&labelInvisibleCodePoint(0x110bd)&&labelInvisibleCodePoint(0x110cd)
+         &&labelInvisibleCodePoint(0x13430)&&labelInvisibleCodePoint(0x1343f)
+         &&labelInvisibleCodePoint(0xd800)&&labelInvisibleCodePoint(0xdfff)
+         &&labelInvisibleCodePoint(0x110000)
+         &&!labelInvisibleCodePoint(0x0606)&&!labelInvisibleCodePoint(0x13440)
+         &&!labelInvisibleCodePoint('A')&&!labelInvisibleCodePoint(0x00e0);
+        // Vong S: dau Hebrew/Arabic/Indic/Tibetan/kana mo coi
+        // hint/legend + fullwidth chuan hoa ASCII dong bo
+        // AudioTypes/Stage5 S.
+        bool sOk=labelCombiningCodePoint(0x05b0)
+         &&labelCombiningCodePoint(0x05bf)
+         &&labelCombiningCodePoint(0x064b)
+         &&labelCombiningCodePoint(0x0670)
+         &&labelCombiningCodePoint(0x093c)
+         &&labelCombiningCodePoint(0x0dca)
+         &&labelCombiningCodePoint(0x0f71)
+         &&labelCombiningCodePoint(0x3099)
+         &&labelCombiningCodePoint(0x309a)
+         &&!labelCombiningCodePoint(0x05d0)
+         &&!labelCombiningCodePoint(0x3042)
+         &&labelNormalisedCodePoint(0xff21)=='A'
+         &&labelNormalisedCodePoint(0xff14)=='4'
+         &&labelNormalisedCodePoint(0xff0d)=='-'
+         &&labelNormalisedCodePoint(0xff5e)=='~'
+         &&labelNormalisedCodePoint(0xff5f)==0xff5f
+         &&labelNormalisedCodePoint(0x00e0)==0x00e0;
+        // Vong T: dau accent Hebrew/Arabic mo coi hint/legend
+        // dong bo AudioTypes T.
+        bool tOk=labelCombiningCodePoint(0x0591)
+         &&labelCombiningCodePoint(0x05af)
+         &&labelCombiningCodePoint(0x0610)
+         &&labelCombiningCodePoint(0x061a)
+         &&!labelCombiningCodePoint(0x0590)
+         &&!labelCombiningCodePoint(0x061b)
+         &&!labelCombiningCodePoint(0x05d0);
+        // Vong U: dau Arabic Extended/Indic stress mo coi
+        // hint/legend dong bo AudioTypes U.
+        bool uOk=labelCombiningCodePoint(0x0898)
+         &&labelCombiningCodePoint(0x08ca)
+         &&labelCombiningCodePoint(0x0951)
+         &&labelCombiningCodePoint(0x1cd0)
+         &&labelCombiningCodePoint(0xa8e0)
+         &&!labelCombiningCodePoint(0x0897)
+         &&!labelCombiningCodePoint(0x1ce1);
+        bool b13=tinyOk&&sanOk&&alphaOk&&fOk&&gOk&&hOk&&iOk&&jOk&&kOk&&lOk&&mOk&&nOk&&oOk&&pOk&&qOk&&rOk&&sOk&&tOk&&uOk;
         log+=juce::String(b13?"PASS ":"FAIL ")
-         +juce::String::fromUTF8("B-M13+F+G+H+I+J+K+L+M+N+O+P+Q GraphPaint: khung cuc nho, sanitize, tuong phan alpha/truc/logo/cot phu, nhan Hz/dB/ms thua khung hep, legend chua nhan day/hint/phan hoi/ten legend theo rong, SPL khong cat so, locked cursor can plot, tieu de TF ngan khung hep, don vi truc khong de nhan dau, meters co font theo dong dai, Scope/Log-ETC/Impulse/Cal ngan khung hep, locked label kep plot, nhan chong hu an khi font san cat chu, meters/locked/Impulse dong phu/Cal/hint an khi font san cat so, +N Capture rut gon legend hep, hint TF/Scope/LiveIR/Lin va tieu de/legend/phan xa/Coh an khi font san cat chu, Impulse lui dong ngan/meters/locked/tieu de truc kiem glyph that, nen nhan alpha 0,88 giu tuong phan tren song sang, +O hint do glyph wrap theo tu/uoc 0,60, nhan truc so kiem glyph, legend cat ten theo glyph, nen chong hu alpha 0,88, backdrop hint Scope/Lin, +P spectrumHint ve that/lam sach ky tu vo hinh hint+legend/uoc chu 0,60 thong nhat/meters co font glyph thay an dong, +Q mien ky tu hint/legend dong bo P/Q gop-trim khoang trang dau mo coi/hint rong du phong/spectrumHint thu slot ke/legend trong backdrop/tron tuong phan min khong dao luoi")
+         +juce::String::fromUTF8("B-M13+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U GraphPaint: khung cuc nho, sanitize, tuong phan alpha/truc/logo/cot phu, nhan Hz/dB/ms thua khung hep, legend chua nhan day/hint/phan hoi/ten legend theo rong, SPL khong cat so, locked cursor can plot, tieu de TF ngan khung hep, don vi truc khong de nhan dau, meters co font theo dong dai, Scope/Log-ETC/Impulse/Cal ngan khung hep, locked label kep plot, nhan chong hu an khi font san cat chu, meters/locked/Impulse dong phu/Cal/hint an khi font san cat so, +N Capture rut gon legend hep, hint TF/Scope/LiveIR/Lin va tieu de/legend/phan xa/Coh an khi font san cat chu, Impulse lui dong ngan/meters/locked/tieu de truc kiem glyph that, nen nhan alpha 0,88 giu tuong phan tren song sang, +O hint do glyph wrap theo tu/uoc 0,60, nhan truc so kiem glyph, legend cat ten theo glyph, nen chong hu alpha 0,88, backdrop hint Scope/Lin, +P spectrumHint ve that/lam sach ky tu vo hinh hint+legend/uoc chu 0,60 thong nhat/meters co font glyph thay an dong, +Q mien ky tu hint/legend dong bo P/Q gop-trim khoang trang dau mo coi/hint rong du phong/spectrumHint thu slot ke/legend trong backdrop/tron tuong phan min khong dao luoi, +R format Cf con sot/surrogate le hint+legend, +S dau Hebrew/Arabic/Indic/Tibetan/kana mo coi/fullwidth ASCII hint+legend, +T dau accent Hebrew/Arabic mo coi hint+legend, +U dau Arabic Extended/Indic stress mo coi hint+legend")
          +"\n";
         if(!b13)return false;}
     paintOnce(0, false); // lam nong font/cache

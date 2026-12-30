@@ -766,6 +766,41 @@ bool stage5SelfTest(juce::String& log){
           &&near(g.activeCachedCrestDb(),3.01,1e-9)
           &&g.clippedSamples.load()==0,
           "SMPTE sr thap cap crest 3.01 khop UI khong kep oan"); }
+    // Vong R: parse format Cf con sot dong bo AudioTypes R
+    { double v=123.0;
+      chk(parseGenLevelDb("-48\u0600",v)&&v==-48
+          &&parseGenLevelDb("\U00013430-48",v)&&v==-48
+          &&parseGenLevelDb("-48\u06DD dBFS",v)&&v==-48
+          &&!parseGenLevelDb("-48x",v),
+          "Parse muc format Cf con sot vong R"); }
+    // Vong S: parse dau to hop Hebrew/Arabic/kana + fullwidth
+    { double v=123.0;
+      chk(parseGenLevelDb("-48\u05B0",v)&&v==-48
+          &&parseGenLevelDb("\u3099-48",v)&&v==-48
+          &&parseGenLevelDb("-48\u064B dBFS",v)&&v==-48
+          &&parseGenLevelDb("\uFF0D\uFF14\uFF18\uFF0C\uFF15 \uFF44\uFF22",v)
+          &&std::abs(v+48.5)<1e-9
+          &&!parseGenLevelDb("-48x",v),
+          "Parse muc dau to hop/fullwidth vong S"); }
+    // Vong T: parse dau accent Hebrew/Arabic dong bo AudioTypes T
+    { double v=123.0;
+      chk(parseGenLevelDb("-48\u0591",v)&&v==-48
+          &&parseGenLevelDb("\u05AF-48",v)&&v==-48
+          &&parseGenLevelDb("-48\u0610 dBFS",v)&&v==-48
+          &&parseGenLevelDb("\u061A-48,5",v)
+          &&std::abs(v+48.5)<1e-9
+          &&!parseGenLevelDb("-48x",v),
+          "Parse muc dau accent vong T"); }
+    // Vong U: parse dau Arabic Extended/Indic stress dong bo AudioTypes U
+    { double v=123.0;
+      chk(parseGenLevelDb("-48\u0898",v)&&v==-48
+          &&parseGenLevelDb("\u08CA-48",v)&&v==-48
+          &&parseGenLevelDb("-48\u0951 dBFS",v)&&v==-48
+          &&parseGenLevelDb("\u1CD0-48,5",v)
+          &&std::abs(v+48.5)<1e-9
+          &&parseGenLevelDb("-48\uA8E0",v)&&v==-48
+          &&!parseGenLevelDb("-48x",v),
+          "Parse muc dau Arabic Extended/Indic stress vong U"); }
     log+=ok?"SELFTEST PASS stage5 generator/spl/sweep/scope/polarity\n"
            :"SELFTEST FAIL stage5\n";
     return ok;

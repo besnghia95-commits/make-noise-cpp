@@ -16,7 +16,7 @@
 // tên mục rỗng/toàn khoảng trắng bị bỏ (không mục giả); danh sách động
 // bị chặn đúng miền handler Main (Oct 130-134, Weighting 140-144,
 // FFT 150-153, tab 340-348) nên id không tràn sang nhóm khác.
-// Disabled thật (vòng E/F/G/H/I/J/L/M/N/O/P): Capture All cần engine CỦA VIEW
+// Disabled thật (vòng E/F/G/H/I/J/L/M/N/O/P/Q/R/S): Capture All cần engine CỦA VIEW
 // đang xem đang chạy (handler chụp theo view); Capture đơn/Delay
 // Finder/Polarity handler dùng engine ĐANG CHỌN nên khi Main nạp
 // selEngineIdx (>=0) còn cần engine chọn nằm trong số đã khai của
@@ -112,7 +112,10 @@ juce::PopupMenu buildMenu(int which, const MenuState& st);
 // nhãn động đang chọn rỗng có nhãn dự phòng/toán tử vô hình
 // U+2061-2064/dấu tổ hợp mồ côi sau khoảng trắng/cụm dấu dài hơn
 // trần cắt/tiền tố format dài hơn 1024/nhãn dự phòng động không
-// giả mạo nhãn thật).
+// giả mạo nhãn thật/nhãn format Cf còn sót/nhãn precomposed-
+// decomposed trùng mặt thường/nhãn NUL/nhãn Greek-Cyrillic-
+// Hangul precomposed-decomposed/tiền tố format 9000/dấu tổ hợp
+// Hebrew-Arabic-kana mồ côi/nhãn fullwidth trùng ASCII).
 // Vòng K: số đếm engine kẹp 0..4, tab kẹp 0..9999; cleanLabel cắt
 // trần 1024 ký tự sau trim + vệ sinh zero-width/tách dòng; Window
 // thêm Di chuyển tab (311, handler Main đã có) và dòng 349 báo chưa
@@ -156,6 +159,40 @@ juce::PopupMenu buildMenu(int which, const MenuState& st);
 // cắt nhãn cụm chữ+dấu dài hơn trần không còn mỗi "…"; nhãn dự
 // phòng động là nhãn sinh ra, không vào tập nhãn gốc nên không
 // giả mạo mục thật tên "Mục N" (dự phòng nhận hậu tố duy nhất).
+// Vòng Q: cleanLabel vệ sinh thêm NUL U+0000 (vòng lặp C0 cũ bắt
+// đầu từ 1) + format Cf còn sót U+0600-U+0605/U+06DD/U+070F/
+// U+0890-U+0891/U+08E2/U+110BD/U+110CD/U+13430-U+1343F, bỏ
+// surrogate lẻ/quá U+10FFFF; khóa so trùng nhãn động/tên tab
+// phân rã chuẩn Latin/tiếng Việt + sắp xếp dấu theo lớp kết hợp
+// (bảng 497 mục như ConfigSnapshot vòng P) nên nhãn
+// precomposed/decomposed trông giống hệt nhau được coi trùng và
+// nhận hậu tố duy nhất, nhãn gốc giữ nguyên dạng.
+// Vòng R: khóa so trùng nhãn động/tên tab mở rộng bảng phân rã
+// chuẩn 804 mục đồng bộ ConfigSnapshot vòng Q (thêm Greek/
+// Cyrillic U+0370-U+04FF + Greek Extended U+1F00-U+1FFF) và
+// phân rã đệ quy (U+1FE3 -> U+03B0 -> υ + dấu), thêm phân rã
+// thuật toán âm tiết Hangul U+AC00-U+D7A3 thành jamo, lớp kết
+// hợp enclosing Cyrillic U+0488/U+0489 = 0; trần quét nhãn
+// cleanLabel nâng 8192 -> 65536 ký tự đồng bộ AudioEngine R
+// (tiền tố khoảng trắng/format dài hơn 8192 không còn làm nhãn
+// thành rỗng/dự phòng oan, quá 65536 vẫn dự phòng/bỏ như cũ).
+// Vòng S: cleanLabel bỏ dấu tổ hợp mồ côi Hebrew/Arabic/Indic/
+// Tibetan/kana đầu nhãn động/tên tab/sau khoảng trắng đồng bộ
+// isCombiningMarkChar AudioTypes S (sau chữ gốc giữ nguyên, cắt
+// nhãn không tách cụm chữ+dấu miền này), lớp kết hợp dấu miền
+// S trong khóa so trùng đồng bộ ConfigSnapshot R; fullwidth
+// U+FF01-U+FF5E chuẩn hoá về ASCII trước trim/vệ sinh/cắt nên
+// nhãn/tên tab fullwidth hiện ASCII và trùng nhãn ASCII thì
+// nhận hậu tố duy nhất, ngoài miền giữ nguyên codepoint.
+// Vòng T: cleanLabel bỏ dấu accent Hebrew U+0591-U+05AF +
+// Arabic U+0610-U+061A mồ côi đầu nhãn động/tên tab/sau
+// khoảng trắng đồng bộ isCombiningMarkChar AudioTypes T
+// (sau chữ gốc/ngoài miền giữ nguyên, cắt nhãn không tách
+// cụm), lớp kết hợp dấu accent trong khóa so trùng theo
+// chuẩn Unicode (220/222/228, Arabic small 30/31/32).
+// Vòng U: cleanLabel bỏ dấu Arabic Extended/Indic stress mồ
+// côi đồng bộ AudioTypes U, lớp kết hợp theo chuẩn Unicode
+// (0/1/27/28/29/220, còn lại 230).
 bool menuBuilderSelfTest(juce::String& log);
 void showMenu(int which, juce::Component* target, const MenuState& st,
               std::function<void(int)> onId);

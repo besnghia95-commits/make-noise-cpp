@@ -49,7 +49,12 @@ static bool isUnicodeSpaceChar(unsigned int c) {
 // object replacement, noncharacter FDD0-FDEF + xFFFE/xFFFF
 // moi mat phang, tag chua gan toi U+E00FF) + vong P (Mongolian
 // variation selector U+180B-U+180D/U+180F, U+2065, specials
-// U+FFF0-U+FFF8) - cung chuan AudioTypes P/WASAPI O/WinMM O.
+// U+FFF0-U+FFF8) + vong Q (toan tu vo hinh U+2061-U+2064,
+// cung chuan AudioTypes Q/Menu-Config-Main-WASAPI-WinMM P)
+// + vong R (format Cf con sot U+0600-U+0605/U+06DD/U+070F/
+// U+0890-U+0891/U+08E2/U+110BD/U+110CD/U+13430-U+1343F,
+// surrogate le U+D800-U+DFFF/qua U+10FFFF, cung chuan
+// AudioTypes/Stage5/GraphPaint R).
 static bool isInvisibleFormatChar(unsigned int c) {
     return (c >= 0x200B && c <= 0x200F) || c == 0x2060
         || (c >= 0x202A && c <= 0x202E)
@@ -67,18 +72,64 @@ static bool isInvisibleFormatChar(unsigned int c) {
         || (c >= 0xFDD0 && c <= 0xFDEF)
         || (c & 0xFFFEu) == 0xFFFEu
         || (c >= 0x180B && c <= 0x180D) || c == 0x180F
-        || c == 0x2065 || (c >= 0xFFF0 && c <= 0xFFF8);
+        || c == 0x2065 || (c >= 0xFFF0 && c <= 0xFFF8)
+        || (c >= 0x2061 && c <= 0x2064)
+        || (c >= 0x0600 && c <= 0x0605) || c == 0x06DD
+        || c == 0x070F || (c >= 0x0890 && c <= 0x0891)
+        || c == 0x08E2 || c == 0x110BD || c == 0x110CD
+        || (c >= 0x13430 && c <= 0x1343F)
+        || (c >= 0xD800 && c <= 0xDFFF) || c > 0x10FFFF;
 }
-// Dau to hop (vong P, cung mien AudioTypes P/Stage5 P): mo coi
-// dau chuoi/sau khoang trang thanh khoang trang khi lam sach
-// ten/stamp, sau chu goc (tieng Viet phan ra) giu nguyen; trong
-// so bo di nhu format vo hinh.
+// Dau to hop (vong P + U+0483-U+0489 vong Q + vong S
+// Hebrew/Arabic/Indic/Tibetan/kana, cung mien
+// isCombiningMarkChar AudioTypes S/Config-Stage7-Main-
+// WASAPI-WinMM R; vong T them dau accent Hebrew
+// U+0591-U+05AF + Arabic U+0610-U+061A dong bo
+// isCombiningMarkChar AudioTypes T/GraphPaint-UiTheme T +
+// Config-Stage7-Main-WASAPI-WinMM S): mo coi dau chuoi/sau
+// khoang trang thanh khoang trang khi lam sach ten/stamp,
+// sau chu goc (tieng Viet phan ra) giu nguyen, cat tran
+// khong tach cum; trong so bo di nhu format vo hinh.
+// Vong U them dau Arabic Extended/Indic stress dong bo
+// isCombiningMarkChar AudioTypes U/GraphPaint-UiTheme U.
 static bool isCombiningMarkChar(unsigned int c) {
     return (c >= 0x0300 && c <= 0x036F)
+        || (c >= 0x0483 && c <= 0x0489)
+        || (c >= 0x0591 && c <= 0x05AF)
+        || (c >= 0x05B0 && c <= 0x05BD) || c == 0x05BF
+        || (c >= 0x05C1 && c <= 0x05C2)
+        || (c >= 0x05C4 && c <= 0x05C7)
+        || (c >= 0x0610 && c <= 0x061A)
+        || (c >= 0x0898 && c <= 0x089F)
+        || (c >= 0x08CA && c <= 0x08E1)
+        || (c >= 0x08E3 && c <= 0x08FF)
+        || (c >= 0x0951 && c <= 0x0954) || c == 0x09FE
+        || c == 0x0A51 || c == 0x0B55
+        || (c >= 0x1CD0 && c <= 0x1CD2)
+        || (c >= 0x1CD4 && c <= 0x1CE0)
+        || (c >= 0x1CE2 && c <= 0x1CE8) || c == 0x1CED
+        || c == 0x1CF4 || (c >= 0x1CF8 && c <= 0x1CF9)
+        || (c >= 0xA8E0 && c <= 0xA8F1)
+        || (c >= 0x064B && c <= 0x065F) || c == 0x0670
+        || (c >= 0x06D6 && c <= 0x06DC)
+        || (c >= 0x06DF && c <= 0x06E4)
+        || (c >= 0x06E7 && c <= 0x06E8)
+        || (c >= 0x06EA && c <= 0x06ED)
+        || c == 0x093C || c == 0x09BC || c == 0x0A3C
+        || c == 0x0B3C || c == 0x0C56 || c == 0x0DCA
+        || (c >= 0x0F71 && c <= 0x0F84)
+        || c == 0x3099 || c == 0x309A
         || (c >= 0x1AB0 && c <= 0x1AFF)
         || (c >= 0x1DC0 && c <= 0x1DFF)
         || (c >= 0x20D0 && c <= 0x20FF)
         || (c >= 0xFE20 && c <= 0xFE2F);
+}
+// Fullwidth U+FF01-U+FF5E dan tu web/Excel (vong S, cung
+// Stage7/Main/Stage5/GraphPaint S): chuan hoa ve ASCII
+// truoc khi doc so/ten/header/dau phan cach; ngoai mien
+// giu nguyen codepoint.
+static unsigned int fullwidthAscii(unsigned int c) {
+    return (c >= 0xFF01 && c <= 0xFF5E) ? c - 0xFEE0 : c;
 }
 // Ky tu dieu khien C0/DEL + C1 + tach dong/doan + format vo
 // hinh: ten/stamp chua cac ky tu nay doi thanh khoang trang,
@@ -91,18 +142,20 @@ static bool isBadTextChar(unsigned int c) {
 }
 // Chuan hoa so dan tu Excel/tai lieu/web: dau tru Unicode
 // U+2212/gach noi U+2010-U+2015 thanh '-', khoang trang
-// Unicode thanh trang thuong, format vo hinh bo di. Ky tu
+// Unicode + tach dong/doan U+2028/U+2029 (vong Q, cung
+// Stage5 Q) thanh trang thuong, format vo hinh bo di. Ky tu
 // dieu khien that (tab/newline giua so) giu nguyen de chan,
 // khong gop "1\t2" thanh 12.
 static juce::String normalizeNumberText(const juce::String& text) {
     juce::String norm;
     for (auto c : text) {
-        const unsigned int u = (unsigned int) c;
+        const unsigned int u = fullwidthAscii((unsigned int) c);
         if (u == 0x2212 || (u >= 0x2010 && u <= 0x2015)) norm += '-';
-        else if (isUnicodeSpaceChar(u)) norm += ' ';
+        else if (isUnicodeSpaceChar(u)
+                 || u == 0x2028 || u == 0x2029) norm += ' ';
         else if (isInvisibleFormatChar(u)
                  || isCombiningMarkChar(u)) continue;
-        else norm += juce::String::charToString(c);
+        else norm += juce::String::charToString((juce::juce_wchar) u);
     }
     return norm;
 }
@@ -615,9 +668,16 @@ juce::String cappedText(const juce::String& s, int maxChars) {
     int cut = maxChars;
     // Cat tran khong tach cum chu+dau to hop o bien (vong P):
     // ky tu ngay sau diem cat la dau to hop thi lui ca cum,
-    // khong de chu goc mat dau hay dau mo coi o cuoi.
-    while (cut > 0 && isCombiningMarkChar((unsigned int)s[cut]))
-        --cut;
+    // khong de chu goc mat dau hay dau mo coi o cuoi. Cum dai
+    // hon ca tran (vong Q, cung cutLabel Menu P/WASAPI-WinMM
+    // P): lui ve 0 se mat sach ten, giu phan da cat o tran.
+    if (cut > 0 && isCombiningMarkChar((unsigned int)s[cut])) {
+        int base = cut;
+        while (base > 0
+               && isCombiningMarkChar((unsigned int)s[base]))
+            --base;
+        if (base > 0) cut = base;
+    }
     while (cut > 0 && s[cut - 1] == ' ') --cut;
     return s.substring(0, cut);
 }
@@ -634,14 +694,16 @@ juce::String cleanControlText(const juce::String& s, int maxChars) {
         // 8192 ky tu dau (kieu Menu L), khong quet hang MB tren
         // UI; chu that sau tran coi nhu khong co.
         if (++scanned > 8192) break;
+        const auto fc = (juce::juce_wchar)
+            fullwidthAscii((unsigned int) c);
         if (isBadTextChar((unsigned int)c)
-            || isUnicodeSpaceChar((unsigned int)c) || c == ' '
+            || isUnicodeSpaceChar((unsigned int)c) || fc == ' '
             || (lastSpace
                 && isCombiningMarkChar((unsigned int)c))) {
             if (!lastSpace) out += ' ';
             lastSpace = true;
         } else {
-            out += juce::String::charToString(c);
+            out += juce::String::charToString(fc);
             lastSpace = false;
         }
         // Ten khong lo tu import/settings: du tran thi dung, phan
@@ -1241,15 +1303,17 @@ static juce::String cleanSzsField(const juce::String& s, bool commaToo,
     int scanned = 0;
     for (auto c : s) {
         if (++scanned > 8192) break; // ten khong lo: xem cleanControlText
+        const auto fc = (juce::juce_wchar)
+            fullwidthAscii((unsigned int) c);
         if (isBadTextChar((unsigned int)c)
             || isUnicodeSpaceChar((unsigned int)c)
-            || c == ' ' || c == ';' || (commaToo && c == ',')
+            || fc == ' ' || fc == ';' || (commaToo && fc == ',')
             || (lastSpace
                 && isCombiningMarkChar((unsigned int)c))) {
             if (!lastSpace) out += ' ';
             lastSpace = true;
         } else {
-            out += juce::String::charToString(c);
+            out += juce::String::charToString(fc);
             lastSpace = false;
         }
         if (out.length() > maxChars) break;
@@ -1361,7 +1425,24 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
     bool sawHeader = false;
     bool sawDataLine = false;
 
-    for (const auto& line : juce::StringArray::fromLines(body)) {
+    for (const auto& rawLine : juce::StringArray::fromLines(body)) {
+        // Vong S: dong .szs dan tu web/Excel fullwidth
+        // (header/dau ;/so/ten) chuan hoa ve ASCII truoc khi
+        // tach truong; dong thuong khong sao chep lai.
+        juce::String line = rawLine;
+        bool hasFullwidth = false;
+        for (auto c : rawLine)
+            if ((unsigned int) c >= 0xFF01
+                && (unsigned int) c <= 0xFF5E) {
+                hasFullwidth = true; break;
+            }
+        if (hasFullwidth) {
+            line = juce::String();
+            for (auto c : rawLine)
+                line += juce::String::charToString(
+                    (juce::juce_wchar)
+                        fullwidthAscii((unsigned int) c));
+        }
         if (line.trim().isEmpty()) continue;
         if (line.trim().startsWith("Trace;FrequencyHz;")) {
             if (sawHeader || sawDataLine) ++skippedLines; // header lap/lech cho
@@ -1787,9 +1868,15 @@ static bool decodeSessionBytes(const juce::MemoryBlock& bytes,
         text.clear();
         for (size_t i = 2; i + 1 < n; i += 2) {
             const unsigned int unit = unitAt(i);
+            // Vong R: surrogate vao isInvisibleFormatChar de
+            // chan ten/so chua surrogate le, nhung o tang unit
+            // UTF-16 phai cho cap surrogate hop le ghep truoc
+            // (kiem cp sau ghep + nhanh surrogate le ben duoi
+            // van chan), khong chan oan ky tu tren U+FFFF that.
             if (unit == 0
                 || (isBadTextChar(unit) && unit != '\t'
-                    && unit != '\r' && unit != '\n'))
+                    && unit != '\r' && unit != '\n'
+                    && !(unit >= 0xD800 && unit <= 0xDFFF)))
                 return false;
             if (unit >= 0xD800 && unit <= 0xDBFF) {
                 if (i + 3 >= n) return false;
@@ -2049,7 +2136,8 @@ static juce::StringArray splitCsvLine(const juce::String& line,
     // moi lan, dong hong dai se thanh O(n^2).
     std::vector<juce::juce_wchar> ch;
     ch.reserve((size_t) juce::jmax(0, line.length()));
-    for (auto c : line) ch.push_back(c);
+    for (auto c : line) ch.push_back((juce::juce_wchar)
+            fullwidthAscii((unsigned int) c)); // vong S
     juce::StringArray parts;
     const int n = (int) ch.size();
     int i = 0;
@@ -2104,7 +2192,8 @@ static juce::StringArray splitCsvLine(const juce::String& line,
 static bool hasUnquotedSemicolon(const juce::String& line) {
     std::vector<juce::juce_wchar> ch;
     ch.reserve((size_t) juce::jmax(0, line.length()));
-    for (auto c : line) ch.push_back(c);
+    for (auto c : line) ch.push_back((juce::juce_wchar)
+            fullwidthAscii((unsigned int) c)); // vong S
     bool inQuotes = false;
     bool fieldStart = true;
     for (size_t i = 0; i < ch.size(); ++i) {
@@ -2168,7 +2257,8 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
         }
         const auto line = raw.substring(leadSkip).trim();
         if (line.isEmpty()) continue;
-        if (line.startsWith("#")) {
+        if (line.startsWith("#")
+            || line.startsWithChar((juce::juce_wchar) 0xFF03)) {
             juce::String csvName = line.substring(1).trim();
             if (csvName.length() >= 2 && csvName.startsWithChar('"')
                 && csvName.endsWithChar('"'))
@@ -2201,12 +2291,13 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
         for (auto c : line) {
             if (bareHeader.length() >= 3) break;
             if (++headerScanned > 8192) break;
-            const unsigned int u = (unsigned int) c;
-            if (c == '"' || c == ' ' || c == '\t'
+            const unsigned int u = fullwidthAscii((unsigned int) c);
+            if (u == '"' || u == ' ' || u == '\t'
                 || isUnicodeSpaceChar(u) || isInvisibleFormatChar(u))
                 continue;
-            const auto lower = (c >= 'A' && c <= 'Z')
-                ? (juce::juce_wchar)(c - 'A' + 'a') : c;
+            const auto lower = (u >= 'A' && u <= 'Z')
+                ? (juce::juce_wchar)(u - 'A' + 'a')
+                : (juce::juce_wchar) u;
             bareHeader += juce::String::charToString(lower);
         }
         const bool isCsvHeader = bareHeader.startsWith("hz,")
@@ -3416,6 +3507,316 @@ bool captureKindSelfTest(juce::String& log) {
               && !spStore.loadSessionSzsFile(spFile, &spErr)
               && spStore.history.size() == cap.history.size());
         dirP.deleteRecursively();
+    }
+    // Vong Q: toan tu vo hinh U+2061-U+2064, dau U+0483-U+0489,
+    // tach dong U+2028/U+2029 dem so, cum chu+dau dai hon tran
+    // cat giu phan da cat, UTF-16 toan tu vo hinh chan.
+    {
+        CaptureStore qStore; TFFrame qf;
+        qf.centerHz = {100.0, 1000.0}; qf.magDb = {-3.0, -3.0};
+        qf.phaseDeg = {0.0, 0.0}; qf.coherence = {0.9, 0.9};
+        qf.valid = true;
+        auto chr = [](unsigned int u) {
+            return juce::String::charToString((juce::juce_wchar)u);
+        };
+        qStore.addToHistory(qf,
+            chr(0x2061) + "A" + chr(0x2064) + "B " + chr(0x0483)
+                + "e" + chr(0x0487),
+            CaptureStore::kindTF);
+        CaptureStore qCsv; juce::String qErr;
+        const bool qCsvOk = qCsv.parseTraceCsv(
+            "# Ten" + chr(0x2063) + "CSV\n"
+            "Hz,Magnitude_dB,Phase_deg,Coherence\n"
+            "100" + chr(0x2029) + ",-3" + chr(0x2062) + ",0,0.9\n"
+            "1000" + chr(0x0483) + ",-3,0,0.9\n",
+            CaptureStore::kindTF, &qErr);
+        CaptureStore qCap;
+        juce::String clusterName = "e";
+        for (int i = 0; i < 300; ++i) clusterName += chr(0x0301);
+        qCap.addToHistory(qf, clusterName, CaptureStore::kindTF);
+        check(juce::String::fromUTF8("Toán tử vô hình/dấu U+0483 sạch, số đệm tách dòng nạp, cụm dài hơn trần giữ phần đã cắt"),
+              qStore.histMeta[0] == "A B e" + chr(0x0487)
+              && qCsvOk && qCsv.history.size() == 1
+              && qCsv.histMeta[0] == "Ten CSV"
+              && qCsv.history[0].centerHz.size() == 2
+              && std::abs(qCsv.history[0].centerHz[0] - 100.0) < 1e-9
+              && std::abs(qCsv.history[0].centerHz[1] - 1000.0) < 1e-9
+              && qCap.histMeta[0].length() == 256
+              && qCap.histMeta[0].startsWith("e"));
+        auto dirQ = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-q-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirQ.createDirectory();
+        juce::MemoryBlock opBytes; opBytes.append("\xff\xfe", 2);
+        const juce::String opHead =
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\nA";
+        for (auto c : opHead) {
+            const unsigned char lo = (unsigned char)((unsigned int)c & 0xff);
+            const unsigned char hi = (unsigned char)((unsigned int)c >> 8);
+            opBytes.append(&lo, 1); opBytes.append(&hi, 1);
+        }
+        opBytes.append("\x61\x20", 2); // U+2061 toan tu vo hinh
+        const juce::String opTail = " #1;100,00;-3,00;2;0,00;90,0;1\r\n";
+        for (auto c : opTail) {
+            const unsigned char lo = (unsigned char)((unsigned int)c & 0xff);
+            const unsigned char hi = (unsigned char)((unsigned int)c >> 8);
+            opBytes.append(&lo, 1); opBytes.append(&hi, 1);
+        }
+        auto opFile = dirQ.getChildFile("operator.szs");
+        CaptureStore opStore = cap; juce::String opErr;
+        check(juce::String::fromUTF8("UTF-16 toán tử vô hình U+2061 bị chặn giữ Data Bar"),
+              opFile.replaceWithData(opBytes.getData(), opBytes.getSize())
+              && !opStore.loadSessionSzsFile(opFile, &opErr)
+              && opStore.history.size() == cap.history.size());
+        dirQ.deleteRecursively();
+    }
+    // Vong R: format Cf con sot + surrogate le/qua U+10FFFF
+    // sach ten/so CSV, UTF-16 format Cf chan nhung cap
+    // surrogate hop le (ky tu tren U+FFFF that) van nap.
+    {
+        CaptureStore rStore; TFFrame rf;
+        rf.centerHz = {100.0, 1000.0}; rf.magDb = {-3.0, -3.0};
+        rf.phaseDeg = {0.0, 0.0}; rf.coherence = {0.9, 0.9};
+        rf.valid = true;
+        auto chr = [](unsigned int u) {
+            return juce::String::charToString((juce::juce_wchar)u);
+        };
+        rStore.addToHistory(rf,
+            chr(0x0600) + "A" + chr(0x13430) + "B " + chr(0xD800)
+                + "C" + chr(0x110000) + "D",
+            CaptureStore::kindTF);
+        CaptureStore rCsv; juce::String rErr;
+        const bool rCsvOk = rCsv.parseTraceCsv(
+            "# Ten" + chr(0x0600) + "CSV\n"
+            "Hz,Magnitude_dB,Phase_deg,Coherence\n"
+            "100" + chr(0x0890) + ",-3" + chr(0x08E2) + ",0,0.9\n"
+            "1000" + chr(0x110BD) + ",-3,0,0.9\n",
+            CaptureStore::kindTF, &rErr);
+        check(juce::String::fromUTF8("Format Cf còn sót/surrogate sạch tên, số CSV chứa format Cf nạp đúng"),
+              rStore.histMeta[0] == "A B C D"
+              && rCsvOk && rCsv.history.size() == 1
+              && rCsv.histMeta[0] == "Ten CSV"
+              && rCsv.history[0].centerHz.size() == 2
+              && std::abs(rCsv.history[0].centerHz[0] - 100.0) < 1e-9
+              && std::abs(rCsv.history[0].centerHz[1] - 1000.0) < 1e-9);
+        auto dirR = juce::File::getSpecialLocation(juce::File::tempDirectory)
+            .getChildFile("mn-capture-r-"
+                + juce::String(juce::Time::currentTimeMillis()));
+        dirR.createDirectory();
+        auto utf16Szs = [](const juce::MemoryBlock& mid) {
+            juce::MemoryBlock bytes; bytes.append("\xff\xfe", 2);
+            const juce::String head =
+                "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;CoherencePct;TfMag\r\nA";
+            for (auto c : head) {
+                const unsigned char lo =
+                    (unsigned char)((unsigned int)c & 0xff);
+                const unsigned char hi =
+                    (unsigned char)((unsigned int)c >> 8);
+                bytes.append(&lo, 1); bytes.append(&hi, 1);
+            }
+            bytes.append(mid.getData(), mid.getSize());
+            const juce::String tail = " #1;100,00;-3,00;2;0,00;90,0;1\r\n";
+            for (auto c : tail) {
+                const unsigned char lo =
+                    (unsigned char)((unsigned int)c & 0xff);
+                const unsigned char hi =
+                    (unsigned char)((unsigned int)c >> 8);
+                bytes.append(&lo, 1); bytes.append(&hi, 1);
+            }
+            return bytes;
+        };
+        juce::MemoryBlock cfMid; cfMid.append("\x00\x06", 2); // U+0600
+        auto cfFile = dirR.getChildFile("format-cf.szs");
+        CaptureStore cfStore = cap; juce::String cfErr;
+        juce::MemoryBlock emojiMid;
+        emojiMid.append("\x3d\xd8\x00\xde", 4); // U+1F600
+        auto emojiFile = dirR.getChildFile("emoji.szs");
+        CaptureStore emojiStore; juce::String emojiErr;
+        const auto cfBytes = utf16Szs(cfMid);
+        const auto emojiBytes = utf16Szs(emojiMid);
+        check(juce::String::fromUTF8("UTF-16 format Cf U+0600 bị chặn giữ Data Bar, cặp surrogate hợp lệ vẫn nạp"),
+              cfFile.replaceWithData(cfBytes.getData(), cfBytes.getSize())
+              && !cfStore.loadSessionSzsFile(cfFile, &cfErr)
+              && cfStore.history.size() == cap.history.size()
+              && emojiFile.replaceWithData(emojiBytes.getData(),
+                                           emojiBytes.getSize())
+              && emojiStore.loadSessionSzsFile(emojiFile, &emojiErr)
+              && emojiStore.history.size() == 1);
+        dirR.deleteRecursively();
+    }
+    // Vong S: dau to hop Hebrew/Arabic/kana mo coi sach ten,
+    // sau chu goc giu; fullwidth ten/header/so/dau phan cach
+    // CSV + .szs nap dung.
+    {
+        CaptureStore sStore; TFFrame sf;
+        sf.centerHz = {100.0, 1000.0}; sf.magDb = {-3.0, -3.0};
+        sf.phaseDeg = {0.0, 0.0}; sf.coherence = {0.9, 0.9};
+        sf.valid = true;
+        auto chr = [](unsigned int u) {
+            return juce::String::charToString((juce::juce_wchar)u);
+        };
+        sStore.addToHistory(sf,
+            chr(0x05B0) + "A" + chr(0x064B) + " " + chr(0x3099)
+                + "B",
+            CaptureStore::kindTF);
+        CaptureStore sCsv; juce::String sErr;
+        const bool sCsvOk = sCsv.parseTraceCsv(
+            chr(0xFF03) + " " + chr(0xFF34) + chr(0xFF45)
+                + chr(0xFF4E) + " " + chr(0x05B0) + "\n"
+            + chr(0xFF28) + chr(0xFF5A) + chr(0xFF0C)
+                + "Magnitude_dB,Phase_deg,Coherence\n"
+            + chr(0xFF11) + chr(0xFF10) + chr(0xFF10)
+                + chr(0x064B) + chr(0xFF0C) + chr(0xFF0D)
+                + chr(0xFF13) + ",0,0.9\n"
+            "1000" + chr(0x3099) + ",-3,0,0.9\n",
+            CaptureStore::kindTF, &sErr);
+        check(juce::String::fromUTF8("Dấu tổ hợp Hebrew/Arabic/kana sạch tên, CSV fullwidth nạp đúng"),
+              sStore.histMeta[0] == "A" + chr(0x064B) + " B"
+              && sCsvOk && sCsv.history.size() == 1
+              && sCsv.histMeta[0] == "Ten"
+              && sCsv.history[0].centerHz.size() == 2
+              && std::abs(sCsv.history[0].centerHz[0] - 100.0) < 1e-9
+              && std::abs(sCsv.history[0].magDb[0] + 3.0) < 1e-9);
+        CaptureStore sSzs; juce::String szsErr;
+        auto fw = [&](const char* ascii) {
+            juce::String out;
+            for (const char* p = ascii; *p != '\0'; ++p)
+                out += (*p >= '!' && *p <= '~')
+                    ? chr(0xFF01 + (unsigned int)(*p - '!'))
+                    : juce::String::charToString(
+                          (juce::juce_wchar) *p);
+            return out;
+        };
+        const bool szsOk = sSzs.parseSessionSzs(
+            fw("Trace;FrequencyHz;LevelDb;Color;PhaseDeg;"
+               "CoherencePct;TfMag\r\n")
+            + fw("Ten #1;100,00;-3,00;2;0,00;90,0;1\r\n")
+            + fw("Ten #1;1000,00;-3,00;2;0,00;90,0;1\r\n"),
+            &szsErr);
+        check(juce::String::fromUTF8(".szs fullwidth header/dấu ;/số/tên nạp đúng"),
+              szsOk && sSzs.history.size() == 1
+              && sSzs.histMeta[0] == "Ten"
+              && sSzs.history[0].centerHz.size() == 2
+              && std::abs(sSzs.history[0].centerHz[1] - 1000.0)
+                     < 1e-9);
+    }
+    // Vong T: dau accent Hebrew/Arabic mo coi sach ten, sau
+    // chu goc giu, ngoai mien giu nguyen, cat tran khong tach
+    // cum, so CSV/.szs chua dau accent nap dung.
+    {
+        CaptureStore tStore; TFFrame tf;
+        tf.centerHz = {100.0, 1000.0}; tf.magDb = {-3.0, -3.0};
+        tf.phaseDeg = {0.0, 0.0}; tf.coherence = {0.9, 0.9};
+        tf.valid = true;
+        auto chr = [](unsigned int u) {
+            return juce::String::charToString((juce::juce_wchar)u);
+        };
+        tStore.addToHistory(tf,
+            chr(0x0591) + "A" + chr(0x0610) + " " + chr(0x05AF)
+                + chr(0x061A) + "B " + chr(0x0590) + chr(0x061B)
+                + chr(0x05D0),
+            CaptureStore::kindTF);
+        CaptureStore capStore;
+        juce::String longName;
+        for (int i = 0; i < 255; ++i) longName += 'A';
+        capStore.addToHistory(tf,
+            longName + "B" + chr(0x0591) + "C",
+            CaptureStore::kindTF);
+        CaptureStore tCsv; juce::String tErr;
+        const bool tCsvOk = tCsv.parseTraceCsv(
+            "# " + chr(0x0591) + "Ten " + chr(0x061A) + "\n"
+            "Hz,Magnitude_dB,Phase_deg,Coherence\n"
+            "100" + chr(0x0591) + ",-3" + chr(0x0610)
+                + ",0,0.9\n"
+            "1000,-3,0,0.9\n",
+            CaptureStore::kindTF, &tErr);
+        CaptureStore tSzs; juce::String tSzsErr;
+        const bool tSzsOk = tSzs.parseSessionSzs(
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;"
+            "CoherencePct;TfMag\r\n"
+            + chr(0x05AF) + "Ten #1;100" + chr(0x0610)
+                + ",00;-3" + chr(0x0591)
+                + ",00;2;0,00;90,0;1\r\n"
+            + chr(0x05AF) + "Ten #1;1000,00;-3,00;2;0,00;"
+                "90,0;1\r\n",
+            &tSzsErr);
+        check(juce::String::fromUTF8("Dấu accent Hebrew/Arabic sạch tên/cắt cụm, số CSV/.szs nạp đúng"),
+              tStore.histMeta[0] == "A" + chr(0x0610) + " B "
+                  + chr(0x0590) + chr(0x061B) + chr(0x05D0)
+              && capStore.histMeta[0].length() == 255
+              && !capStore.histMeta[0].containsChar('B')
+              && tCsvOk && tCsv.history.size() == 1
+              && tCsv.histMeta[0] == "Ten"
+              && tCsv.history[0].centerHz.size() == 2
+              && std::abs(tCsv.history[0].centerHz[0] - 100.0)
+                     < 1e-9
+              && std::abs(tCsv.history[0].magDb[0] + 3.0) < 1e-9
+              && tSzsOk && tSzs.history.size() == 1
+              && tSzs.histMeta[0] == "Ten"
+              && tSzs.history[0].centerHz.size() == 2
+              && std::abs(tSzs.history[0].centerHz[0] - 100.0)
+                     < 1e-9
+              && std::abs(tSzs.history[0].magDb[0] + 3.0)
+                     < 1e-9);
+    }
+    // Vong U: dau Arabic Extended/Indic stress mo coi sach
+    // ten, sau chu goc giu, ngoai mien giu nguyen, cat tran
+    // khong tach cum, so CSV/.szs chua dau stress nap dung.
+    {
+        CaptureStore uStore; TFFrame tf;
+        tf.centerHz = {100.0, 1000.0}; tf.magDb = {-3.0, -3.0};
+        tf.phaseDeg = {0.0, 0.0}; tf.coherence = {0.9, 0.9};
+        tf.valid = true;
+        auto chr = [](unsigned int u) {
+            return juce::String::charToString((juce::juce_wchar)u);
+        };
+        uStore.addToHistory(tf,
+            chr(0x0898) + "A" + chr(0x0951) + " " + chr(0x1CD0)
+                + chr(0xA8E0) + "B " + chr(0x0897) + chr(0x1CE1)
+                + chr(0x05D0),
+            CaptureStore::kindTF);
+        CaptureStore capStore;
+        juce::String longName;
+        for (int i = 0; i < 255; ++i) longName += 'A';
+        capStore.addToHistory(tf,
+            longName + "B" + chr(0x0898) + "C",
+            CaptureStore::kindTF);
+        CaptureStore uCsv; juce::String uErr;
+        const bool uCsvOk = uCsv.parseTraceCsv(
+            "# " + chr(0x0898) + "Ten " + chr(0x0951) + "\n"
+            "Hz,Magnitude_dB,Phase_deg,Coherence\n"
+            "100" + chr(0x0898) + ",-3" + chr(0x0951)
+                + ",0,0.9\n"
+            "1000,-3,0,0.9\n",
+            CaptureStore::kindTF, &uErr);
+        CaptureStore uSzs; juce::String uSzsErr;
+        const bool uSzsOk = uSzs.parseSessionSzs(
+            "Trace;FrequencyHz;LevelDb;Color;PhaseDeg;"
+            "CoherencePct;TfMag\r\n"
+            + chr(0x1CD0) + "Ten #1;100" + chr(0x0951)
+                + ",00;-3" + chr(0x0898)
+                + ",00;2;0,00;90,0;1\r\n"
+            + chr(0x1CD0) + "Ten #1;1000,00;-3,00;2;0,00;"
+                "90,0;1\r\n",
+            &uSzsErr);
+        check(juce::String::fromUTF8("Dấu Arabic Extended/Indic stress sạch tên/cắt cụm, số CSV/.szs nạp đúng"),
+              uStore.histMeta[0] == "A" + chr(0x0951) + " B "
+                  + chr(0x0897) + chr(0x1CE1) + chr(0x05D0)
+              && capStore.histMeta[0].length() == 255
+              && !capStore.histMeta[0].containsChar('B')
+              && uCsvOk && uCsv.history.size() == 1
+              && uCsv.histMeta[0] == "Ten"
+              && uCsv.history[0].centerHz.size() == 2
+              && std::abs(uCsv.history[0].centerHz[0] - 100.0)
+                     < 1e-9
+              && std::abs(uCsv.history[0].magDb[0] + 3.0) < 1e-9
+              && uSzsOk && uSzs.history.size() == 1
+              && uSzs.histMeta[0] == "Ten"
+              && uSzs.history[0].centerHz.size() == 2
+              && std::abs(uSzs.history[0].centerHz[0] - 100.0)
+                     < 1e-9
+              && std::abs(uSzs.history[0].magDb[0] + 3.0)
+                     < 1e-9);
     }
     return allOk;
 }

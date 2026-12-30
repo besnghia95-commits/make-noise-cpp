@@ -25,6 +25,11 @@ inline constexpr float fontMenuPx = 15.0f;
 // bang co nhan, wrap toi da 400 px nhu JUCE.
 inline constexpr float fontTooltipPx = 14.0f;
 inline constexpr int tooltipMaxWidthPx = 400;
+// Vong R: le ngang/doc cua hop tooltip (padding JUCE V2 +14/+6);
+// chu phai wrap theo be rong that tru le nay, khong wrap co
+// dinh 400 px roi bi cat khi hop bi kep hep hon.
+inline constexpr int tooltipPaddingWidthPx = 14;
+inline constexpr int tooltipPaddingHeightPx = 6;
 inline constexpr float fontReadoutPx = 19.0f;
 inline constexpr int buttonNarrowWidthPx = 76;
 inline constexpr int buttonTinyWidthPx = 56;
@@ -102,6 +107,124 @@ inline constexpr float fontMinimumPx = 6.0f;
 // Ban kinh bo goc nut/combo thuong; khung 1-5 px phai kep theo
 // canh ngan (vong O), khong ve bo goc lon hon nua khung.
 inline constexpr float cornerRadiusPx = 3.0f;
+// Vong S: lam sach chu tooltip/menu/concertina dong bo mien
+// GraphPaint S + AudioTypes S: dau to hop mo coi (Latin +
+// Hebrew/Arabic/Indic/Tibetan/kana; vong T them dau accent
+// Hebrew U+0591..U+05AF + Arabic U+0610..U+061A, vong U them
+// dau Arabic Extended/Indic stress dong bo AudioTypes U/
+// GraphPaint U) dau chu/sau khoang trang/
+// sau xuong dong bi bo thay glyph hop, sau chu goc giu nguyen
+// (tieng Viet phan ra); format Cf con sot/surrogate le/qua
+// U+10FFFF bo; fullwidth U+FF01..U+FF5E ve ASCII; khoang
+// trang Unicode ve space, tach dong/doan ve \n (toi da 2),
+// gop space lien tiep, cat space/xuong dong dau-cuoi. Chu chi
+// dau mo coi/format ve rong.
+inline bool tooltipCombiningCodePoint(juce::uint32 ch) {
+    return (ch >= 0x0300 && ch <= 0x036f)
+        || (ch >= 0x0483 && ch <= 0x0489)
+        || (ch >= 0x0591 && ch <= 0x05af)
+        || (ch >= 0x05b0 && ch <= 0x05bd) || ch == 0x05bf
+        || (ch >= 0x05c1 && ch <= 0x05c2)
+        || (ch >= 0x05c4 && ch <= 0x05c7)
+        || (ch >= 0x0610 && ch <= 0x061a)
+        || (ch >= 0x0898 && ch <= 0x089f)
+        || (ch >= 0x08ca && ch <= 0x08e1)
+        || (ch >= 0x08e3 && ch <= 0x08ff)
+        || (ch >= 0x0951 && ch <= 0x0954) || ch == 0x09fe
+        || ch == 0x0a51 || ch == 0x0b55
+        || (ch >= 0x1cd0 && ch <= 0x1cd2)
+        || (ch >= 0x1cd4 && ch <= 0x1ce0)
+        || (ch >= 0x1ce2 && ch <= 0x1ce8) || ch == 0x1ced
+        || ch == 0x1cf4 || (ch >= 0x1cf8 && ch <= 0x1cf9)
+        || (ch >= 0xa8e0 && ch <= 0xa8f1)
+        || (ch >= 0x064b && ch <= 0x065f) || ch == 0x0670
+        || (ch >= 0x06d6 && ch <= 0x06dc)
+        || (ch >= 0x06df && ch <= 0x06e4)
+        || (ch >= 0x06e7 && ch <= 0x06e8)
+        || (ch >= 0x06ea && ch <= 0x06ed)
+        || ch == 0x093c || ch == 0x09bc || ch == 0x0a3c
+        || ch == 0x0b3c || ch == 0x0c56 || ch == 0x0dca
+        || (ch >= 0x0f71 && ch <= 0x0f84)
+        || ch == 0x3099 || ch == 0x309a
+        || (ch >= 0x1ab0 && ch <= 0x1aff)
+        || (ch >= 0x1dc0 && ch <= 0x1dff)
+        || (ch >= 0x20d0 && ch <= 0x20ff)
+        || (ch >= 0xfe20 && ch <= 0xfe2f);
+}
+inline bool tooltipSpaceCodePoint(juce::uint32 ch) {
+    return ch == 0x09 || ch == 0x20 || ch == 0x00a0
+        || ch == 0x1680 || (ch >= 0x2000 && ch <= 0x200a)
+        || ch == 0x202f || ch == 0x205f || ch == 0x3000;
+}
+inline bool tooltipLineBreakCodePoint(juce::uint32 ch) {
+    return ch == 0x0a || ch == 0x0b || ch == 0x0c
+        || ch == 0x0d || ch == 0x85 || ch == 0x2028
+        || ch == 0x2029;
+}
+inline bool tooltipInvisibleCodePoint(juce::uint32 ch) {
+    if (tooltipSpaceCodePoint(ch) || tooltipLineBreakCodePoint(ch))
+        return false;
+    return ch < 0x20 || (ch >= 0x7f && ch <= 0x9f)
+        || ch == 0x00ad || ch == 0x034f
+        || (ch >= 0x0600 && ch <= 0x0605) || ch == 0x061c
+        || ch == 0x06dd || ch == 0x070f || ch == 0x0890
+        || ch == 0x0891 || ch == 0x08e2 || ch == 0x115f
+        || ch == 0x1160 || ch == 0x17b4 || ch == 0x17b5
+        || (ch >= 0x180b && ch <= 0x180d) || ch == 0x180f
+        || (ch >= 0x200b && ch <= 0x200f)
+        || (ch >= 0x202a && ch <= 0x202e)
+        || (ch >= 0x2060 && ch <= 0x206f) || ch == 0x3164
+        || (ch >= 0xfe00 && ch <= 0xfe0f) || ch == 0xfeff
+        || ch == 0xffa0 || (ch >= 0xd800 && ch <= 0xdfff)
+        || ch > 0x10ffff || (ch >= 0xfff0 && ch <= 0xfffc)
+        || (ch >= 0xfdd0 && ch <= 0xfdef)
+        || (ch & 0xfffe) == 0xfffe || ch == 0x110bd
+        || ch == 0x110cd || (ch >= 0x13430 && ch <= 0x1343f)
+        || ch == 0xe0001 || (ch >= 0xe0020 && ch <= 0xe007f)
+        || (ch >= 0xe0100 && ch <= 0xe01ef);
+}
+inline juce::String cleanTooltipText(const juce::String& text) {
+    juce::String out;
+    auto p = text.getCharPointer();
+    bool hasBase = false, pendingSpace = false, lastWasCR = false;
+    int pendingBreaks = 0;
+    while (!p.isEmpty()) {
+        const auto raw = (juce::uint32)p.getAndAdvance();
+        const juce::uint32 cp = (raw >= 0xff01 && raw <= 0xff5e)
+                                    ? raw - 0xfee0 : raw;
+        const auto ch = (juce::juce_wchar)cp;
+        if (tooltipLineBreakCodePoint(cp)) {
+            if (!(ch == '\n' && lastWasCR) && out.isNotEmpty())
+                pendingBreaks = juce::jmin(2, pendingBreaks + 1);
+            pendingSpace = false;
+            hasBase = false;
+            lastWasCR = (ch == '\r');
+            continue;
+        }
+        lastWasCR = false;
+        if (tooltipSpaceCodePoint(cp)) {
+            if (out.isNotEmpty() && pendingBreaks == 0)
+                pendingSpace = true;
+            hasBase = false;
+            continue;
+        }
+        if (tooltipInvisibleCodePoint(cp)) continue;
+        if (tooltipCombiningCodePoint(cp)) {
+            if (hasBase) out.appendChar(ch);
+            continue;
+        }
+        if (pendingBreaks > 0)
+            for (int i = 0; i < pendingBreaks; ++i)
+                out.appendChar('\n');
+        else if (pendingSpace)
+            out.appendChar(' ');
+        pendingBreaks = 0;
+        pendingSpace = false;
+        out.appendChar(ch);
+        hasBase = true;
+    }
+    return out;
+}
 } // namespace mn::ui
 
 struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
@@ -137,6 +260,20 @@ struct SuiteLookAndFeel final : juce::LookAndFeel_V4 {
                                           juce::Rectangle<int>) override;
     void drawTooltip(juce::Graphics&, const juce::String&, int,
                      int) override;
+    // Vong S: MenuBar/ConcertinaPanel khong co ColourIds rieng,
+    // V4 ve nen/chu mac dinh lech skin (font MenuBar da dong bo
+    // vong Q nhung nen/chu chua); ve theo mau popup/tab skin,
+    // chu qua cleanTooltipText nhu tooltip.
+    void drawMenuBarBackground(juce::Graphics&, int, int, bool,
+                               juce::MenuBarComponent&) override;
+    void drawMenuBarItem(juce::Graphics&, int, int, int,
+                         const juce::String&, bool, bool, bool,
+                         juce::MenuBarComponent&) override;
+    void drawConcertinaPanelHeader(juce::Graphics&,
+                                   const juce::Rectangle<int>&,
+                                   bool, bool,
+                                   juce::ConcertinaPanel&,
+                                   juce::Component&) override;
     void drawButtonBackground(juce::Graphics&, juce::Button&, const juce::Colour&,
                               bool over, bool down) override;
     void drawPopupMenuBackground(juce::Graphics&, int, int) override;

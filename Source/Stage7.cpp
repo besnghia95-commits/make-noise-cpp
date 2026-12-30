@@ -867,7 +867,15 @@ SubMapMetrics optimizeSubMap(SubMapConfig& cfg,int objective){
         if(tripleDelayRound()){
             refineReport(reportSmallSteps,4);
             if(pairMoveRounds(1))
-                refineReport(reportSmallSteps,4);}}
+                refineReport(reportSmallSteps,4);
+            // Vong Q: diem yen bo ba thu ba con toi da ~0,28
+            // tren probe vong P; them dung mot luot quet ba
+            // sub thu ba khi luot thu hai duoc nhan, cung
+            // guard/snapshot/kep hieu dung, toi da 3 luot.
+            if(tripleDelayRound()){
+                refineReport(reportSmallSteps,4);
+                if(pairMoveRounds(1))
+                    refineReport(reportSmallSteps,4);}}}
     // Ket qua cuoi tren luoi bao cao xau hon ban tot nhat da gap
     // (toi uu theo luoi tho 15x11) thi tra ban tot nhat do, khong
     // giao metrics bao cao te hon ban dau.
@@ -913,28 +921,81 @@ static bool normalizePresetText(juce::String& body){
         if(c0<0x80){cp=c0;len=1;}
         else if((c0&0xE0)==0xC0){cp=c0&0x1F;len=2;}
         else if((c0&0xF0)==0xE0){cp=c0&0x0F;len=3;}
-        else if((c0&0xF8)==0xF0){cp=c0&0x07;len=4;}
+        else if(c0>=0xF0&&c0<=0xF4){cp=c0&0x07;len=4;}
         else return false;
         for(size_t k=1;k<len;++k){
             const auto ck=(unsigned char)raw[i+k];
             if((ck&0xC0)!=0x80)return false;
             cp=(cp<<6)|(ck&0x3F);}
         if(cp==0||(len==2&&cp<0x80)||(len==3&&cp<0x800)
-           ||(len==4&&cp<0x10000)||cp>0x10FFFF
-           ||(cp>=0xD800&&cp<=0xDFFF))return false;
+           ||(len==4&&cp<0x10000))return false;
         i+=len;
+        // Vong R (dong bo AudioTypes/Stage5/Config R): surrogate
+        // le dang CESU (ED A0..ED BF) va cp qua U+10FFFF dang
+        // F4 90.. khong mang nghia trong preset khoa/so ASCII,
+        // bo nhu format vo hinh thay vi chan ca file; UTF-8 hong
+        // that (byte dau F5..FF/thieu byte tiep/overlong/NUL)
+        // van bi tu choi o tren. Hangul ED 80..ED 9F la
+        // U+D000..U+D7FF hop le, giu nguyen de parse tu choi ro.
+        if((cp>=0xD800&&cp<=0xDFFF)||cp>0x10FFFF)continue;
+        // Chu/so/dau fullwidth U+FF01..U+FF5E dan tu web/tai
+        // lieu (khoa/so/dau =/dau phay/dau tru fullwidth) chuan
+        // hoa ve ASCII tuong ung truoc khi tach dong/khoa.
+        if(cp>=0xFF01&&cp<=0xFF5E){out+=(char)(cp-0xFEE0);continue;}
         if(cp==0x2212||(cp>=0x2010&&cp<=0x2015)){out+='-';continue;}
         if(cp==0x00A0||cp==0x1680||(cp>=0x2000&&cp<=0x200A)
            ||cp==0x202F||cp==0x205F||cp==0x3000){out+=' ';continue;}
+        // Tach dong/doan U+2028/U+2029 (dan tu web/tai lieu,
+        // cung Stage5/Capture vong Q): thanh xuong dong that
+        // truoc khi tach dong, khong gop hai khoa vao mot dong
+        // lam parse tu choi ca file.
+        if(cp==0x2028||cp==0x2029){out+='\n';continue;}
         // Dau to hop (cung mien isCombiningMarkChar AudioTypes
         // vong P): preset chi co khoa/so ASCII, dau to hop mo
         // coi sau khoang trang/dau =/so hay sau khoa deu khong
         // mang nghia, bo nhu format vo hinh; khoa la/rac that
         // van bi tu choi o parse duoi.
         if((cp>=0x0300&&cp<=0x036F)||(cp>=0x0483&&cp<=0x0489)
+           // Vong R: dau Hebrew/Arabic/Indic/Tibetan/kana cung
+           // mien isCombiningMark Config R, bo nhu dau Latin.
+           // Vong S: dau accent Hebrew U+0591..U+05AF + Arabic
+           // U+0610..U+061A (no vong R, dong bo Config S).
+           // Vong T: dau Arabic Extended-B U+0898..U+089F,
+           // Extended-A U+08CA..U+08E1/U+08E3..U+08FF (U+08E2
+           // format Cf da bo rieng o duoi) + Indic stress
+           // Devanagari U+0951..U+0954/Bengali U+09FE/Gurmukhi
+           // U+0A51/Oriya U+0B55/Vedic U+1CD0..U+1CD2/
+           // U+1CD4..U+1CE0/U+1CE2..U+1CE8/U+1CED/U+1CF4/
+           // U+1CF8..U+1CF9 (tru U+1CE1 Mc) + Devanagari Ext
+           // U+A8E0..U+A8F1 (no vong S, dong bo Config T).
+           ||(cp>=0x0591&&cp<=0x05AF)||(cp>=0x0610&&cp<=0x061A)
+           ||(cp>=0x0898&&cp<=0x089F)
+           ||(cp>=0x08CA&&cp<=0x08E1)||(cp>=0x08E3&&cp<=0x08FF)
+           ||(cp>=0x0951&&cp<=0x0954)||cp==0x09FE||cp==0x0A51
+           ||cp==0x0B55
+           ||(cp>=0x1CD0&&cp<=0x1CD2)||(cp>=0x1CD4&&cp<=0x1CE0)
+           ||(cp>=0x1CE2&&cp<=0x1CE8)||cp==0x1CED||cp==0x1CF4
+           ||(cp>=0x1CF8&&cp<=0x1CF9)
+           ||(cp>=0xA8E0&&cp<=0xA8F1)
+           ||(cp>=0x05B0&&cp<=0x05BD)||cp==0x05BF
+           ||(cp>=0x05C1&&cp<=0x05C2)||(cp>=0x05C4&&cp<=0x05C7)
+           ||(cp>=0x064B&&cp<=0x065F)||cp==0x0670
+           ||(cp>=0x06D6&&cp<=0x06DC)||(cp>=0x06DF&&cp<=0x06E4)
+           ||(cp>=0x06E7&&cp<=0x06E8)||(cp>=0x06EA&&cp<=0x06ED)
+           ||cp==0x093C||cp==0x09BC||cp==0x0A3C||cp==0x0B3C
+           ||cp==0x0C56||cp==0x0DCA||(cp>=0x0F71&&cp<=0x0F84)
+           ||cp==0x3099||cp==0x309A
            ||(cp>=0x1AB0&&cp<=0x1AFF)||(cp>=0x1DC0&&cp<=0x1DFF)
            ||(cp>=0x20D0&&cp<=0x20FF)||(cp>=0xFE20&&cp<=0xFE2F))
             continue;
+        // Format Cf con sot (dong bo Menu/Config vong Q):
+        // U+0600..U+0605/U+06DD/U+070F/U+0890..U+0891/U+08E2/
+        // U+110BD/U+110CD/U+13430..U+1343F khong mang nghia
+        // trong preset khoa/so ASCII, bo nhu format vo hinh.
+        if((cp>=0x0600&&cp<=0x0605)||cp==0x06DD||cp==0x070F
+           ||(cp>=0x0890&&cp<=0x0891)||cp==0x08E2
+           ||cp==0x110BD||cp==0x110CD
+           ||(cp>=0x13430&&cp<=0x1343F))continue;
         if(cp==0x00AD||cp==0x034F||cp==0x061C||cp==0x115F
            ||cp==0x1160||cp==0x17B4||cp==0x17B5
            ||(cp>=0x180B&&cp<=0x180D)||cp==0x180E||cp==0x180F
@@ -1968,6 +2029,46 @@ bool stage7SelfTest(juce::String& log){
      chk(effRep.contains(juce::String::fromUTF8("delay tới 41.1111 ms"))
          &&effRep.contains("gain -12.03125..12.00000 dB"),
          "report canh bao hieu dung du thap phan");}
+    { // Vong Q: preset format Cf con sot + tach dong U+2028.
+     SubMapConfig cfCfg;applySubLayout(cfCfg,2,2,1.0);
+     auto cfText=subMapSerialize(cfCfg)
+         .replace("freq=",juce::String::fromUTF8("freq=\xd8\x80"))
+         .replace("spacing",juce::String::fromUTF8("spacing\xf0\x93\x90\xb0"))
+         .replace("\nfreq=",juce::String::fromUTF8("\xe2\x80\xa8" "freq="));
+     SubMapConfig cfBack;
+     chk(subMapParse(cfText,cfBack)
+         &&std::abs(cfBack.freq-cfCfg.freq)<1e-6
+         &&std::abs(cfBack.spacing-cfCfg.spacing)<1e-6,
+         "preset format Cf con sot/tach dong U+2028 nap dung");}
+    { // Vong R: dau Hebrew/kana, surrogate le CESU, fullwidth.
+     SubMapConfig rCfg;applySubLayout(rCfg,2,2,1.0);
+     auto rText=subMapSerialize(rCfg)
+         .replace("freq=",juce::String::fromUTF8(
+             "\xef\xbd\x86\xef\xbd\x92\xef\xbd\x85\xef\xbd\x91\xef\xbc\x9d"
+             "\xd6\xb0\xe3\x82\x99\xed\xa0\x80"));
+     SubMapConfig rBack;
+     chk(subMapParse(rText,rBack)
+         &&std::abs(rBack.freq-rCfg.freq)<1e-6,
+         "preset dau Hebrew/kana surrogate le fullwidth nap dung");}
+    { // Vong S: dau accent Hebrew U+0591 + Arabic U+0610.
+     SubMapConfig sCfg;applySubLayout(sCfg,2,2,1.0);
+     auto sText=subMapSerialize(sCfg)
+         .replace("freq=",juce::String::fromUTF8(
+             "freq=\xd6\x91\xd8\x90"));
+     SubMapConfig sBack;
+     chk(subMapParse(sText,sBack)
+         &&std::abs(sBack.freq-sCfg.freq)<1e-6,
+         "preset dau accent Hebrew/Arabic nap dung");}
+    { // Vong T: dau Arabic Extended U+08CA/U+0898 + Indic
+      // stress U+0951 + Devanagari Ext U+A8E0.
+     SubMapConfig tCfg;applySubLayout(tCfg,2,2,1.0);
+     auto tText=subMapSerialize(tCfg)
+         .replace("freq=",juce::String::fromUTF8(
+             "freq=\xe0\xa3\x8a\xe0\xa2\x98\xe0\xa5\x91\xea\xa3\xa0"));
+     SubMapConfig tBack;
+     chk(subMapParse(tText,tBack)
+         &&std::abs(tBack.freq-tCfg.freq)<1e-6,
+         "preset dau Arabic Extended/Indic stress nap dung");}
     chk(subMapReport(arc,subAudienceMetrics(arc)).contains(juce::String::fromUTF8("điểm nguồn"))
         &&subMapReport(arc,subAudienceMetrics(arc)).contains(juce::String::fromUTF8("nhập tay DSP")),
         "bao cao ghi mo hinh diem nguon + nhap tay DSP");
