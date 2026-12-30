@@ -267,7 +267,7 @@ juce::String truncatedFileName(const juce::String& name, int maxBytes) {
     int cut = maxBytes;
     const auto* p = (const unsigned char*) utf8.getAddress();
     while (cut > 0 && (p[cut] & 0xc0) == 0x80) --cut;
-    return juce::String::fromUTF8(p, cut);
+    return juce::String::fromUTF8((const char*) p, cut);
 }
 juce::File uniqueSiblingTmp(const juce::File& dest, const char* tag) {
     static std::atomic<unsigned int> counter { 0 };
@@ -2626,7 +2626,7 @@ bool legacyCfgParseNum(const juce::String& text, double& value) {
             else if ((c & 0xf0) == 0xe0) { cp = c & 0x0f; len = 3; }
             else if ((c & 0xf8) == 0xf0) { cp = c & 0x07; len = 4; }
             if (i + len > n) {
-                kept += juce::String::fromUTF8(p + i, (int) (n - i));
+                kept += juce::String::fromUTF8((const char*) (p + i), (int) (n - i));
                 break;
             }
             for (size_t k = 1; k < len; ++k)
@@ -4092,13 +4092,13 @@ bool configSnapshotSelfTest(juce::String& log) {
               store.saveSlot(4, juce::String::fromUTF8("Dàn cưới"),
                              sampleSnapshot("dup-base", 0), &error));
         check(juce::String::fromUTF8("tên ô trùng khoảng trắng Unicode bị từ chối"),
-              !store.saveSlot(5, juce::String::fromUTF8("Dàn\xc2\xa0cưới"),
+              !store.saveSlot(5, juce::String::fromUTF8("Dàn\xc2\xa0" "cưới"),
                               sampleSnapshot("dup-in", 0), &error));
         juce::var legacyN;
         check(juce::String::fromUTF8("cfg legacy Cal dấu trừ Unicode áp đúng"),
               ConfigSnapshotStore::importLegacyCfgV0630(
                   sampleSnapshot("legacy-n", 0),
-                  juce::String::fromUTF8("In1Cal=\xe2\x88\x922,5\n"),
+                  juce::String::fromUTF8("In1Cal=\xe2\x88\x92" "2,5\n"),
                   legacyN, &error)
                   && (double) legacyN.getProperty("device", juce::var())
                              .getProperty("calOffsetCh0", 999.0) == -2.5);
@@ -4116,7 +4116,7 @@ bool configSnapshotSelfTest(juce::String& log) {
               !store.saveSlot(5, juce::String::fromUTF8("Dàn  cưới"),
                               sampleSnapshot("dup-o", 0), &error));
         check(juce::String::fromUTF8("tên ô bắt đầu dấu tổ hợp bị từ chối"),
-              !store.saveSlot(4, juce::String::fromUTF8("\xcc\x80Dàn"),
+              !store.saveSlot(4, juce::String::fromUTF8("\xcc\x80" "Dàn"),
                               sampleSnapshot("comb-o", 0), &error));
         juce::var legacyO;
         check(juce::String::fromUTF8("cfg legacy Cal tag astral áp đúng"),

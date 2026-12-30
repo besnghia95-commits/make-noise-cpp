@@ -1078,7 +1078,7 @@ bool audioBackendSelfTest(juce::String& log){
   std::vector<DeviceInfo> raw3;
   {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:6";
    d.name=juce::String::fromUTF8("Line\xc2\x85(UMC204HD)\xe2\x80\xae\xef\xbb\xbf");
-   d.note=juce::String::fromUTF8("ghi\xe2\x81\xa6chu");
+   d.note=juce::String::fromUTF8("ghi\xe2\x81\xa6" "chu");
    d.inputChannels=2;d.identity="winmm:3409:4105:Line (UMC204HD)";
    raw3.push_back(d);
    DeviceInfo dup=d;dup.note="note khac";raw3.push_back(dup);
@@ -1127,7 +1127,7 @@ bool audioBackendSelfTest(juce::String& log){
   std::vector<DeviceInfo> raw5;
   {DeviceInfo d;d.backend=BackendKind::WinMM;d.id="winmm-in:11";
    d.name=juce::String::fromUTF8("Line\xe2\x80\x8b(UMC204HD)\xe2\x81\xa0");
-   d.note=juce::String::fromUTF8("ghi\xe2\x80\xa8chu\xe2\x80\xa9");
+   d.note=juce::String::fromUTF8("ghi\xe2\x80\xa8" "chu\xe2\x80\xa9");
    d.inputChannels=2;d.identity="winmm:3409:4105:Line (UMC204HD)";
    raw5.push_back(d);
    DeviceInfo big=d;big.id="winmm-in:12";
@@ -2141,7 +2141,7 @@ bool audioBackendSelfTest(juce::String& log){
   a.inputChannels=2;a.outputChannels=2;a.sampleRates={48000};
   raw10.push_back(a);
   DeviceInfo b;b.backend=BackendKind::Asio;
-  b.id=juce::String::fromUTF8("asio:\xe2\x81\xa1DriverX\xe2\x81\xa2");
+  b.id=juce::String::fromUTF8("asio:\xe2\x81\xa1" "DriverX\xe2\x81\xa2");
   b.name="";b.inputChannels=2;b.outputChannels=2;
   b.sampleRates={48000};raw10.push_back(b);
   DeviceInfo c;c.backend=BackendKind::Asio;c.id="asio:Cluster";
@@ -2185,7 +2185,7 @@ bool audioBackendSelfTest(juce::String& log){
   d.name=juce::String::repeatedString(
     juce::String::fromUTF8("\xd8\x80"),9000)
    +juce::String::fromUTF8("Line\xf0\x93\x80\xb0R");
-  d.note=juce::String::fromUTF8("ghi\xd8\x80chu")
+  d.note=juce::String::fromUTF8("ghi\xd8\x80" "chu")
    +juce::String::charToString((juce::juce_wchar)0xD800)+"x";
   d.inputChannels=2;
   d.identity="winmm:3409:4107:Line R";
