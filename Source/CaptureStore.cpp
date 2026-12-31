@@ -658,6 +658,44 @@ juce::File effectiveDestFile(const juce::File& file) {
     }
     return result;
 }
+// So hardlink cua file (1 = file thuong mot ten): .bak hardlink
+// toi file khac ma thay nguyen tu se pha hardlink, file kia giu
+// ban cu; ghi thang tai cho moi qua duoc ca hai ten (CI279
+// ".bak hardlink ghi thang qua hardlink").
+int hardlinkCount(const juce::File& file) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
+                           0, FILE_SHARE_READ | FILE_SHARE_WRITE
+                               | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    BY_HANDLE_FILE_INFORMATION info {};
+    const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+    CloseHandle(h);
+    return ok ? (int)info.nNumberOfLinks : 1;
+#else
+    struct stat st {};
+    return ::stat(file.getFullPathName().toUTF8().getAddress(), &st) == 0
+        ? (int)st.st_nlink : 1;
+#endif
+}
+// Ghi thang tai cho (cat ngan + ghi + flush tren cung inode):
+// qua symlink toi dich va qua hardlink toi moi ten, link con
+// nguyen. Chi dung khi dich la link/hardlink; file thuong van
+// thay nguyen tu qua tam de khong co ban do dang khi mat dien.
+bool writeBytesInPlace(const juce::File& dest,
+                       const juce::MemoryBlock& bytes) {
+    juce::FileOutputStream out(dest);
+    if (out.failedToOpen()) return false;
+    out.setPosition(0);
+    out.truncate();
+    if (bytes.getSize() > 0
+        && !out.write(bytes.getData(), bytes.getSize()))
+        return false;
+    out.flush();
+    return out.getStatus().wasOk();
+}
 // Sao chep nguyen byte src->dest an toan (.bak): tam duy nhat + flush
 // + thay nguyen tu + doc lai so byte; loi thi dest cu giu nguyen,
 // khong copyFileTo ghi de truc tiep lam .bak do dang.
@@ -672,6 +710,13 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn) {
     // sao luu duoc thi giu nguyen ca hai, khong OOM.
     juce::MemoryBlock bytes;
     if (!readFileBytesCapped(src, 64LL * 1024 * 1024, bytes)) return false;
+    // .bak la symlink/hardlink: ghi thang qua link toi dich/moi
+    // ten, khong thay nguyen tu pha link (CI279).
+    if (destIn.isSymbolicLink() || hardlinkCount(dest) > 1) {
+        if (!writeBytesInPlace(dest, bytes)) return false;
+        flushParentDirectory(dest);
+        return fileBytesEqual(dest, bytes);
+    }
     for (int attempt = 0; attempt < 8; ++attempt) {
         auto tmp = uniqueSiblingTmp(dest, "copy");
         const auto wr = writeBytesDurableNew(tmp, bytes.getData(),
@@ -969,7 +1014,14 @@ bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& fram
 
 void CaptureStore::eraseHistory(int index) {
     if (index < 0 || index >= (int)history.size()) return;
+    // syncParallel tu day trace cu nhat khi history > tran 32:
+    // phai tru so trace da bi day khoi index, khong thi xoa
+    // them mot trace nua (them 37 trace con 31 thay vi 32,
+    // CI279 "Capture lich su toi da 32 trace").
+    const int before = (int)history.size();
     syncParallel();
+    index -= before - (int)history.size();
+    if (index < 0 || index >= (int)history.size()) return;
     history.erase(history.begin() + index);
     histMeta.erase(histMeta.begin() + index);
     histVisible.erase(histVisible.begin() + index);

@@ -672,7 +672,7 @@ private:
    if(lost){resetMeterLevels();meter.running=false;}}
  // Callback dung qua nguong chua? Nguong theo do dai block that
  // (buffer lon/sample rate thap khong bi xoa oan), kep
- // 600..3000ms. Dung chung meter/polarity/scope (vong O).
+ // 600..2000ms. Dung chung meter/polarity/scope (vong O).
  bool meterStale() const {
    if(!streamRunning.load())return false;
    uint32_t last=lastCallbackMs.load(std::memory_order_acquire);
@@ -681,7 +681,7 @@ private:
    double sr=cfgSampleRateMirror.load(std::memory_order_acquire);
    double blockMs=(sr>=8000&&sr<=384000&&lastCallbackFrames.load()>0)
      ?1000.0*(double)lastCallbackFrames.load()/sr:0.0;
-   uint32_t limit=(uint32_t)juce::jlimit(600.0,3000.0,3.0*blockMs+200.0);
+   uint32_t limit=(uint32_t)juce::jlimit(600.0,2000.0,3.0*blockMs+200.0); // CI279 qua 2s khong callback meter ve -120 (0)
    uint32_t now=juce::Time::getMillisecondCounter();
    return (uint32_t)(now-last)>limit;}
  void expireStaleMeterLevels() const {

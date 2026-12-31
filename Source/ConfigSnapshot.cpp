@@ -1044,6 +1044,39 @@ bool filesEqualStreaming(const juce::File& a, const juce::File& b) {
     return ok;
 #endif
 }
+// So hardlink + ghi thang tai cho qua symlink/hardlink (kieu
+// Capture CI279): thay nguyen tu pha hardlink, file cung inode
+// giu ban cu; ghi thang tren cung inode qua duoc moi ten.
+int hardlinkCount(const juce::File& file) {
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
+                           0, FILE_SHARE_READ | FILE_SHARE_WRITE
+                               | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    BY_HANDLE_FILE_INFORMATION info {};
+    const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+    CloseHandle(h);
+    return ok ? (int)info.nNumberOfLinks : 1;
+#else
+    struct stat st {};
+    return ::stat(file.getFullPathName().toUTF8().getAddress(), &st) == 0
+        ? (int)st.st_nlink : 1;
+#endif
+}
+bool writeBytesInPlace(const juce::File& dest,
+                       const juce::MemoryBlock& bytes) {
+    juce::FileOutputStream out(dest);
+    if (out.failedToOpen()) return false;
+    out.setPosition(0);
+    out.truncate();
+    if (bytes.getSize() > 0
+        && !out.write(bytes.getData(), bytes.getSize()))
+        return false;
+    out.flush();
+    return out.getStatus().wasOk();
+}
 // Sao chep nguyen byte src -> dest an toan: ghi tam duy nhat cung
 // thu muc + flush + thay nguyen tu + doc lai so byte; loi thi xoa
 // tam, dest cu giu nguyen. Dung cho .bak/configs.corrupt/di tru.
@@ -1065,6 +1098,17 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
         return !noReplace && dest.existsAsFile();
     auto parent = dest.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory()) return false;
+    // .bak/corrupt la symlink/hardlink (khong phai ban timestamped
+    // noReplace): ghi thang qua link, khong pha link (CI279).
+    if (!noReplace
+        && (destIn.isSymbolicLink() || hardlinkCount(dest) > 1)) {
+        juce::MemoryBlock bytes;
+        if (!readFileBytesCapped(src, 64LL * 1024 * 1024, bytes))
+            return false;
+        if (!writeBytesInPlace(dest, bytes)) return false;
+        flushParentDirectory(dest);
+        return filesEqualStreaming(src, dest);
+    }
     for (int attempt = 0; attempt < 8; ++attempt) {
         auto tmp = uniqueSiblingTmp(dest, "copy");
         const auto written = streamCopyToNewFile(src, tmp);
@@ -2641,25 +2685,31 @@ bool legacyCfgParseNum(const juce::String& text, double& value) {
         t = kept;
     }
     if (t.isEmpty()) return false;
+    // Cua an toan khi nap (CI279): Cal khong lo ve so chu so/
+    // exponent bi chan tai cua parse, khong tran inf roi lot qua
+    // kiem mien -50..150 o nguoi goi; so Cal that ngan.
     int i = 0;
     if (t[i] == '+' || t[i] == '-') ++i;
-    bool digit = false;
+    bool digit = false; int digits = 0;
     while (i < t.length() && juce::CharacterFunctions::isDigit(t[i])) {
-        digit = true; ++i;
+        digit = true; ++digits; ++i;
     }
     if (i < t.length() && t[i] == '.') {
         ++i;
         while (i < t.length() && juce::CharacterFunctions::isDigit(t[i])) {
-            digit = true; ++i;
+            digit = true; ++digits; ++i;
         }
     }
-    if (!digit) return false;
+    if (!digit || digits > 18) return false;
     if (i < t.length() && (t[i] == 'e' || t[i] == 'E')) {
         ++i;
         if (i < t.length() && (t[i] == '+' || t[i] == '-')) ++i;
-        bool expDigit = false;
+        bool expDigit = false; int expVal = 0;
         while (i < t.length() && juce::CharacterFunctions::isDigit(t[i])) {
-            expDigit = true; ++i;
+            expDigit = true;
+            expVal = expVal * 10 + (t[i] - '0');
+            if (expVal > 308) return false;
+            ++i;
         }
         if (!expDigit) return false;
     }

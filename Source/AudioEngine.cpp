@@ -121,7 +121,10 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
     bool space=isInvisibleOrControlChar(c)||isUnicodeSpaceChar(c)
       ||(isCombiningMarkChar(c)&&atStartOrSpace);
     int oc=space?' ':c;
-    atStartOrSpace=space;
+    // CI279: khoang trang thuong cung la moc mo coi: dau to hop
+    // ngay sau ' ' khong co chu goc de bam, phai sach nhu dau ten
+    // (truoc day atStartOrSpace=false sau ' ' nen dau sot lai).
+    atStartOrSpace=space||oc==' ';
     if((int)out.size()>=cap){
      // Ky tu ke tiep la dau to hop bam chu cuoi da kep: lui ca
      // cum chu+dau o bien thay vi giu chu mat dau, tru cum chiem
@@ -144,6 +147,22 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   const int nameCap=d.backend==BackendKind::WinMM?32:256;
   d.name=cleanText(d.name,true,true,nameCap);
   d.note=cleanText(d.note,false);
+  // CI279: ten ASIO lay tu id, id/identity chua format Cf/C1/dau
+  // mo coi thi ve sinh suffix nhu ten thay vi loai ca driver o
+  // validDeviceIdIdentity (hasControlChar id). Identity WinMM
+  // phan ten ve sinh khop ten da sach.
+  if(d.backend==BackendKind::Asio){
+   if(d.id.startsWith("asio:"))
+    d.id="asio:"+cleanText(d.id.substring(5),true,true);
+   if(d.identity.startsWith("asio:"))
+    d.identity="asio:"+cleanText(d.identity.substring(5),true,true);}
+  if(d.backend==BackendKind::WinMM&&d.identity.startsWith("winmm:")){
+   auto tail=d.identity.substring(6);
+   auto midPid=tail.upToFirstOccurrenceOf(":",false,false)+":"
+    +tail.fromFirstOccurrenceOf(":",false,false)
+         .upToFirstOccurrenceOf(":",false,false);
+   if(tail.fromFirstOccurrenceOf(":",false,false).contains(":"))
+    d.identity="winmm:"+midPid+":"+d.name;}
   if(d.name.isEmpty()){
    // ASIO: ten driver nam ngay trong id (asio:<driver>), ten rong/
    // toan dieu khien thi lay suffix that thay vi an driver; suffix
@@ -262,6 +281,24 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
  if(cfg.input.backend==BackendKind::Unknown||cfg.output.backend==BackendKind::Unknown){
   lastStatus=juce::String::fromUTF8("Chưa chọn backend (Unknown): khai I-O rồi mới mở thiết bị");
   return juce::Result::fail(lastStatus);}
+ // CI279: identity/id/backend/rate/buffer/kenh khop nguyen thiet bi
+ // dang mo va chua mat ket noi thi tai dung engine, khong dong/mo
+ // lai (mat dong bo, giat tieng, generation nhay oan). Validate o
+ // tren da kiem identity khop danh sach that truoc khi tai dung.
+ if(backend&&!deviceLost()
+    &&config.input.id==cfg.input.id&&config.output.id==cfg.output.id
+    &&config.input.identity==cfg.input.identity
+    &&config.output.identity==cfg.output.identity
+    &&config.input.backend==cfg.input.backend
+    &&config.output.backend==cfg.output.backend
+    &&config.sampleRate==cfg.sampleRate
+    &&config.bufferFrames==cfg.bufferFrames
+    &&config.inputChannelCount==cfg.inputChannelCount
+    &&config.pairStart==cfg.pairStart
+    &&config.input.inputChannels==cfg.input.inputChannels
+    &&config.output.outputChannels==cfg.output.outputChannels){
+  lastStatus=backend->status();
+  return juce::Result::ok();}
  auto trial=makeBackendForKind(cfg.input.backend);
  if(!trial){lastStatus=juce::String::fromUTF8("Backend không khả dụng trên hệ điều hành này");return juce::Result::fail(lastStatus);}
  bool hadOld=backend!=nullptr,
@@ -384,7 +421,7 @@ juce::Result AudioEngine::open(const StreamConfig& cfg){
 juce::Result AudioEngine::start(){
  std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);
  analyzeGen->fetch_add(1,std::memory_order_release);
- if(!backend) return juce::Result::fail(juce::String::fromUTF8("Chưa mở thiết bị"));
+ if(!backend){meter.running=false;streamRunning=false;lastStatus=juce::String::fromUTF8("Chưa mở thiết bị (không ASIO/Shared khả dụng): start trả lỗi, không chạy im lặng — Làm mới, chọn I-O, Mở thiết bị rồi Chạy");return juce::Result::fail(lastStatus);}
  // Start hai lan: khong cham trang thai dang chay (reset TF/
  // seenCallback/actual roi backend bao loi lam streamRunning=false
  // trong khi stream that van chay). Idempotent: dang chay thi ok.
@@ -425,9 +462,14 @@ juce::Result AudioEngine::start(){
   r=juce::Result::fail(juce::String::fromUTF8(
     "Audio thread/backend start lỗi không xác định — đã dừng an toàn, đóng/mở lại thiết bị"));
  }
+ if(r.wasOk()&&backend->deviceLost())
+  r=juce::Result::fail(juce::String::fromUTF8(
+   "Thiết bị mất kết nối ngay khi start (không ASIO/Shared khả dụng?) — đã dừng an toàn, Làm mới rồi Mở thiết bị, Chạy"));
  if(r.failed()){try{backend->stop();}catch(...){}}
  meter.running=r.wasOk(); streamRunning=r.wasOk();
- lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backend->status():r.getErrorMessage();
+ juce::String backendStatus;
+ try{backendStatus=backend->status();}catch(...){backendStatus=juce::String::fromUTF8("backend không báo được trạng thái");}
+ lastStatus=r.wasOk()?juce::String::fromUTF8("Đang chạy: ")+backendStatus:r.getErrorMessage();
  return r;}
 void AudioEngine::stop(){
  std::lock_guard<std::recursive_mutex> analyzeLock(*analyzeMutex);

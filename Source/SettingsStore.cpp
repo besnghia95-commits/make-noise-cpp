@@ -13,6 +13,8 @@
 #if JUCE_WINDOWS
  #include <windows.h>
  #include <psapi.h>
+#else
+ #include <sys/stat.h>
 #endif
 namespace {
 // CPU/RAM tien trinh selftest (run98): Windows GetProcessTimes +
@@ -112,7 +114,10 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!intOneOf(root, "schemaVersion", {schemaVersion}, error)) return false;
     if (!intIn(root, "engines", 1, 4, error)) return false;
     if (!intIn(root, "oct", 1, 5, error)) return false;
-    if (!intIn(root, "backend", 1, 4, error)) return false;
+    // Main ghi backend=5 khi Unknown (chua chon duong am thanh),
+    // loadSettings de trong o backend; schema chan 5 thi doc dang
+    // Main khong luu/nap duoc, mat configVersion/analysis* kem theo.
+    if (!intIn(root, "backend", 1, 5, error)) return false;
     if (!intIn(root, "rate", 1, 3, error)) return false;
     if (!intIn(root, "buffer", 1, 4, error)) return false;
     if (!intIn(root, "sessionTraces", 0, CaptureStore::maxHistory, error)) return false;
@@ -398,6 +403,33 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
         if (!stringIn(root, "specDeviceName" + s, 512, true, error)) return false;
     }
 
+    // Truong Analysis/Config tuy chon (ban Main/Cal/Settings/
+    // Analysis ghi them): co mat thi dung kieu/mien, vang mat thi
+    // ban cu van nap; giu nguyen khi luu/nap nhu field la hop le.
+    if (obj->hasProperty("configVersion")
+        && !intIn(root, "configVersion", 0, 1000000, error))
+        return false;
+    if (obj->hasProperty("analysisEnabled")
+        && !boolIn(root, "analysisEnabled", error))
+        return false;
+    if (obj->hasProperty("analysisDeviceId")
+        && !stringIn(root, "analysisDeviceId", 512, true, error))
+        return false;
+    // Main ghi ten/cal/use du 8 kenh vao; schema cu chi bat buoc
+    // 0..1, kenh 2..7 co mat thi cung phai dung kieu/mien.
+    for (int i = 2; i < 8; ++i) {
+        juce::String s(i);
+        if (obj->hasProperty("inChanName" + s)
+            && !stringIn(root, "inChanName" + s, 256, true, error))
+            return false;
+        if (obj->hasProperty("calOffsetCh" + s)
+            && !doubleIn(root, "calOffsetCh" + s, -50.0, 150.0, error))
+            return false;
+        if (obj->hasProperty("inChanUse" + s)
+            && !boolIn(root, "inChanUse" + s, error))
+            return false;
+    }
+
     // Không thừa trường lạ: 286 schema cũ (13 gốc + 19 UI + 9 tab x5
     // + 9 preset x13 + 23 trường/engine x4) + 226 trường cố định Main
     // ghi thêm (suite/genMask/genType/genFreq/genLevelDb/spec-tfEngines/
@@ -635,11 +667,41 @@ bool legacyNum(const std::map<juce::String, juce::String>& kv,
                const char* key, double& value) {
     auto it = kv.find(key);
     if (it == kv.end() || it->second.isEmpty()) return false;
+    // Cua an toan khi nap (CI279): chuoi so khong lo (Cal hang nghin
+    // chu so/exponent khung) chan truoc getDoubleValue, khong quet/
+    // tran thanh inf roi kep/giu gia tri sai; so legacy that ngan.
+    if (it->second.length() > 64) return false;
     const auto s = it->second.replace(",", ".");
-    // getDoubleValue tra 0 cho chuoi khong phai so: kiem ky tu dau.
-    if (!juce::CharacterFunctions::isDigit(s[0]) && s[0] != '-'
-        && s[0] != '+' && s[0] != '.')
-        return false;
+    // Kiem toan chuoi la so (dau, chu so, mot dau cham, exponent
+    // nho), khong lay tien to nhu getDoubleValue ("94.5abc"/"1e999").
+    int i = 0;
+    if (s[i] == '-' || s[i] == '+') ++i;
+    bool digit = false; int digits = 0;
+    while (i < s.length() && juce::CharacterFunctions::isDigit(s[i])) {
+        digit = true; ++digits; ++i;
+    }
+    if (i < s.length() && s[i] == '.') {
+        ++i;
+        while (i < s.length()
+               && juce::CharacterFunctions::isDigit(s[i])) {
+            digit = true; ++digits; ++i;
+        }
+    }
+    if (!digit || digits > 18) return false;
+    if (i < s.length() && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < s.length() && (s[i] == '-' || s[i] == '+')) ++i;
+        bool expDigit = false; int expVal = 0;
+        while (i < s.length()
+               && juce::CharacterFunctions::isDigit(s[i])) {
+            expDigit = true;
+            expVal = expVal * 10 + (s[i] - '0');
+            if (expVal > 308) return false;
+            ++i;
+        }
+        if (!expDigit) return false;
+    }
+    if (i != s.length()) return false;
     value = s.getDoubleValue();
     return std::isfinite(value);
 }
@@ -1017,23 +1079,101 @@ static bool moveVerified(const juce::File& tmp, const juce::File& target,
     return target.existsAsFile() && target.loadFileAsString() == expectedText;
 }
 
+// So hardlink + ghi thang tai cho: .bak la symlink/hardlink thi
+// ghi thang qua link toi dich/moi ten cung inode, thay nguyen tu
+// qua tam se pha link va dich ngoai giu ban cu (CI279 ".bak
+// symlink/hardlink ghi thang qua link").
+static int hardlinkCount(const juce::File& file) {
+#if JUCE_WINDOWS
+    HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
+                           0, FILE_SHARE_READ | FILE_SHARE_WRITE
+                               | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING,
+                           FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    BY_HANDLE_FILE_INFORMATION info {};
+    const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+    CloseHandle(h);
+    return ok ? (int)info.nNumberOfLinks : 1;
+#else
+    struct stat st {};
+    return ::stat(file.getFullPathName().toUTF8().getAddress(), &st) == 0
+        ? (int)st.st_nlink : 1;
+#endif
+}
+static bool sameFileIdentity(const juce::File& a, const juce::File& b) {
+#if JUCE_WINDOWS
+    auto identityOf = [](const juce::File& f, unsigned long long& vol,
+                         unsigned long long& index) {
+        HANDLE h = CreateFileW(f.getFullPathName().toWideCharPointer(),
+                               0, FILE_SHARE_READ | FILE_SHARE_WRITE
+                                   | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info {};
+        const bool ok = GetFileInformationByHandle(h, &info) != FALSE;
+        CloseHandle(h);
+        if (!ok) return false;
+        vol = info.dwVolumeSerialNumber;
+        index = ((unsigned long long) info.nFileIndexHigh << 32)
+            | info.nFileIndexLow;
+        return true;
+    };
+    unsigned long long volA = 0, idxA = 0, volB = 0, idxB = 0;
+    return identityOf(a, volA, idxA) && identityOf(b, volB, idxB)
+        && idxA != 0 && volA == volB && idxA == idxB;
+#else
+    struct stat sa {}, sb {};
+    return ::stat(a.getFullPathName().toUTF8().getAddress(), &sa) == 0
+        && ::stat(b.getFullPathName().toUTF8().getAddress(), &sb) == 0
+        && sa.st_ino != 0
+        && sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+#endif
+}
+
 // Sao chép byte-exact qua file tạm duy nhất, kiểm copy + move + nội dung
 // đích; bất kỳ bước lỗi nào cũng không ghi đè/mất bản đích tốt hiện có.
+// Dich la symlink/hardlink: ghi thang qua link (byte nguyen ven ke
+// ca ban hong khong giai ma duoc, khong so qua text da giai ma
+// mat byte nhu truoc - CI279 "ban hong khong giai ma duoc noi
+// dung da ma hoa": ban sao corrupt phai giu dung byte goc).
 static bool copyFileVerified(const juce::File& source, const juce::File& target,
                              const juce::String& sourceText) {
     if (target.exists() && !target.existsAsFile()) return false;
+    juce::MemoryBlock sourceBytes;
+    if (!source.loadFileAsData(sourceBytes)) return false;
+    if (target.isSymbolicLink() || hardlinkCount(target) > 1) {
+        // .bak/corrupt tro ve chinh nguon thi khong phai ban sao
+        // doc lap: chan, nguon giu nguyen.
+        if (sameFileIdentity(source, target)) return false;
+        juce::FileOutputStream out(target);
+        if (out.failedToOpen()) return false;
+        out.setPosition(0);
+        out.truncate();
+        if (sourceBytes.getSize() > 0
+            && !out.write(sourceBytes.getData(), sourceBytes.getSize()))
+            return false;
+        out.flush();
+        if (out.getStatus().failed()) return false;
+        juce::MemoryBlock written;
+        return target.loadFileAsData(written) && written == sourceBytes;
+    }
     auto tmp = uniqueTmpSibling(target, "copy");
     if (tmp == juce::File()) return false;
-    if (!source.copyFileTo(tmp) || tmp.loadFileAsString() != sourceText
-        || tmp.getSize() != source.getSize()) {
+    juce::MemoryBlock tmpBytes;
+    if (!source.copyFileTo(tmp) || !tmp.loadFileAsData(tmpBytes)
+        || tmpBytes != sourceBytes) {
         tmp.deleteFile();
         return false;
     }
-    if (!moveVerified(tmp, target, sourceText)) {
+    if (!tmp.moveFileTo(target)) {
         tmp.deleteFile();
         return false;
     }
-    return true;
+    juce::MemoryBlock targetBytes;
+    return target.existsAsFile() && target.loadFileAsData(targetBytes)
+        && targetBytes == sourceBytes;
 }
 
 static bool writeViaTmpVerified(const juce::String& text, const juce::File& target) {
@@ -1177,6 +1317,15 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
                     + dirResult.getErrorMessage());
     if (file_.exists() && !file_.existsAsFile())
         return fail(juce::String::fromUTF8("settings.json đang là thư mục, không ghi đè: ")
+                    + file_.getFullPathName());
+    // settings.json la symlink tro ra ngoai: luu qua link bi chan,
+    // muc tieu ngoai va link giu nguyen, khong ghi de file la
+    // (CI279 "luu qua symlink bi chan, muc tieu ngoai khong doi").
+    // .bak symlink/hardlink thi nguoc lai ghi thang qua link o
+    // copyFileVerified.
+    if (file_.isSymbolicLink())
+        return fail(juce::String::fromUTF8(
+            "settings.json đang là symlink trỏ ra ngoài, không lưu qua link: ")
                     + file_.getFullPathName());
     auto bak = backupFile();
     if (bak.exists() && !bak.existsAsFile())

@@ -379,8 +379,11 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // thành UTF-8 chặt chứa C1 nên giữ nguyên.
   {
    std::string bytes; bool hasC1=false,latin1=true;
-   for(int i=0;i<scan.length();++i){
-    const unsigned int c=(unsigned int)scan[i];
+   // CI279: duyet CharPointer O(n); scan[i] cua JUCE quet lai tu
+   // dau moi chi so -> O(n^2) tren nhan 65536 ky tu, suite
+   // engine-card treo/timeout exit 4 truoc khi ghi marker.
+   for(auto ptr=scan.getCharPointer();!ptr.isEmpty();++ptr){
+    const unsigned int c=(unsigned int)*ptr;
     if(c>0xFF){latin1=false;break;}
     if(c>=0x80&&c<=0x9F)hasC1=true;
     bytes+=(char)c;}
@@ -415,17 +418,16 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // fullwidth, nhãn thường không thêm lượt sao chép.
   {
    bool hasFullwidth=false;
-   for(int i=0;i<scan.length();++i){
-    const juce::juce_wchar c=scan[i];
+   for(auto ptr=scan.getCharPointer();!ptr.isEmpty();++ptr){
+    const juce::juce_wchar c=*ptr;
     if(c>=0xFF01&&c<=0xFF5E){hasFullwidth=true;break;}}
    if(hasFullwidth){
     juce::String norm;
-    for(int i=0;i<scan.length();++i){
-     const juce::juce_wchar c=scan[i];
-     norm+=(c>=0xFF01&&c<=0xFF5E)
-      ?juce::String::charToString(
-         (juce::juce_wchar)(c-0xFEE0))
-      :scan.substring(i,i+1);}
+    for(auto ptr=scan.getCharPointer();!ptr.isEmpty();++ptr){
+     const juce::juce_wchar c=*ptr;
+     norm+=juce::String::charToString(
+      (c>=0xFF01&&c<=0xFF5E)
+       ?(juce::juce_wchar)(c-0xFEE0):c);}
     scan=norm;}}
   juce::String n=scan.trim();
   // Kể cả NUL U+0000: vòng lặp cũ bắt đầu từ 1 nên nhãn toàn
@@ -560,15 +562,14 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // dấu tổ hợp thành rỗng, bỏ/dùng nhãn dự phòng như nhãn rỗng.
   {
    juce::String cleaned; bool atStartOrSpace=true;
-   const int len=n.length();
-   for(int i=0;i<len;++i){
-    const juce::juce_wchar c=n[i];
+   for(auto ptr=n.getCharPointer();!ptr.isEmpty();++ptr){
+    const juce::juce_wchar c=*ptr;
     // Surrogate lẻ/quá U+10FFFF không phải ký tự Unicode hợp lệ:
     // bỏ như format vô hình, dấu tổ hợp ngay sau coi như mồ côi.
     if((c>=0xD800&&c<=0xDFFF)||c>0x10FFFF){
      atStartOrSpace=true;continue;}
     if(isCombining(c)&&atStartOrSpace)continue;
-    cleaned+=n.substring(i,i+1);
+    cleaned+=juce::String::charToString(c);
     atStartOrSpace=(c==' ');}
    n=cleaned.trim();}
   return cutLabel(n,44);};
