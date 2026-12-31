@@ -651,6 +651,7 @@ bool reparseNodeInfo(const juce::File& file, DWORD& attrs,
     attrs = 0;
     tag = 0;
     const DWORD accesses[] = { FILE_READ_ATTRIBUTES | FILE_READ_EA,
+                               FILE_READ_ATTRIBUTES, FILE_READ_EA,
                                0 };
     bool haveAny = false;
     for (const DWORD access : accesses) {
@@ -684,6 +685,25 @@ bool reparseNodeInfo(const juce::File& file, DWORD& attrs,
         // Co attrs nhung chua co tag: thu access du phong de lay
         // tag truoc khi ket luan node co phai link hay khong.
     }
+    if (tag == 0) {
+        // CI292: tag tu handle co the loi quyen du attrs doc
+        // duoc; FindFirstFileW tra attrs + tag reparse cua chinh
+        // node (dwReserved0) ke ca link treo, dung lam nguon tag
+        // du phong, khong dung lam cong ton tai duy nhat.
+        WIN32_FIND_DATAW findData {};
+        HANDLE find = FindFirstFileW(
+            file.getFullPathName().toWideCharPointer(), &findData);
+        if (find != INVALID_HANDLE_VALUE) {
+            if (!haveAny) {
+                attrs = findData.dwFileAttributes;
+                haveAny = true;
+            }
+            if ((findData.dwFileAttributes
+                 & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+                tag = findData.dwReserved0;
+            FindClose(find);
+        }
+    }
     return haveAny;
 }
 #endif
@@ -704,22 +724,12 @@ bool linkTargetIfSymlink(const juce::File& file, juce::File& target) {
     // mot so he thong; access 0 chi du phong khi ACL chan quyen
     // do, khong de DeviceIoControl loi quyen roi fallback
     // getLinkedTarget (link treo fallback tra nguyen duong link).
-    HANDLE h = CreateFileW(
-        file.getFullPathName().toWideCharPointer(),
-        FILE_READ_ATTRIBUTES | FILE_READ_EA,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        nullptr, OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
-        nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        h = CreateFileW(
-            file.getFullPathName().toWideCharPointer(), 0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE
-                | FILE_SHARE_DELETE,
-            nullptr, OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT
-                | FILE_FLAG_BACKUP_SEMANTICS,
-            nullptr);
+    // CI292: thu tung muc quyen doc du lieu reparse; handle mo
+    // duoc nhung DeviceIoControl loi quyen o muc nay phai thu
+    // muc tiep theo, khong roi thang fallback getLinkedTarget.
+    const DWORD payloadAccesses[] = {
+        FILE_READ_ATTRIBUTES | FILE_READ_EA, FILE_READ_EA,
+        FILE_READ_ATTRIBUTES, 0 };
     // CI290: moi nhanh parse reparse that bai deu roi xuong
     // getLinkedTarget nhu CaptureStore linkedTargetFile (ban cu
     // return false ngay khi DeviceIoControl/tag/ten loi, khong
@@ -731,14 +741,29 @@ bool linkTargetIfSymlink(const juce::File& file, juce::File& target) {
         return target.getFullPathName().isNotEmpty()
                && target != file;
     };
-    if (h == INVALID_HANDLE_VALUE) return fallback();
     alignas(8) unsigned char buffer[16384];
     DWORD returned = 0;
-    const bool ok = DeviceIoControl(
-        h, FSCTL_GET_REPARSE_POINT, nullptr, 0, buffer,
-        (DWORD) sizeof(buffer), &returned, nullptr) != FALSE;
-    CloseHandle(h);
-    if (!ok || returned < 16) return fallback();
+    bool ok = false;
+    for (const DWORD access : payloadAccesses) {
+        HANDLE h = CreateFileW(
+            file.getFullPathName().toWideCharPointer(), access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE
+                | FILE_SHARE_DELETE,
+            nullptr, OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT
+                | FILE_FLAG_BACKUP_SEMANTICS,
+            nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        returned = 0;
+        ok = DeviceIoControl(
+                 h, FSCTL_GET_REPARSE_POINT, nullptr, 0, buffer,
+                 (DWORD) sizeof(buffer), &returned, nullptr)
+             != FALSE;
+        CloseHandle(h);
+        if (ok && returned >= 16) break;
+        ok = false;
+    }
+    if (!ok) return fallback();
     struct ReparseLayout {
         ULONG tag; USHORT dataLength; USHORT reserved;
         USHORT substituteOffset; USHORT substituteLength;
@@ -761,21 +786,31 @@ bool linkTargetIfSymlink(const juce::File& file, juce::File& target) {
             pathBuffer + offset / sizeof(wchar_t),
             length / sizeof(wchar_t));
     };
-    auto name = nameAt(layout->printOffset, layout->printLength);
-    if (name.isEmpty())
-        name = nameAt(layout->substituteOffset,
-                      layout->substituteLength);
-    // SubstituteName dang NT \??\C:\... hoac \??\UNC\may\chia-se
-    // (mot dau gach, hai dau hoi); ban cu chi cat \\?\ nen dich
-    // tu substitute bi neo tuong doi sai khi PrintName rong.
-    if (name.startsWith("\\??\\UNC\\"))
-        name = "\\\\" + name.substring(8);
-    else if (name.startsWith("\\??\\"))
-        name = name.substring(4);
-    else if (name.startsWith("\\\\?\\UNC\\"))
-        name = "\\\\" + name.substring(8);
-    else if (name.startsWith("\\\\?\\"))
-        name = name.substring(4);
+    // CI292: doc ca PrintName lan SubstituteName, cat tien to
+    // NT cho ca hai; uu tien SubstituteName tuyet doi (dang
+    // chuan hoa cua he thong) hon PrintName tuong doi, tranh
+    // giai dich sai thu muc khi PrintName chi la ten tuong doi.
+    auto stripNt = [](juce::String n) {
+        if (n.startsWith("\\??\\UNC\\"))
+            return juce::String("\\\\") + n.substring(8);
+        if (n.startsWith("\\??\\")) return n.substring(4);
+        if (n.startsWith("\\\\?\\UNC\\"))
+            return juce::String("\\\\") + n.substring(8);
+        if (n.startsWith("\\\\?\\")) return n.substring(4);
+        return n;
+    };
+    const auto printName =
+        stripNt(nameAt(layout->printOffset, layout->printLength));
+    const auto substituteName = stripNt(
+        nameAt(layout->substituteOffset, layout->substituteLength));
+    const bool substituteAbsolute =
+        substituteName.startsWithChar('\\')
+        || substituteName.startsWithChar('/')
+        || (substituteName.length() >= 2
+            && substituteName[1] == ':');
+    auto name = substituteAbsolute ? substituteName
+                : printName.isNotEmpty() ? printName
+                                         : substituteName;
     if (name.isEmpty()) return fallback();
     const bool absolute = name.startsWithChar('\\')
         || name.startsWithChar('/')
@@ -962,7 +997,16 @@ bool pathExistsNonRegular(const juce::File& file) {
     DWORD attrs = 0;
     DWORD tag = 0;
     if (!reparseNodeInfo(file, attrs, tag)) return false;
-    if (tag == 0xA000000Cu || tag == 0xA0000003u) {
+    if (tag == 0xA000000Cu || tag == 0xA0000003u
+        || (tag == 0
+            && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            && (file.existsAsFile() || file.isDirectory()))) {
+        // CI292: tag doc khong duoc (0) nhung node reparse da
+        // toi file/thu muc that thi mo qua link kiem thiet bi
+        // nhu link da xac nhan, khong bao corrupt oan khi nap
+        // lai qua link; node reparse treo tag 0 van khong thuong
+        // o nhanh duoi va chi duoc ghi qua khi isLinkNode xac
+        // nhan bang payload/JUCE.
         if (!file.existsAsFile() && !file.isDirectory())
             return true; // treo/vong lap: chua co dich thuong
         HANDLE h = CreateFileW(
@@ -1011,10 +1055,19 @@ bool isLinkNode(const juce::File& file) {
     // (DIRECTORY) khong phai node file de ghi qua.
     DWORD attrs = 0;
     DWORD tag = 0;
-    return reparseNodeInfo(file, attrs, tag)
-           && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-           && (tag == 0xA000000Cu || tag == 0xA0000003u)
-           && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    if (!reparseNodeInfo(file, attrs, tag)
+        || (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0
+        || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0)
+        return false;
+    if (tag == 0xA000000Cu || tag == 0xA0000003u) return true;
+    // CI292: tag tu handle/FindFirstFileW deu khong lay duoc
+    // (tag 0) thi xac nhan bang payload reparse giai duoc dich
+    // hoac JUCE isSymbolicLink (link da co dich); reparse tag
+    // khac (cloud placeholder...) khong bi nhan nham la link.
+    if (tag != 0) return false;
+    juce::File payloadTarget;
+    return linkTargetIfSymlink(file, payloadTarget)
+           || file.isSymbolicLink();
 #else
     struct stat lst {};
     return ::lstat(file.getFullPathName().toUTF8().getAddress(),
@@ -1321,6 +1374,16 @@ int hardlinkCount(const juce::File& file) {
 }
 bool writeBytesInPlace(const juce::File& dest,
                        const juce::MemoryBlock& bytes) {
+#if defined(_WIN32)
+    // CI292: node link ghi bang CreateFileW CREATE_ALWAYS
+    // khong OPEN_REPARSE_POINT de he thong di theo link va tao
+    // dich treo; khong phu thuoc FileOutputStream cua JUCE co
+    // di theo link treo hay khong.
+    if (isLinkNode(dest))
+        return writeBytesDurable(dest, bytes.getData(),
+                                 bytes.getSize(), false)
+               == WriteResult::ok;
+#endif
     juce::FileOutputStream out(dest);
     if (out.failedToOpen()) return false;
     out.setPosition(0);
@@ -1439,7 +1502,8 @@ bool ConfigSnapshotStore::migrateLegacyConfigsFile(const juce::File& destIn,
     // khong-thuong; link vong lap ghi qua link se loi va bao ro.
     if (dest.isDirectory()
         || (pathExistsNonRegular(dest)
-            && !isDanglingLinkNode(dest))) {
+            && !isDanglingLinkNode(dest)
+            && !isDanglingLinkNode(destIn))) {
         if (error)
             *error = juce::String::fromUTF8(
                 "Đích di trú configs.json không phải file thường, không ghi đè");
@@ -3706,13 +3770,19 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // duong link pha link. Link toi thiet bi/khong thuong khac
     // van chan; link vong lap ghi qua link loi mo file, bao loi
     // khong pha link.
-    const bool danglingLink = isDanglingLinkNode(destFile);
+    // CI292: file_ la node link thi ghi/nap/doc lai qua chinh
+    // node link de he thong giai dich that, khong phu thuoc
+    // duong dich parse tu payload (effectiveDestFile) co dung
+    // hay khong; destFile van giu cho khoa/tmp/.bak canh dich.
+    const bool originalLinkNode = isLinkNode(file_);
+    const auto writeDest = originalLinkNode ? file_ : destFile;
+    const bool danglingLink = isDanglingLinkNode(writeDest);
     const bool writeThroughLink =
         danglingLink
-        || (isLinkNode(destFile) && destFile.existsAsFile()
-            && !pathExistsNonRegular(destFile));
-    if (destFile.isDirectory()
-        || (pathExistsNonRegular(destFile) && !danglingLink)) {
+        || (isLinkNode(writeDest) && writeDest.existsAsFile()
+            && !pathExistsNonRegular(writeDest));
+    if (writeDest.isDirectory()
+        || (pathExistsNonRegular(writeDest) && !danglingLink)) {
         if (error)
             *error = juce::String::fromUTF8(
                 "configs.json không phải file thường, không ghi đè");
@@ -3726,7 +3796,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // giai duoc van nap qua link de khong xoa cac o con lai.
     auto doc = danglingLink
                    ? ConfigSnapshotStore::Document()
-                   : ConfigSnapshotStore(destFile).load();
+                   : ConfigSnapshotStore(writeDest).load();
     if (danglingLink) doc.root = emptyRoot();
     auto root = doc.root;
     auto* entry = new juce::DynamicObject();
@@ -3750,7 +3820,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // de, khong ghi de ban corrupt cu khac noi dung, copy loi thi dung.
     juce::File corruptBackup;
     bool corruptBackupReady = false;
-    if (doc.corrupt && destFile.existsAsFile()) {
+    if (doc.corrupt && writeDest.existsAsFile()) {
         auto backup = destFile.getSiblingFile(corruptSiblingName(destFile));
         // So nguyen byte theo doan, khong doc het vao RAM tran
         // 64 MiB: ban hong qua 64 MiB giong het ban sao cu khong
@@ -3758,7 +3828,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         // truoc day ca hai qua tran thi sameBackup luon false).
         const bool sameBackup = !sameEffectivePath(backup, destFile)
             && backup.existsAsFile()
-            && filesEqualStreaming(backup, destFile);
+            && filesEqualStreaming(backup, writeDest);
         bool backedUp = sameBackup;
         // CI289: ban sao chinh khac noi dung thi lan luu hong truoc
         // da sinh ban timestamped; lan sau ban hong giong het phai
@@ -3773,7 +3843,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                                      corruptStem + ".corrupt*.json")) {
                 if (!sameEffectivePath(cand, destFile)
                     && cand.existsAsFile()
-                    && filesEqualStreaming(cand, destFile)) {
+                    && filesEqualStreaming(cand, writeDest)) {
                     backup = cand;
                     backedUp = true;
                     break;
@@ -3781,7 +3851,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
             }
         }
         if (!backedUp && !backup.existsAsFile())
-            backedUp = atomicCopyDurable(destFile, backup);
+            backedUp = atomicCopyDurable(writeDest, backup);
         // Ban sao chinh khac noi dung: ghi ban timestamped khong ghi
         // de (noReplace), trung ten thi doi ten khac, khong de mat
         // ban corrupt truoc do cung mili-giay/ngau nhien.
@@ -3793,7 +3863,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                 + juce::String(juce::Time::currentTimeMillis()) + "-"
                 + juce::String(juce::Random().nextInt(1000000000)) + ".json");
             if (backup.exists()) continue;
-            backedUp = atomicCopyDurable(destFile, backup, true);
+            backedUp = atomicCopyDurable(writeDest, backup, true);
             if (!backedUp && !backup.exists()) break; // loi that, khong thu mu
         }
         if (!backedUp) {
@@ -3842,15 +3912,15 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // chi kiem haveBak TRUOC khi copy nen .bak vua tao khong duoc
     // dung de khoi phuc, file moi hong o lai tren dia.
     auto bak = destFile.getSiblingFile(bakSiblingName(destFile));
-    const bool hadDest = destFile.existsAsFile();
+    const bool hadDest = writeDest.existsAsFile();
     // Byte goc truoc khi ghi de rollback dung nguyen byte ke ca khi
     // ban cu hong/khong giai ma duoc (priorText rong): rollback bang
     // text rong se xoa mat ban hong goc. Qua tran sao chep thi
     // priorBytesOk=false va rollback khong ghi de mu.
     juce::MemoryBlock priorBytes;
     const bool priorBytesOk = !hadDest
-        || readFileBytesCapped(destFile, 64 * 1024 * 1024, priorBytes);
-    const bool bakAliasDest = sameEffectivePath(bak, destFile);
+        || readFileBytesCapped(writeDest, 64 * 1024 * 1024, priorBytes);
+    const bool bakAliasDest = sameEffectivePath(bak, writeDest);
     bool bakReady = bak.existsAsFile() && !bakAliasDest;
     if (bakAliasDest && !doc.corrupt) {
         {
@@ -3868,7 +3938,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
             return false;
         }
     } else if (hadDest && !doc.corrupt) {
-        if (!atomicCopyDurable(destFile, bak)) {
+        if (!atomicCopyDurable(writeDest, bak)) {
             tmp.deleteFile();
             if (error)
                 *error = juce::String::fromUTF8("Không sao lưu được configs.json.bak");
@@ -3887,35 +3957,35 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                 // do; khong giai duoc thi giu link va bao rollback
                 // chua tron thay vi xoa nham node link.
                 juce::File linkTarget;
-                if (linkTargetIfSymlink(destFile, linkTarget)
-                    && linkTarget != destFile)
+                if (linkTargetIfSymlink(writeDest, linkTarget)
+                    && linkTarget != writeDest)
                     return !linkTarget.existsAsFile()
                            || linkTarget.deleteFile();
-                const auto created = effectiveDestFile(destFile);
-                if (created != destFile)
+                const auto created = effectiveDestFile(writeDest);
+                if (created != writeDest)
                     return !created.existsAsFile()
                            || created.deleteFile();
-                return !destFile.existsAsFile();
+                return !writeDest.existsAsFile();
             }
-            return !destFile.existsAsFile() || destFile.deleteFile();
+            return !writeDest.existsAsFile() || writeDest.deleteFile();
         }
         juce::MemoryBlock currentBytes;
         if (priorBytesOk
-            && readFileBytesCapped(destFile, 64 * 1024 * 1024, currentBytes)
+            && readFileBytesCapped(writeDest, 64 * 1024 * 1024, currentBytes)
             && currentBytes == priorBytes)
             return true; // thay file that bai, dich chua bi dung toi
         if (priorBytesOk) {
             // CI291: dich la node link chua giai duoc thi khoi
             // phuc ghi qua link, thay nguyen tu se pha link.
             if (writeThroughLink) {
-                if (!writeBytesInPlace(destFile, priorBytes))
+                if (!writeBytesInPlace(writeDest, priorBytes))
                     return false;
                 juce::MemoryBlock restoredBytes;
                 const bool ok = readFileBytesCapped(
-                                    destFile, 64 * 1024 * 1024,
+                                    writeDest, 64 * 1024 * 1024,
                                     restoredBytes)
                                 && restoredBytes == priorBytes;
-                if (ok) flushParentDirectory(destFile);
+                if (ok) flushParentDirectory(writeDest);
                 return ok;
             }
             bool restored = false;
@@ -3926,16 +3996,16 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                     true);
                 if (result == WriteResult::exists) continue;
                 restored = result == WriteResult::ok
-                           && replaceFileDurable(restoreTmp, destFile);
+                           && replaceFileDurable(restoreTmp, writeDest);
                 if (!restored && result == WriteResult::ok)
                     restoreTmp.deleteFile();
                 break;
             }
             juce::MemoryBlock restoredBytes;
             if (restored
-                && readFileBytesCapped(destFile, 64 * 1024 * 1024, restoredBytes)
+                && readFileBytesCapped(writeDest, 64 * 1024 * 1024, restoredBytes)
                 && restoredBytes == priorBytes) {
-                flushParentDirectory(destFile);
+                flushParentDirectory(writeDest);
                 return true;
             }
         }
@@ -3945,15 +4015,15 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         // tren dia chi vi byte goc qua lon de doc vao RAM.
         if (doc.corrupt)
             return corruptBackupReady
-                   && atomicCopyDurable(corruptBackup, destFile);
-        return bakReady && atomicCopyDurable(bak, destFile);
+                   && atomicCopyDurable(corruptBackup, writeDest);
+        return bakReady && atomicCopyDurable(bak, writeDest);
     };
     // CI290: link treo ghi tai cho qua link (tao dich, link con
     // nguyen) thay vi thay nguyen tu tren duong link pha link;
     // tmp da ghi + validate o tren, xoa tmp sau khi ghi xong.
     const auto writtenUtf8 = written.toUTF8();
     const bool replaced = writeThroughLink
-        ? writeBytesInPlace(destFile,
+        ? writeBytesInPlace(writeDest,
                             juce::MemoryBlock(writtenUtf8.getAddress(),
                                               writtenUtf8.sizeInBytes() - 1))
         : replaceFileDurable(tmp, destFile);
@@ -3971,9 +4041,9 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // Read-back sau move: noi dung dich phai dung byte da ghi va
     // validate lai duoc; sai thi rollback ve trang thai truoc khi
     // ghi, ke ca khi chua tung co .bak/file dich.
-    flushParentDirectory(destFile);
+    flushParentDirectory(writeDest);
     juce::String readBack;
-    const bool readOk = readConfigText(destFile, readBack);
+    const bool readOk = readConfigText(writeDest, readBack);
     juce::String readError;
     if (!readOk || readBack != written
         || !validate(juce::JSON::parse(readBack), &readError)) {
@@ -4500,13 +4570,33 @@ bool configSnapshotSelfTest(juce::String& log) {
         auto linkFile = dir.getChildFile("link-configs.json");
         if (linkTarget.createSymbolicLink(linkFile, true)) {
             ConfigSnapshotStore linkStore(linkFile);
+            // CI292: tach 4 dieu kien con + DIAG (khong PASS/
+            // FAIL) de log chi dung diem do neu van FAIL; nhan
+            // va y nghia check giu nguyen.
+            log += "DIAG link eff="
+                   + effectiveDestFile(linkFile).getFileName()
+                   + " node=" + juce::String(isLinkNode(linkFile) ? 1 : 0)
+                   + " dangling="
+                   + juce::String(isDanglingLinkNode(linkFile) ? 1 : 0)
+                   + " nonreg="
+                   + juce::String(pathExistsNonRegular(linkFile) ? 1 : 0)
+                   + " juceLink="
+                   + juce::String(linkFile.isSymbolicLink() ? 1 : 0)
+                   + "\n";
+            const bool savedLink = linkStore.saveSlot(
+                0, "QuaLink", sampleSnapshot("link-in", 0), &error);
+            const bool linkOk = linkFile.isSymbolicLink();
+            const bool targetOk = linkTarget.existsAsFile();
+            const auto loadedName = ConfigSnapshotStore::slotName(
+                linkStore.load().root, 0);
+            log += "DIAG link saved=" + juce::String(savedLink ? 1 : 0)
+                   + " link=" + juce::String(linkOk ? 1 : 0)
+                   + " target=" + juce::String(targetOk ? 1 : 0)
+                   + " loaded=" + loadedName
+                   + " error=" + error + "\n";
             check(juce::String::fromUTF8("lưu qua symlink ghi vào đích, link còn nguyên"),
-                  linkStore.saveSlot(0, "QuaLink",
-                                     sampleSnapshot("link-in", 0), &error)
-                      && linkFile.isSymbolicLink()
-                      && linkTarget.existsAsFile()
-                      && ConfigSnapshotStore::slotName(linkStore.load().root, 0)
-                             == "QuaLink");
+                  savedLink && linkOk && targetOk
+                      && loadedName == "QuaLink");
         }
     }
     {   // Di tru thu muc cu MakeNoise -> Make Noise + luu ben vung.
