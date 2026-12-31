@@ -218,7 +218,12 @@ inline bool isInvisibleOrControlChar(int c){
   ||(c>=0x0600&&c<=0x0605)||c==0x06DD||c==0x070F
   ||(c>=0x0890&&c<=0x0891)||c==0x08E2
   ||c==0x110BD||c==0x110CD
-  ||(c>=0x13430&&c<=0x1343F)
+  // CI287: ca khoi Egyptian Hieroglyphs U+13000..U+1343F (gom
+  // format control U+13430..U+1343F) coi la ky tu gia mao trong
+  // ten/id/identity thiet bi: ten driver that khong chua tuong
+  // hinh, listed ve sinh thanh khoang trang, cfg tho bi chan.
+  // Danh doi: ten chua tuong hinh that cung thanh khoang trang.
+  ||(c>=0x13000&&c<=0x1343F)
   ||(c>=0xD800&&c<=0xDFFF)||c>0x10FFFF
   ||c==0xFFFD
   ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF);}

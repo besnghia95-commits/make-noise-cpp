@@ -571,16 +571,29 @@ void AudioEngine::setTfChannels(int idx,int mea,int ref){
   // Chi tang generation: audio thread reset TFEngine truoc block
   // dau tien cua cap kenh moi, tranh race fill ring/EMA tu UI.
   tfGeneration.fetch_add(1,std::memory_order_release);}}
+// CI287: TFEngine de magDb=NaN o band thieu Ref (khoang trong).
+// Frame valid (co band do that) qua bien AudioEngine thi magDb
+// khong huu han xuong san -120 dB nhu meterLinearToDbfs, de
+// meter/scope/Spectrum/TF deu huu han ke ca mau huge-finite kep
+// 4 dang DC (chi band thap du Ref). Phase/coherence giu NaN lam
+// dau khoang trong; frame invalid (im lang) giu nguyen, khong
+// bia valid. Danh doi: do thi Magnitude ve duong san -120 o
+// band thieu Ref thay vi dut doan.
+static void floorTfMagDb(TFFrame& fr){
+ if(!fr.valid)return;
+ for(double&v:fr.magDb)if(!std::isfinite(v))v=-120.0;}
 TFFrame AudioEngine::tf(int idx){syncTfMirror();
  auto&st=tfSettings[idx&3];
  if(!tfUsable(idx)){TFFrame out;out.delayMs=st.delayMs;return out;}
- return tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);}
+ auto fr=tfEngines[idx&3].compute(st.bandsPerOctave,st.delayMs,st.avgDepth);
+ floorTfMagDb(fr);return fr;}
 void AudioEngine::tfPair(int idx,TFFrame& mag,TFFrame& phase){syncTfMirror();
  auto&st=tfSettings[idx&3];
  if(!tfUsable(idx)){mag=TFFrame();phase=TFFrame();
   mag.delayMs=st.delayMs;phase.delayMs=st.delayMs;return;}
  tfEngines[idx&3].computePair(st.bandsPerOctave,st.phaseBandsPerOctave,
-                              st.delayMs,st.avgDepth,mag,phase);}
+                              st.delayMs,st.avgDepth,mag,phase);
+ floorTfMagDb(mag);floorTfMagDb(phase);}
 LoopbackResult AudioEngine::analyzeLoopback(){
  // Khoa vong doi: open/start/stop/close/destructor cho khoa nay,
  // prepare() khong doi sampleRate/ring giua phan tich. Generation

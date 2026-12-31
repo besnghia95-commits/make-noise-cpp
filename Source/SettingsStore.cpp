@@ -10,8 +10,10 @@
 #include <initializer_list>
 #include <mutex>
 #include <functional>
+#include <vector>
 #if JUCE_WINDOWS
  #include <windows.h>
+ #include <winioctl.h>
  #include <psapi.h>
 #else
  #include <sys/stat.h>
@@ -1257,11 +1259,88 @@ static bool sameFileIdentity(const juce::File& a, const juce::File& b) {
 // CI284: giai symlink cua file va moi to tien thanh dich that.
 // Luu qua symlink ghi vao dich, link con nguyen; tmp/.bak/corrupt
 // canh dich that. Vong lap link dung o duong cuoi da qua.
+
+// CI287: tren Windows, juce::File::isSymbolicLink() dung
+// GetFileAttributes (di theo link) nen symlink treo (dich chua ton
+// tai, vd link-configs.json -> dich-link.json chua co, .bak ->
+// bak-dich.json chua co) tra false: effectiveDestFile khong giai
+// link, thay file nguyen tu de len duong link pha link, dich khong
+// bao gio duoc tao. Link dich da ton tai (alias/to tien/chuoi) van
+// giai dung nen chi hai ca treo FAIL o CI286. Doc reparse point
+// truc tiep (FindFirstFile khong di theo link + FSCTL_GET_REPARSE_POINT)
+// de thay ca link treo; dich tuong doi ghep theo thu muc chua link.
+static bool linkTargetIfSymlinkSettings(const juce::File& file, juce::File& target) {
+#if defined(_WIN32)
+    WIN32_FIND_DATAW findData {};
+    HANDLE find = FindFirstFileW(
+        file.getFullPathName().toWideCharPointer(), &findData);
+    if (find == INVALID_HANDLE_VALUE) return false;
+    const DWORD attrs = findData.dwFileAttributes;
+    FindClose(find);
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
+    HANDLE h = CreateFileW(
+        file.getFullPathName().toWideCharPointer(), 0,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    std::vector<char> buffer(16384);
+    DWORD returned = 0;
+    const bool ok = DeviceIoControl(
+        h, FSCTL_GET_REPARSE_POINT, nullptr, 0, buffer.data(),
+        (DWORD) buffer.size(), &returned, nullptr) != FALSE;
+    CloseHandle(h);
+    if (!ok || returned < 16) return false;
+    struct ReparseLayout {
+        ULONG tag; USHORT dataLength; USHORT reserved;
+        USHORT substituteOffset; USHORT substituteLength;
+        USHORT printOffset; USHORT printLength;
+        ULONG flags; // chi symlink co truong nay truoc PathBuffer
+    };
+    const auto* layout =
+        reinterpret_cast<const ReparseLayout*>(buffer.data());
+    const bool isSymlink = layout->tag == 0xA000000Cu; // IO_REPARSE_TAG_SYMLINK
+    const bool isJunction = layout->tag == 0xA0000003u; // IO_REPARSE_TAG_MOUNT_POINT
+    if (!isSymlink && !isJunction) return false;
+    const size_t pathBufferOffset = isSymlink ? 20u : 16u;
+    if (returned < pathBufferOffset) return false;
+    const auto* pathBuffer = reinterpret_cast<const wchar_t*>(
+        buffer.data() + pathBufferOffset);
+    auto nameAt = [&](USHORT offset, USHORT length) {
+        if (pathBufferOffset + offset + length > returned)
+            return juce::String();
+        return juce::String(
+            pathBuffer + offset / sizeof(wchar_t),
+            length / sizeof(wchar_t));
+    };
+    auto name = nameAt(layout->printOffset, layout->printLength);
+    if (name.isEmpty())
+        name = nameAt(layout->substituteOffset,
+                      layout->substituteLength);
+    if (name.startsWith("\\\\?\\UNC\\"))
+        name = "\\\\" + name.substring(8);
+    else if (name.startsWith("\\\\?\\"))
+        name = name.substring(4);
+    if (name.isEmpty()) return false;
+    const bool absolute = name.startsWithChar('\\')
+        || name.startsWithChar('/')
+        || (name.length() >= 2 && name[1] == ':');
+    target = absolute ? juce::File(name)
+                      : file.getParentDirectory().getChildFile(name);
+    return true;
+#else
+    if (!file.isSymbolicLink()) return false;
+    target = file.getLinkedTarget();
+    return target.getFullPathName().isNotEmpty();
+#endif
+}
 static juce::File resolveLinkPath(const juce::File& file) {
     auto result = file;
     for (int hop = 0; hop < 40; ++hop) {
-        if (result.isSymbolicLink()) {
-            const auto target = result.getLinkedTarget();
+        juce::File linkTarget;
+        if (linkTargetIfSymlinkSettings(result, linkTarget)) {
+            const auto target = linkTarget;
             if (target.getFullPathName().isEmpty() || target == result)
                 break;
             result = target;
@@ -1271,11 +1350,12 @@ static juce::File resolveLinkPath(const juce::File& file) {
         for (auto anc = result.getParentDirectory();
              anc.getFullPathName().isNotEmpty();
              anc = anc.getParentDirectory()) {
-            if (!anc.isSymbolicLink()) {
+            juce::File ancTarget;
+            if (!linkTargetIfSymlinkSettings(anc, ancTarget)) {
                 if (anc.getParentDirectory() == anc) break;
                 continue;
             }
-            const auto target = anc.getLinkedTarget();
+            const auto target = ancTarget;
             if (target.getFullPathName().isEmpty() || target == anc)
                 break;
             std::vector<juce::String> tail;
@@ -2011,6 +2091,40 @@ bool settingsSelfTest(juce::String& log) {
     // lech thu muc/thua truong/sai khoang bi tu choi ----
     {
         auto mainShaped = makeGoodSettings(2);
+        {
+            // CI287 fixture: makeGoodSettings dung defaultSettings
+            // day du gom khoi khung hinh (5) + UiSettings/engine
+            // v0630 (84) ma Main khong ghi va validate CI284 cho
+            // vang mat. Khong go hai khoi nay thi doc 539 truong,
+            // khong phai dang Main 450 truong check duoi yeu cau.
+            auto* mo = mainShaped.getDynamicObject();
+            for (auto* key : {"specFrameType0", "specFrameType1",
+                              "tfFrameType0", "tfFrameType1",
+                              "tfFrameType2",
+                              "uiGrid", "uiPeakHold", "uiShowAll",
+                              "uiMtw", "uiPhaseUnwrap", "uiPhaseGd",
+                              "splMode", "uiTarget", "uiCohBlank",
+                              "uiTfFreqMode", "splCombo",
+                              "legacyGenOut", "uiLinMode",
+                              "uiPhaseFrame", "uiMagFrame",
+                              "uiLeftCh", "uiSpecType",
+                              "uiUnwrapCenter", "uiGdRange",
+                              "uiRtaColor", "uiLineWidth",
+                              "uiLiveAvg", "uiWeakMode",
+                              "legacySubMap"})
+                mo->removeProperty(key);
+            for (int i = 0; i < 4; ++i) {
+                juce::String si(i);
+                for (auto* key : {"tfInvert", "tfFollow",
+                                  "specShow", "specFollow",
+                                  "specFftGlobal", "specAvgGlobal",
+                                  "specSlot", "tfFft", "tfAvgType",
+                                  "tfPlot", "tfPhaseSmooth",
+                                  "tfMagSmooth", "tfWeighting",
+                                  "tfRefDeviceId", "specDeviceName"})
+                    mo->removeProperty(juce::String(key) + si);
+            }
+        }
         juce::String mainErr;
         check(juce::String::fromUTF8("doc dạng Main ghi qua validate (426+2 thư mục+18 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)

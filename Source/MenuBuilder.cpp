@@ -247,11 +247,23 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   for(int i=0;i<text.length();++i,++ptr)
    if(*ptr==(juce::juce_wchar)0)return true;
   return false;};
+ // CI287: replaceCharacter(0,' ') va moi vong quet CharPointer
+ // isEmpty() cua JUCE dung ngay tai NUL nen NUL khong bao gio bi
+ // thay (CI284 sua khong cham duoc check that). Dung lai chuoi
+ // theo length() + tang con tro dem, thay NUL bang khoang trang.
+ auto stripNul=[](const juce::String& text,int cap=-1){
+  int n=text.length(); if(cap>=0)n=std::min(n,cap);
+  juce::String out; out.preallocateBytes((size_t)n*2+8);
+  auto ptr=text.getCharPointer();
+  for(int i=0;i<n;++i,++ptr)
+   out+=juce::String::charToString(
+    *ptr==(juce::juce_wchar)0?(juce::juce_wchar)' ':(juce::juce_wchar)*ptr);
+  return out;};
  // Ve sinh NUL/dieu khien cho add/addSub (cleanLabel day du o
  // duoi dung cho nhan dong/ten tab): thay NUL/C0/DEL/C1 bang
  // khoang trang, gop khoang trang, trim. Toan xau -> rong.
- auto nulClean=[](const juce::String& text){
-  juce::String n=text;
+ auto nulClean=[&](const juce::String& text){
+  juce::String n=stripNul(text);
   for(int c=0;c<32;++c)
    if(c!=9)n=n.replaceCharacter((juce::juce_wchar)c,' ');
   n=n.replaceCharacter((juce::juce_wchar)127,' ');
@@ -265,13 +277,13 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // text chỉ có phím tắt như "\tCtrl+O" là mục nhãn rỗng, phải bỏ.
   // CI284: NUL lan chu ve sinh giu chu o ca nhan lan phim tat,
   // nhan toan xau sau ve sinh rong thi bo muc.
-  juce::String shown=text;
+  juce::String shown=stripNul(text);
   if(hasNul(text)){
    const juce::String label=nulClean(
-    text.upToFirstOccurrenceOf("\t",false,false));
+    shown.upToFirstOccurrenceOf("\t",false,false));
    if(label.isEmpty())return false;
-   const juce::String shortcut=text.containsChar('\t')
-    ?nulClean(text.fromFirstOccurrenceOf("\t",false,false))
+   const juce::String shortcut=shown.containsChar('\t')
+    ?nulClean(shown.fromFirstOccurrenceOf("\t",false,false))
     :juce::String();
    shown=shortcut.isEmpty()?label:label+"\t"+shortcut;}
   if(id<=0||usedIds.count(id)!=0
@@ -287,13 +299,13 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // rõ chức năng đang không có mục chọn (Oct/Weighting/FFT combo
   // trống) thay vì biến mất im lặng khỏi menu.
   // CI284: submenu NUL lan chu ve sinh giu chu, toan xau bo.
-  juce::String shown=text;
+  juce::String shown=stripNul(text);
   if(hasNul(text)){
    const juce::String label=nulClean(
-    text.upToFirstOccurrenceOf("\t",false,false));
+    shown.upToFirstOccurrenceOf("\t",false,false));
    if(label.isEmpty())return;
-   const juce::String shortcut=text.containsChar('\t')
-    ?nulClean(text.fromFirstOccurrenceOf("\t",false,false))
+   const juce::String shortcut=shown.containsChar('\t')
+    ?nulClean(shown.fromFirstOccurrenceOf("\t",false,false))
     :juce::String();
    shown=shortcut.isEmpty()?label:label+"\t"+shortcut;}
   if(shown.trim().isEmpty()
@@ -421,8 +433,7 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // rỗng/dự phòng oan như tiền tố dài AudioEngine P. Nhãn thường
   // ngắn nên vòng replaceCharacter chỉ quét dài khi nhãn thật sự
   // khổng lồ, vẫn kẹp trong 65536.
-  juce::String scan=raw.substring(0,65536)
-   .replaceCharacter((juce::juce_wchar)0,' ');
+  juce::String scan=stripNul(raw,65536);
   // CI277 engine-card-visibility: tên tab dựng từ const char*
   // UTF-8 qua juce::String ASCII thành mojibake Latin-1 từng
   // byte ("Đo" -> U+00C4 U+0090 'o'), vệ sinh C1 thành khoảng
@@ -774,7 +785,8 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
    // nhu nhan rong).
    // Nhãn chỉ có phím tắt ("\tCtrl+O") bỏ như add(), không vệ sinh
    // thành nhãn "Ctrl+O" giả.
-   if(src[(size_t)i].upToFirstOccurrenceOf("\t",false,false)
+   if(stripNul(src[(size_t)i],65536)
+        .upToFirstOccurrenceOf("\t",false,false)
         .trim().isEmpty()){
     // Mục đang chọn mất nhãn: hiện nhãn dự phòng theo vị trí có
     // tick thay vì mất dấu đang chọn (như tab thiếu tên Window).

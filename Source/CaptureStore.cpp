@@ -3297,7 +3297,10 @@ bool captureKindSelfTest(juce::String& log) {
         auto targetJ = dirJ.getChildFile("dich.szs");
         auto linkJ = dirJ.getChildFile("link.szs");
         juce::String jErr;
-        const bool linkOk = linkJ.createSymbolicLink(targetJ, true);
+        // JUCE: dich.createSymbolicLink(linkCanTao, ghiDe) -
+        // goi nguoc link.createSymbolicLink(dich) tao link
+        // nguoc chieu (CI286 capture 3 FAIL, fixture sai thu tu).
+        const bool linkOk = targetJ.createSymbolicLink(linkJ, true);
         CaptureStore dirStore = cap;
         check(juce::String::fromUTF8("Lưu qua symlink ghi vào đích link còn nguyên, mở thư mục báo lỗi giữ Data Bar"),
               linkOk && cap.saveSessionSzsAtomic(linkJ, &jErr)
@@ -3346,8 +3349,8 @@ bool captureKindSelfTest(juce::String& log) {
         auto midK = dirK.getChildFile("giua.szs");
         auto linkK = dirK.getChildFile("link.szs");
         juce::String kFileErr;
-        const bool chainOk = midK.createSymbolicLink(targetK, true)
-            && linkK.createSymbolicLink(midK, true);
+        const bool chainOk = targetK.createSymbolicLink(midK, true)
+            && midK.createSymbolicLink(linkK, true);
         CaptureStore kLoad;
         check(juce::String::fromUTF8("Chuỗi symlink lưu vào đích cuối, .bak cạnh đích, nạp qua link đủ trace"),
               chainOk && cap.saveSessionSzsAtomic(linkK, &kFileErr)
@@ -3391,8 +3394,8 @@ bool captureKindSelfTest(juce::String& log) {
         realSub.createDirectory();
         auto linkDir = dirL.getChildFile("linkdir");
         juce::String lFileErr;
-        const bool ancOk = linkDir.createSymbolicLink(
-            dirL.getChildFile("that"), true);
+        const bool ancOk = dirL.getChildFile("that")
+            .createSymbolicLink(linkDir, true);
         auto viaAncestor = linkDir.getChildFile("sub")
                                .getChildFile("phien.szs");
         CaptureStore lLoad;
@@ -3478,7 +3481,7 @@ bool captureKindSelfTest(juce::String& log) {
         auto prevM = realM;
         for (int i = 11; i >= 0 && chainOk; --i) {
             auto linkM = dirM.getChildFile("link" + juce::String(i) + ".szs");
-            chainOk = linkM.createSymbolicLink(prevM, true);
+            chainOk = prevM.createSymbolicLink(linkM, true);
             prevM = linkM;
         }
         CaptureStore chainLoad;
@@ -3491,8 +3494,9 @@ bool captureKindSelfTest(juce::String& log) {
         auto bakBak = dirM.getChildFile("gone.szs.bak.bak");
         const bool bakBakSaved = cap.saveSessionSzsAtomic(bakBak, &mErr);
         auto linkBak = dirM.getChildFile("link.szs");
-        const bool linkBakOk = bakBakSaved && linkBak.createSymbolicLink(
-            dirM.getChildFile("gone.szs.bak"), true);
+        const bool linkBakOk = bakBakSaved
+            && dirM.getChildFile("gone.szs.bak")
+                   .createSymbolicLink(linkBak, true);
         CaptureStore bakLoad; juce::String bakErr;
         check(juce::String::fromUTF8("Link tới .bak thiếu không leo thang .bak.bak"),
               linkBakOk && !bakLoad.loadSessionSzsFile(linkBak, &bakErr)

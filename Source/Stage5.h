@@ -237,6 +237,18 @@ inline bool parseGenLevelDb(const juce::String& text,double& out){
  // inf: kep ve bien muc nhu so huu han lon.
  if(!std::isfinite(v)){out=(t[0]=='-')?-60.0:0.0;return true;}
  out=clampGenLevelDb(v); return true;}
+// Overload const char*: juce::String(const char*) chi nhan ASCII
+// (tai lieu JUCE: byte >127 khong giai ma duoc), nen chuoi UTF-8
+// dan tu tai lieu/config/selftest literal "\u221248,5" bi bien
+// tung byte thanh codepoint U+0080..U+00FF truoc khi vao ban
+// String o tren va bi tu choi o CI283/CI286 du bang Unicode day
+// du. Caller const char* (literal, c_str()) phai giai ma UTF-8
+// tuong minh qua CharPointer_UTF8; caller UI getText() van vao
+// ban String Unicode that, khong doi hanh vi.
+inline bool parseGenLevelDb(const char* text,double& out){
+ if(text==nullptr)return false;
+ return parseGenLevelDb(
+  juce::String(juce::CharPointer_UTF8(text)),out);}
 inline double genWarningCrestDb(double crest){return sanitizeCrestDb(crest);}
 // PinkSweep (type 6): pink RMS=1 qua lowpass 1 cuc bam ft, he so co
 // dinh 1,27 cu cho RMS dau luot thap ~4,4 dB va cuoi luot cao ~1,7 dB
