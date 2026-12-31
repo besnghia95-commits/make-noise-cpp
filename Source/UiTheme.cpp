@@ -1781,17 +1781,17 @@ void applySkinToTree(juce::Component& root, bool light, juce::Component* keepRea
             fb->setColour(juce::DirectoryContentsDisplayComponent::highlightedTextColourId,
                           txt);
         }
-        if (auto* dc = dynamic_cast<juce::DirectoryContentsDisplayComponent*>(c)) {
-            dc->setColour(juce::ListBox::backgroundColourId,
+        if (auto* dc = dynamic_cast<juce::DirectoryContentsDisplayComponent*>(c)) {  // DirectoryContentsDisplayComponent khong ke thua Component: setColour qua c
+            c->setColour(juce::ListBox::backgroundColourId,
                           juce::Colour(light ? lightPanel : panelDark));
-            dc->setColour(juce::TreeView::backgroundColourId,
+            c->setColour(juce::TreeView::backgroundColourId,
                           juce::Colour(light ? lightPanel : panelDark));
-            dc->setColour(juce::DirectoryContentsDisplayComponent::highlightColourId,
+            c->setColour(juce::DirectoryContentsDisplayComponent::highlightColourId,
                           juce::Colour(light ? lightPopupHighlight
                                              : popupHighlight));
-            dc->setColour(juce::DirectoryContentsDisplayComponent::textColourId,
+            c->setColour(juce::DirectoryContentsDisplayComponent::textColourId,
                           txt);
-            dc->setColour(juce::DirectoryContentsDisplayComponent::highlightedTextColourId,
+            c->setColour(juce::DirectoryContentsDisplayComponent::highlightedTextColourId,
                           txt);
         }
         if (auto* grp = dynamic_cast<juce::GroupComponent*>(c)) {
