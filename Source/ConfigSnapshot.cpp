@@ -1076,8 +1076,40 @@ bool isLinkNode(const juce::File& file) {
 #endif
 }
 bool isDanglingLinkNode(const juce::File& file) {
-    if (file.existsAsFile() || file.isDirectory()) return false;
-    return isLinkNode(file);
+    if (!isLinkNode(file)) return false;
+    // CI293 (DIAG CI292: node=1 juceLink=1 eff=dich-link.json
+    // nhung dangling=0 nonreg=1): JUCE existsAsFile tren node
+    // symlink treo tra true theo thuoc tinh cua chinh node
+    // reparse, khong phai dich, nen khong dung existsAsFile/
+    // isDirectory cua node de xet treo. Dich hieu dung giai tu
+    // payload: dich khac node ma chua ton tai la treo; dich da
+    // co file/thu muc that la khong treo. Khong giai duoc dich
+    // (eff trung node: vong lap hoac payload hong) thi mo qua
+    // link: loi khong tim thay dich la treo, loi vong lap
+    // (ERROR_CANT_RESOLVE_FILENAME) khong phai treo.
+    const auto eff = effectiveDestFile(file);
+    if (normalizedPathKey(eff) != normalizedPathKey(file))
+        // Dich la thiet bi/FIFO dang ton tai khong phai treo:
+        // pathExistsNonRegular(eff) chan, cong saveSlot tu choi.
+        return !eff.existsAsFile() && !eff.isDirectory()
+               && !pathExistsNonRegular(eff);
+#if defined(_WIN32)
+    HANDLE h = CreateFileW(
+        file.getFullPathName().toWideCharPointer(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return false;
+    }
+    const DWORD err = GetLastError();
+    return err == ERROR_FILE_NOT_FOUND
+           || err == ERROR_PATH_NOT_FOUND;
+#else
+    return !file.existsAsFile() && !file.isDirectory();
+#endif
 }
 // Ten file corrupt suy tu ten dich: configs.json ->
 // configs.corrupt.json nhu cu, store ten khac khong dung chung mot
@@ -3777,12 +3809,37 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     const bool originalLinkNode = isLinkNode(file_);
     const auto writeDest = originalLinkNode ? file_ : destFile;
     const bool danglingLink = isDanglingLinkNode(writeDest);
+    // CI293: cong non-regular xet tren dich hieu dung, khong
+    // xet tren chinh node link: pathExistsNonRegular(node) bao
+    // 1 ca khi dich treo chua co lan khi chuoi 12 nac toi file
+    // that (hoi quy CI292), chan saveSlot truoc khi ghi. Node
+    // link giai duoc sang dich khac node thi chi chan khi dich
+    // do la thiet bi/khong thuong that; dich treo chua co thi
+    // ghi qua node tao dich. Vong lap/khong giai duoc dich
+    // (eff trung node, khong treo) van bi cong chan, link giu
+    // nguyen. Ghi qua node khi file_ la node link va cong qua.
+    const auto effDest = effectiveDestFile(file_);
+    const bool linkResolvedElsewhere =
+        originalLinkNode
+        && normalizedPathKey(effDest)
+               != normalizedPathKey(file_);
+    const bool linkGateBlocked =
+        originalLinkNode
+        && !danglingLink
+        && (!linkResolvedElsewhere
+            || pathExistsNonRegular(effDest));
     const bool writeThroughLink =
-        danglingLink
-        || (isLinkNode(writeDest) && writeDest.existsAsFile()
-            && !pathExistsNonRegular(writeDest));
+        originalLinkNode ? !linkGateBlocked
+                         : (danglingLink
+                            || (isLinkNode(writeDest)
+                                && writeDest.existsAsFile()
+                                && !pathExistsNonRegular(
+                                       writeDest)));
     if (writeDest.isDirectory()
-        || (pathExistsNonRegular(writeDest) && !danglingLink)) {
+        || (originalLinkNode
+                ? linkGateBlocked
+                : (pathExistsNonRegular(writeDest)
+                   && !danglingLink))) {
         if (error)
             *error = juce::String::fromUTF8(
                 "configs.json không phải file thường, không ghi đè");
