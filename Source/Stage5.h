@@ -1097,7 +1097,7 @@ struct Stage5PopupPanel final:juce::Component{
         return juce::Component::keyPressed(k);}
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Stage5PopupPanel)
 };
-struct Stage5PopupButton final:juce::TextButton{
+struct Stage5PopupButton final:juce::TextButton{ // MouseListener qua Component, khong ke thua trung
     Stage5PopupPanel panel;
     juce::Component* host=nullptr; // top-level chua panel khi dang mo
     std::function<void(int)> onItem;
