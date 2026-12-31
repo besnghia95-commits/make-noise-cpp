@@ -514,7 +514,7 @@ void paintGraphs(juce::Graphics& g, const GraphPaintState& inState){
      // cho duoi thi lech len tren o chong dau tien.
      {int bx=lx,by=ly;bool found=false;
       for(int dy=0;dy<plot.getHeight()&&!found;dy+=h+3)
-       for(int oi=0;oi<feedbackLabelOffsetCount();++oi)for(int sy:{dy,-dy}){int sx=feedbackLabelOffsetX(oi,w);
+       for(int oi=0;oi<feedbackLabelOffsetCount()&&!found;++oi)for(int sy:{dy,-dy}){int sx=feedbackLabelOffsetX(oi,w);
         int cx=juce::jlimit(plot.getX()+2,juce::jmax(plot.getX()+2,plot.getRight()-w-2),bx+sx);
         int cy=juce::jlimit(plot.getY()+2,juce::jmax(plot.getY()+2,plot.getBottom()-h-2),by+sy);
         juce::Rectangle<int> cand(cx,cy,w,h);bool hit=false;
