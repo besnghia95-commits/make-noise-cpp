@@ -59,7 +59,7 @@ target_compile_definitions(MakeNoiseStage1 PRIVATE
   # it; chốt AGPLv3 vs JUCE Licence (splash/branding/threshold) before sale.
   JUCE_DISPLAY_SPLASH_SCREEN=0)
 target_link_libraries(MakeNoiseStage1 PRIVATE
-  juce::juce_gui_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_dsp
+  juce::juce_gui_basics juce::juce_gui_extra juce::juce_audio_devices juce::juce_audio_formats juce::juce_dsp
   juce::juce_recommended_config_flags juce::juce_recommended_warning_flags
   winmm ole32 ksuser avrt psapi)
 if(MSVC)
