@@ -2490,6 +2490,186 @@ bool graphPaintPerfSelfTest(juce::String& log) {
          +juce::String::fromUTF8("B-M13+F+G+H+I+J+K+L+M+N+O+P+Q+R+S+T+U GraphPaint: khung cuc nho, sanitize, tuong phan alpha/truc/logo/cot phu, nhan Hz/dB/ms thua khung hep, legend chua nhan day/hint/phan hoi/ten legend theo rong, SPL khong cat so, locked cursor can plot, tieu de TF ngan khung hep, don vi truc khong de nhan dau, meters co font theo dong dai, Scope/Log-ETC/Impulse/Cal ngan khung hep, locked label kep plot, nhan chong hu an khi font san cat chu, meters/locked/Impulse dong phu/Cal/hint an khi font san cat so, +N Capture rut gon legend hep, hint TF/Scope/LiveIR/Lin va tieu de/legend/phan xa/Coh an khi font san cat chu, Impulse lui dong ngan/meters/locked/tieu de truc kiem glyph that, nen nhan alpha 0,88 giu tuong phan tren song sang, +O hint do glyph wrap theo tu/uoc 0,60, nhan truc so kiem glyph, legend cat ten theo glyph, nen chong hu alpha 0,88, backdrop hint Scope/Lin, +P spectrumHint ve that/lam sach ky tu vo hinh hint+legend/uoc chu 0,60 thong nhat/meters co font glyph thay an dong, +Q mien ky tu hint/legend dong bo P/Q gop-trim khoang trang dau mo coi/hint rong du phong/spectrumHint thu slot ke/legend trong backdrop/tron tuong phan min khong dao luoi, +R format Cf con sot/surrogate le hint+legend, +S dau Hebrew/Arabic/Indic/Tibetan/kana mo coi/fullwidth ASCII hint+legend, +T dau accent Hebrew/Arabic mo coi hint+legend, +U dau Arabic Extended/Indic stress mo coi hint+legend")
          +"\n";
         if(!b13)return false;}
+    // CI298 hang 52/55: assert pixel that tren anh offscreen, khong
+    // dung PERF du lieu tong hop lam bang chung. 52: lich su
+    // Spectrograph tien theo thoi gian (hang moi nhat o day, hang cu
+    // dich len, du 120 hang thi hang cu nhat het han theo dung co che
+    // rotate cua MainComponent), anh xa tan so theo centerHz, NaN/
+    // centerHz invalid khong ve gia. 55: nen+chu nhan Hz chong hu ve
+    // sau/tren cot do, khong bi cot de.
+    {
+        GraphPaintState st = s; st.mode = 0;
+        st.scopeArea = {}; st.tfArea = {}; st.capture = nullptr;
+        st.showMeters = false; st.cursorInSpectrum = false;
+        st.lockedCursor = false; st.spectrumHint = juce::String();
+        st.feedbackMarks = nullptr;
+        st.rtaArea = {165, 90, 670, 200};
+        st.spectroArea = {165, 300, 670, 360};
+        st.spectrumFrameType[0] = 0; st.spectrumFrameType[1] = 1;
+        std::vector<double> centers;
+        for (int i = 0; i < 31; ++i)
+            centers.push_back(20.0 * std::pow(1000.0, i / 30.0));
+        auto makeRow = [&](double peakHz, double peakDb) {
+            std::vector<double> row(31, -96.0);
+            int best = 0;
+            for (int i = 1; i < 31; ++i)
+                if (std::abs(std::log(centers[(size_t)i] / peakHz))
+                    < std::abs(std::log(centers[(size_t)best] / peakHz)))
+                    best = i;
+            row[(size_t)best] = peakDb;
+            return row;
+        };
+        std::vector<std::vector<double>> hist;
+        st.spectroHistory = &hist; st.spectroCenterHz = &centers;
+        auto paintSt = [&]() {
+            juce::Image im(juce::Image::RGB, 1000, 720, true);
+            juce::Graphics g(im); paintGraphs(g, st);
+            return im;
+        };
+        auto px = [](const juce::Image& im, int x, int y) {
+            juce::Image::BitmapData bd(im, juce::Image::BitmapData::readOnly);
+            return bd.getPixelColour(x, y);
+        };
+        auto splot = spectroPlotArea(st.spectroArea);
+        auto hzPx = [&](double hz, juce::Rectangle<int> a) {
+            return a.getX() + (int)std::lround(
+                spectrumHzToFrac(hz, st.fMin, st.fMax) * a.getWidth());
+        };
+        const float rh = (float)splot.getHeight() / 120.0f;
+        auto rowY = [&](int r, int rows) {
+            // Mau giua hang; hang moi nhat lay mep tren cua o vi vien
+            // trang drawRect de len dong pixel cuoi cung cua plot.
+            return splot.getBottom() - (int)((rows - r) * rh)
+                 + (r == rows - 1 ? 0 : 1);
+        };
+        auto isRed = [](juce::Colour c) {
+            return c.getRed() > 180 && c.getGreen() < 90 && c.getBlue() < 90;
+        };
+        auto isGreen = [](juce::Colour c) {
+            return c.getGreen() > 110 && c.getRed() < 90 && c.getBlue() < 90;
+        };
+        auto isTeal = [](juce::Colour c) {
+            return c.getGreen() > 70 && c.getBlue() > 45 && c.getRed() < 60;
+        };
+        auto isYellow = [](juce::Colour c) {
+            return c.getRed() > 150 && c.getGreen() > 110 && c.getBlue() < 90;
+        };
+        auto isDark = [](juce::Colour c) {
+            return c.getRed() < 70 && c.getGreen() < 70 && c.getBlue() < 70;
+        };
+        const int x1k = hzPx(1000.0, splot);
+        // 52a: thu tu thoi gian + them frame thi hang truoc dich len.
+        hist = {makeRow(1000.0, -12.0), makeRow(1000.0, -54.0),
+                makeRow(1000.0, -70.0)};
+        juce::Image imA = paintSt();
+        bool orderOk = isRed(px(imA, x1k, rowY(0, 3)))
+            && isGreen(px(imA, x1k, rowY(1, 3)))
+            && isTeal(px(imA, x1k, rowY(2, 3)))
+            && rowY(0, 3) < rowY(1, 3) && rowY(1, 3) < rowY(2, 3);
+        const int newestYBefore = rowY(2, 3);
+        hist.push_back(makeRow(1000.0, -30.0));
+        juce::Image imB = paintSt();
+        bool shiftOk = isYellow(px(imB, x1k, rowY(3, 4)))
+            && isTeal(px(imB, x1k, rowY(2, 4)))
+            && rowY(2, 4) < newestYBefore
+            && newestYBefore - rowY(2, 4) >= 2;
+        bool ok52a = orderOk && shiftOk;
+        log += juce::String(ok52a ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("hàng 52 Spectrograph: hàng mới nhất ở đáy, cũ phía trên đúng thứ tự thời gian, thêm frame hàng trước dịch lên 1 hàng (pixel offscreen)")
+             + "\n";
+        if (!ok52a) return false;
+        // 52b: du 120 hang, rotate+thay back nhu MainComponent thi
+        // hang cu nhat het han, khong con pixel do cua no trong cot.
+        hist.assign(120, std::vector<double>(31, -96.0));
+        hist[0] = makeRow(1000.0, -12.0);
+        hist[119] = makeRow(1000.0, -54.0);
+        auto redInColumn = [&](const juce::Image& im) {
+            int n = 0;
+            for (int y = splot.getY(); y < splot.getBottom(); ++y)
+                for (int x = x1k - 2; x <= x1k + 2; ++x)
+                    if (isRed(px(im, x, y))) ++n;
+            return n;
+        };
+        juce::Image imC = paintSt();
+        const int redBefore = redInColumn(imC);
+        std::rotate(hist.begin(), hist.begin() + 1, hist.end());
+        hist.back() = makeRow(1000.0, -70.0);
+        juce::Image imD = paintSt();
+        bool ok52b = redBefore > 0 && redInColumn(imD) == 0
+            && isTeal(px(imD, x1k, rowY(119, 120)))
+            && isDark(px(imD, x1k + 6, rowY(0, 120))); // +6 tranh luoi doc 1kHz
+        log += juce::String(ok52b ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("hàng 52 Spectrograph: đủ 120 hàng rotate thì hàng cũ nhất hết hạn không còn pixel, hàng mới vào đáy")
+             + "\n";
+        if (!ok52b) return false;
+        // 52c: anh xa tan so theo centerHz + NaN/invalid khong ve gia.
+        std::vector<double> twoPeak(31, -96.0);
+        {
+            auto lo = makeRow(100.0, -12.0);
+            auto hi = makeRow(10000.0, -54.0);
+            for (int i = 0; i < 31; ++i)
+                twoPeak[(size_t)i] = juce::jmax(lo[(size_t)i], hi[(size_t)i]);
+        }
+        hist = {twoPeak};
+        juce::Image imE = paintSt();
+        bool freqOk = isRed(px(imE, hzPx(100.0, splot), rowY(0, 1)))
+            && isGreen(px(imE, hzPx(10000.0, splot), rowY(0, 1)))
+            && isDark(px(imE, x1k + 6, rowY(0, 1)));
+        std::vector<double> badCenters(31,
+            std::numeric_limits<double>::quiet_NaN());
+        st.spectroCenterHz = &badCenters;
+        juce::Image imF = paintSt();
+        bool badCenterOk = isDark(px(imF, hzPx(100.0, splot) + 3, rowY(0, 1)))
+            && isDark(px(imF, hzPx(10000.0, splot) + 3, rowY(0, 1)));
+        st.spectroCenterHz = &centers;
+        hist = {std::vector<double>(31,
+            std::numeric_limits<double>::quiet_NaN())};
+        juce::Image imG = paintSt();
+        bool nanOk = isDark(px(imG, x1k + 3, rowY(0, 1)));
+        bool ok52c = freqOk && badCenterOk && nanOk;
+        log += juce::String(ok52c ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("hàng 52 Spectrograph: đỉnh Hz thấp vẽ trái Hz cao vẽ phải theo centerHz, hàng NaN/centerHz invalid không vẽ giả")
+             + "\n";
+        if (!ok52c) return false;
+        // 55: nhan Hz chong hu tren cot do. Quet dai cot do x+-4 trong
+        // vung nhan: phai co nen toi + chu trang, khong do thuan; duoi
+        // nhan cot do van con (cot da ve that).
+        std::vector<std::vector<double>> emptyHist;
+        st.spectroHistory = &emptyHist; st.spectroCenterHz = nullptr;
+        st.rtaArea = {165, 90, 670, 380};
+        st.spectroArea = {165, 476, 670, 150};
+        mn::FeedbackMark mk;
+        mk.hz = 1000.0; mk.levelDb = -12.0;
+        mk.notchGainDb = -12.0; mk.notchQ = 30.0;
+        mk.sinceSeenSec = 0.0; mk.redAlert = true;
+        std::vector<mn::FeedbackMark> marks{mk};
+        st.feedbackMarks = &marks;
+        juce::Image imH = paintSt();
+        auto plot = spectrumPlotArea(st.rtaArea);
+        const int mx = hzPx(1000.0, plot);
+        int darkN = 0, whiteN = 0, redLabelN = 0, redBelowN = 0;
+        for (int y = plot.getY() + 24; y < plot.getY() + 56; ++y)
+            for (int x = mx - 4; x <= mx + 4; ++x) {
+                juce::Colour c = px(imH, x, y);
+                if (c.getRed() < 60 && c.getGreen() < 60 && c.getBlue() < 60)
+                    ++darkN;
+                if (c.getRed() > 200 && c.getGreen() > 200
+                    && c.getBlue() > 200) ++whiteN;
+                if (isRed(c)) ++redLabelN;
+            }
+        for (int y = plot.getY() + 80; y < plot.getY() + 120; ++y)
+            for (int x = mx - 4; x <= mx + 4; ++x)
+                if (isRed(px(imH, x, y))) ++redBelowN;
+        bool ok55 = darkN >= 40 && whiteN >= 3 && darkN > redLabelN
+            && redBelowN > 50
+            && mx - 4 >= plot.getX() && mx + 4 < plot.getRight()
+            && tfColourContrastRatio(juce::Colours::white,
+                   juce::Colour(0xff1f0000)) >= 4.5;
+        log += juce::String(ok55 ? "PASS " : "FAIL ")
+             + juce::String::fromUTF8("hàng 55 chống hú: nền tối + chữ trắng nhãn Hz vẽ trên cột đỏ không bị đè, nhãn trong plot, cột đỏ dưới nhãn vẫn còn (pixel offscreen)")
+             + "\n";
+        if (!ok55) return false;
+    }
     paintOnce(0, false); // lam nong font/cache
     auto t0 = Clock::now();
     for (int i = 0; i < 20; ++i) paintOnce(0, false);
