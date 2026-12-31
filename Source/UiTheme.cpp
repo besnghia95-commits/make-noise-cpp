@@ -1426,7 +1426,13 @@ bool ctrlRepaintSelfTest(juce::String& log) {
     // thanh tieu de/group/progress/table/property/file list),
     // tooltip trong parent hep khong vuot be rong parent, mau
     // Property/CodeEditor/DrawableButton/ColourSelector dat.
-    check(laf.getDefaultSansSerifTypefaceName() == "Segoe UI",
+    // JUCE LookAndFeel chi co setter
+    // setDefaultSansSerifTypefaceName, khong co getter; doc
+    // typeface that ma placeholder sans mac dinh giai qua laf.
+    const auto defaultSansTypeface = laf.getTypefaceForFont(
+        juce::Font(juce::FontOptions()));
+    check(defaultSansTypeface != nullptr
+              && defaultSansTypeface->getName() == "Segoe UI",
           "Typeface mac dinh Segoe UI");
     {
         const juce::Rectangle<int> narrow(0, 0, 160, 600);
