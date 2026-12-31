@@ -319,9 +319,56 @@ constexpr long long maxConfigBytes = 4 * 1024 * 1024;
 // lon len giua luc kiem tra kich thuoc va doc cung khong nap het
 // vao RAM. Dung cho configs (4 MiB) va sao chep .bak/corrupt/di tru
 // (64 MiB: ban hong khong lo thi bao loi giu nguyen goc, khong doc mu).
+bool isLinkNode(const juce::File& file);
 bool readFileBytesCapped(const juce::File& file, long long cap,
                          juce::MemoryBlock& bytes) {
     bytes.reset();
+#if defined(_WIN32)
+    // CI295: doc qua node link bang CreateFileW OPEN_EXISTING
+    // khong OPEN_REPARSE_POINT de he thong di theo link toi
+    // dich that, doi xung voi ghi qua node o writeBytesInPlace
+    // (CI292). Doc bang JUCE stream/getSize tren node link
+    // khong khop byte vua ghi (DIAG CI294: ghi xong read-back
+    // khong khop, rollback xoa dich vua tao; chuoi 12 nac
+    // cung doc lai qua node dau chuoi nen cung do). Kich thuoc
+    // va byte doc lay tu cung handle da di theo link.
+    if (isLinkNode(file)) {
+        HANDLE h = CreateFileW(file.getFullPathName().toWideCharPointer(),
+                               GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE
+                                   | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        BY_HANDLE_FILE_INFORMATION info {};
+        const bool infoOk = GetFileInformationByHandle(h, &info) != FALSE
+            && (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+        const long long initialSize = infoOk
+            ? (long long) (((unsigned long long) info.nFileSizeHigh << 32)
+                           | info.nFileSizeLow)
+            : -1;
+        bool ok = infoOk && initialSize <= cap;
+        unsigned char chunk[65536];
+        while (ok) {
+            DWORD done = 0;
+            if (ReadFile(h, chunk, (DWORD) sizeof(chunk), &done, nullptr)
+                    == FALSE) {
+                ok = false;
+                break;
+            }
+            if (done == 0) break;
+            if ((long long) bytes.getSize() + done > cap) {
+                ok = false;
+                break;
+            }
+            bytes.append(chunk, (size_t) done);
+        }
+        ok = ok && (long long) bytes.getSize() == initialSize;
+        ok = (CloseHandle(h) != FALSE) && ok;
+        if (!ok) bytes.reset();
+        return ok;
+    }
+#endif
 #if !defined(_WIN32)
     // Mo fd O_NONBLOCK roi fstat tren chinh fd: stat truoc roi mo
     // sau co khe file thuong bi thay bang FIFO giua hai buoc lam mo
