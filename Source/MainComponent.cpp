@@ -19,6 +19,37 @@ static int desiredRate(juce::ComboBox&b){int id=desiredRateId(b);return id==1?44
 static int desiredBuffer(juce::ComboBox&b){int id=desiredBufferId(b);return id==1?128:(id==2?256:(id==4?1024:512));}
 static int selId(juce::ComboBox&b,int lo,int hi,int fb){int id=b.getSelectedId();if(id<lo||id>hi){id=fb;b.setSelectedId(id,juce::dontSendNotification);}return id;}
 static bool feedbackGate(int mode){return mode==0;}
+// Phim Capture: 0 khong lam, 1 chup TF don, 2 chup Spectrum don,
+// 3 chup tat ca TF, 4 chup tat ca Spectrum. C va Space chup don
+// theo view dang mo; chi Shift+Space chup tat ca, Shift+C van
+// chup don. Ctrl/Alt/Command va TextEditor da chan truoc trong
+// keyPressed nen Ctrl+C copy khong doi.
+static int captureKeyAction(int code,bool shift,bool tfView){
+ if(code=='C')return tfView?1:2;
+ if(code==juce::KeyPress::spaceKey)return shift?(tfView?3:4):(tfView?1:2);
+ return 0;}
+// Hop Dat ten Capture: Enter/Luu tra 1 moi luu; Esc/Huy tra 0 va
+// moi ket qua khac khong luu, khong tang dem capture.
+static int captureDialogKeyResult(int code){
+ if(code==juce::KeyPress::returnKey)return 1;
+ if(code==juce::KeyPress::escapeKey)return 0;
+ return -1;}
+static bool captureNameDialogSaves(int r){return r==1;}
+// Chong Capture khi thieu trace/engine/du lieu: tra thong bao
+// nguyen van cu, rong nghia la du dieu kien chup. dataOk do noi
+// goi tinh tu frame that cua engine dang chon.
+static juce::String captureEngineGuardMsg(bool tf,int i,int count,
+                                          bool running,bool dataOk){
+ if(count<=0)return juce::String::fromUTF8(tf
+  ?"Chưa khai TF Engine — bấm + TF Engine, khai cổng Mea/Ref rồi Chạy mới chụp được"
+  :"Chưa khai Spectrum Engine — bấm + Spectrum Engine, khai cổng rồi Chạy mới chụp được");
+ if(i<0||i>=count)return juce::String::fromUTF8(tf
+  ?"TF Engine đang chọn không còn tồn tại"
+  :"Spectrum Engine đang chọn không còn tồn tại");
+ if(!running||!dataOk)return juce::String::fromUTF8(tf
+  ?"Chưa chụp TF: chưa chạy đo hoặc chưa có TF hợp lệ — mở thiết bị, Chạy, phát Pink trước"
+  :"Chưa chụp Spectrum: chưa chạy đo hoặc chưa có sóng RTA hợp lệ — mở thiết bị, bấm Chạy trước");
+ return {};}
 // Backend id hop le chi 1..4 (WinMM/WASAPI Shared/Exclusive/ASIO).
 // Unknown (enum 4 -> id 5), 0, am, >5, bool/chuoi deu KHONG hop le:
 // khong kep ve WinMM (1) hay ASIO (4) khi load/combo.
@@ -4305,14 +4336,12 @@ void MainComponent::averageTrace(int idx){
 // Truoc day nut Capture luon chup TF ke ca o Spectrum View nen RTA khong
 // thay dai dong bang, sang TF thi duong capture chong live kho phan biet.
 bool MainComponent::captureSpectrumEngine(int i,juce::String&msg,const juce::String&nameOverride){
- if(specEngineCount<=0){msg=juce::String::fromUTF8(
-   "Chưa khai Spectrum Engine — bấm + Spectrum Engine, khai cổng rồi Chạy mới chụp được");return false;}
- if(i<0||i>=specEngineCount){msg=juce::String::fromUTF8("Spectrum Engine đang chọn không còn tồn tại");return false;}
- const auto&fr=(useFrozen&&i<(int)frozenSpec.size())?frozenSpec[i]:specFrames[i];
- if(!engine.meters().running.load()||!fr.valid||fr.bandDb.empty()
-    ||fr.centerHz.size()!=fr.bandDb.size()){
-  msg=juce::String::fromUTF8("Chưa chụp Spectrum: chưa chạy đo hoặc chưa có sóng RTA hợp lệ — mở thiết bị, bấm Chạy trước");
-  return false;}
+ const int fi=juce::jlimit(0,3,i);
+ const auto&fr=(useFrozen&&fi<(int)frozenSpec.size())?frozenSpec[fi]:specFrames[fi];
+ const juce::String guard=captureEngineGuardMsg(false,i,specEngineCount,
+  engine.meters().running.load(),
+  i>=0&&i<4&&fr.valid&&!fr.bandDb.empty()&&fr.centerHz.size()==fr.bandDb.size());
+ if(guard.isNotEmpty()){msg=guard;return false;}
  mn::TFFrame cap;cap.centerHz=fr.centerHz;cap.magDb=fr.bandDb;
  cap.phaseDeg.assign(fr.bandDb.size(),0.0);
  cap.coherence.assign(fr.bandDb.size(),0.0);cap.valid=true;
@@ -4339,13 +4368,12 @@ bool MainComponent::captureSpectrumEngine(int i,juce::String&msg,const juce::Str
  return true;}
 bool MainComponent::captureTfEngine(int i,juce::String&msg,const juce::String&nameOverride){
  auto fail=[this]{sweepCaptureFresh=false;return false;};
- if(tfEngineCount<=0){msg=juce::String::fromUTF8(
-   "Chưa khai TF Engine — bấm + TF Engine, khai cổng Mea/Ref rồi Chạy mới chụp được");return fail();}
- if(i<0||i>=tfEngineCount){msg=juce::String::fromUTF8("TF Engine đang chọn không còn tồn tại");return fail();}
- const auto&srcTf=(useFrozen&&i<(int)frozenTf.size())?frozenTf[i]:lastTFs[i];
- if(!engine.meters().running.load()||!srcTf.valid||srcTf.centerHz.empty()){
-  msg=juce::String::fromUTF8("Chưa chụp TF: chưa chạy đo hoặc chưa có TF hợp lệ — mở thiết bị, Chạy, phát Pink trước");
-  return fail();}
+ const int fi=juce::jlimit(0,3,i);
+ const auto&srcTf=(useFrozen&&fi<(int)frozenTf.size())?frozenTf[fi]:lastTFs[fi];
+ const juce::String guard=captureEngineGuardMsg(true,i,tfEngineCount,
+  engine.meters().running.load(),
+  i>=0&&i<4&&srcTf.valid&&!srcTf.centerHz.empty());
+ if(guard.isNotEmpty()){msg=guard;return fail();}
  capture.current=sweepCaptureFresh?mn::mergeSweepCapture(sweepAccum,srcTf):srcTf;
  capture.perEngine[i]=capture.current;capture.hasCapture=true;sweepCaptureFresh=false;
  auto&st=engine.tfSettings[i];
@@ -4393,7 +4421,7 @@ void MainComponent::captureSweepTf(int lockedEngine){
  aw->addButton(juce::String::fromUTF8("Hủy"),0,juce::KeyPress(juce::KeyPress::escapeKey));
  if(auto*ed=aw->getTextEditor("capName"))ed->selectAll();
  aw->enterModalState(true,juce::ModalCallbackFunction::create([this,lockedEngine,aw](int r){
-  if(r!=1){useFrozen=false;sweepCaptureFresh=false;
+  if(!captureNameDialogSaves(r)){useFrozen=false;sweepCaptureFresh=false;
    result.setText(juce::String::fromUTF8("Đã hủy Capture Sweep TF — không lưu trace nào"),juce::dontSendNotification);return;}
   juce::String msg;bool ok=captureTfEngine(lockedEngine,msg,aw->getTextEditorContents("capName").trim());
   if(!ok)sweepCaptureFresh=false;
@@ -4417,7 +4445,7 @@ void MainComponent::captureCurrentView(bool all){
  if(auto*ed=aw->getTextEditor("capName"))ed->selectAll();
  aw->enterModalState(true,juce::ModalCallbackFunction::create([this,all,aw](int r){
   juce::String capName=aw->getTextEditorContents("capName").trim();
-  if(r!=1){useFrozen=false;sweepCaptureFresh=false;
+  if(!captureNameDialogSaves(r)){useFrozen=false;sweepCaptureFresh=false;
    result.setText(juce::String::fromUTF8("Đã hủy Capture — không lưu trace nào"),
     juce::dontSendNotification);return;}
  juce::String msg;int done=0;
@@ -4903,6 +4931,30 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   check("SPL live sau pause chi dt that",std::abs(splLiveDtSec(3050.0,lastMs,true)-0.05)<1e-9);
   check("SPL doi engine/kenh/thiet bi reset",splSourceChanged(1,0,"k",0,0,"k")&&splSourceChanged(0,1,"k",0,0,"k")&&splSourceChanged(0,0,"k2",0,0,"k")&&!splSourceChanged(0,0,"k",0,0,"k"));
   check("SPL dong roi mo lai cung thiet bi van reset",splSourceChanged(0,0,"",0,0,"k")&&splSourceChanged(0,0,"k",0,0,""));}
+ {int dem=0;
+  if(captureNameDialogSaves(captureDialogKeyResult(juce::KeyPress::returnKey)))++dem;
+  check("hàng 1 Enter lưu tên tăng đếm đúng 1",dem==1&&captureNameDialogSaves(1));
+  if(captureNameDialogSaves(captureDialogKeyResult(juce::KeyPress::escapeKey)))++dem;
+  if(captureNameDialogSaves(-1)||captureNameDialogSaves(2))++dem;
+  check("hàng 2 Esc hủy không tăng số capture",dem==1&&!captureNameDialogSaves(0));
+  check("hàng 67 phím C Capture TF",captureKeyAction('C',false,true)==1
+   &&captureKeyAction('C',true,true)==1
+   &&captureKeyAction(juce::KeyPress::spaceKey,false,true)==1
+   &&captureKeyAction(juce::KeyPress::spaceKey,true,true)==3);
+  check("hàng 68 phím Capture Spectrum",captureKeyAction('C',false,false)==2
+   &&captureKeyAction(juce::KeyPress::spaceKey,false,false)==2
+   &&captureKeyAction(juce::KeyPress::spaceKey,true,false)==4
+   &&captureKeyAction('X',false,false)==0);
+  mn::CaptureStore store; mn::TFFrame bad; bad.valid=false;
+  const bool added=store.addToHistory(bad,"thieu-trace",mn::CaptureStore::kindTF);
+  check("hàng 69 Capture thiếu trace không lưu giả",!added&&store.history.empty()
+   &&captureEngineGuardMsg(true,0,0,false,false).contains(
+     juce::String::fromUTF8("Chưa khai TF Engine"))
+   &&captureEngineGuardMsg(false,0,1,false,false).contains(
+     juce::String::fromUTF8("Chưa chụp Spectrum"))
+   &&captureEngineGuardMsg(false,5,1,true,true).contains(
+     juce::String::fromUTF8("không còn tồn tại"))
+   &&captureEngineGuardMsg(true,0,1,true,true).isEmpty());}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -5911,9 +5963,13 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
    if(fMin*f>=10&&fMax*f<=40000){fMin*=f;fMax*=f;}repaint();return true;}
  if(code==juce::KeyPress::upKey||code==juce::KeyPress::downKey){
    double d=code==juce::KeyPress::upKey?3:-3;d=juce::jlimit(-140.0-dbBottom,30.0-dbTop,d);dbTop+=d;dbBottom+=d;repaint();return true;}
- if(code==juce::KeyPress::spaceKey){
-   if(dynamic_cast<juce::ComboBox*>(origin)!=nullptr)return false;
-   if(mods.isShiftDown())captureAllButton.triggerClick();else captureTFButton.triggerClick();return true;}
+ if(code==juce::KeyPress::spaceKey||code=='C'){
+   if(code==juce::KeyPress::spaceKey
+      &&dynamic_cast<juce::ComboBox*>(origin)!=nullptr)return false;
+   const int act=captureKeyAction(code,mods.isShiftDown(),tfView);
+   if(act>=3)captureAllButton.triggerClick();
+   else if(act>=1)captureTFButton.triggerClick();
+   return act!=0;}
  switch(code){
   case 'B':commandBar.buttons[0].triggerClick();return true;
   case 'O':commandBar.buttons[9].triggerClick();return true;
