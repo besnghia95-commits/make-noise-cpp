@@ -120,7 +120,7 @@ jobs:
           # Du marker tung suite (15 suite trong Main.cpp), thieu 1 la do.
           $suites = "settings","stage5","stage6","stage7","stage8","stage9","audio-backend","config-snapshot","spl-calibrator","engine-card-visibility","tf-delay-card","ctrl-repaint","capture-kind","io-tick-channel","live-ir"
           foreach ($suite in $suites) {
-            if ($log -notmatch ("(?m)^SELFTEST SUITE PASS " + [regex]::Escape($suite) + " pass=\d+ fail=0\s*$")) {
+            if ($log -notmatch ("(?m)^SELFTEST SUITE PASS " + [regex]::Escape($suite) + " pass=\d+ fail=0 ms=\d+\s*$")) {
               throw "selftest thieu marker SELFTEST SUITE PASS $suite"
             }
           }
@@ -130,7 +130,7 @@ jobs:
           # Nguong toi thieu = baseline xanh gan nhat CI255: 616 PASS.
           # Mat assert nao duoi baseline la do, ke ca marker con du.
           if ($passCount -lt 616) { throw "selftest chi co $passCount dong PASS (< 616 baseline CI255)" }
-          $summary = [regex]::Match($log, '(?m)^SELFTEST SUMMARY suites=(\d+) suitesPass=(\d+) suitesFail=(\d+) passLines=(\d+) failLines=(\d+)\s*$')
+          $summary = [regex]::Match($log, '(?m)^SELFTEST SUMMARY suites=(\d+) suitesPass=(\d+) suitesFail=(\d+) passLines=(\d+) failLines=(\d+) durationMs=\d+\s*$')
           if (-not $summary.Success) { throw "selftest thieu dong SELFTEST SUMMARY" }
           if ([int]$summary.Groups[1].Value -ne $suites.Count -or
               [int]$summary.Groups[2].Value -ne $suites.Count -or
