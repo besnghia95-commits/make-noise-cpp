@@ -2647,15 +2647,40 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         juce::Image imH = paintSt();
         auto plot = spectrumPlotArea(st.rtaArea);
         const int mx = hzPx(1000.0, plot);
-        int darkN = 0, whiteN = 0, redLabelN = 0, redBelowN = 0;
+        // Be ngang nhan that theo dung cong thuc drawLabel (font
+        // Segoe UI 12 dam, 2 dong, +14 padding, kep trong plot):
+        // tam cot co the roi vao khoang trang/glyph manh giua 2 dong
+        // chu can giua, nen dem chu trang tren toan bo be ngang nhan
+        // trong dung dai y nhan; nen toi/do van quet hep x+-4 quanh
+        // tam cot de chung minh nen nhan phu dung cot do.
+        juce::Font labelFont(juce::FontOptions("Segoe UI", 12.0f,
+            juce::Font::bold));
+        const float labelTextW = juce::jmax(
+            juce::GlyphArrangement::getStringWidth(labelFont,
+                "1.00kHz -12.0dB"),
+            juce::GlyphArrangement::getStringWidth(labelFont,
+                "notch -12.0dB Q30"));
+        const int labelW = juce::jmin(juce::jmax(0, plot.getWidth() - 8),
+            (int)std::ceil(labelTextW) + 14);
+        const int labelX = juce::jlimit(plot.getX() + 2,
+            juce::jmax(plot.getX() + 2, plot.getRight() - labelW - 2),
+            mx - labelW / 2);
+        int darkN = 0, whiteN = 0, whiteCenterN = 0;
+        int redLabelN = 0, redBelowN = 0;
         for (int y = plot.getY() + 24; y < plot.getY() + 56; ++y)
             for (int x = mx - 4; x <= mx + 4; ++x) {
                 juce::Colour c = px(imH, x, y);
                 if (c.getRed() < 60 && c.getGreen() < 60 && c.getBlue() < 60)
                     ++darkN;
                 if (c.getRed() > 200 && c.getGreen() > 200
-                    && c.getBlue() > 200) ++whiteN;
+                    && c.getBlue() > 200) ++whiteCenterN;
                 if (isRed(c)) ++redLabelN;
+            }
+        for (int y = plot.getY() + 24; y < plot.getY() + 56; ++y)
+            for (int x = labelX + 2; x < labelX + labelW - 2; ++x) {
+                juce::Colour c = px(imH, x, y);
+                if (c.getRed() > 200 && c.getGreen() > 200
+                    && c.getBlue() > 200) ++whiteN;
             }
         for (int y = plot.getY() + 80; y < plot.getY() + 120; ++y)
             for (int x = mx - 4; x <= mx + 4; ++x)
@@ -2663,10 +2688,22 @@ bool graphPaintPerfSelfTest(juce::String& log) {
         bool ok55 = darkN >= 40 && whiteN >= 3 && darkN > redLabelN
             && redBelowN > 50
             && mx - 4 >= plot.getX() && mx + 4 < plot.getRight()
+            && labelX >= plot.getX()
+            && labelX + labelW <= plot.getRight()
             && tfColourContrastRatio(juce::Colours::white,
                    juce::Colour(0xff1f0000)) >= 4.5;
         log += juce::String(ok55 ? "PASS " : "FAIL ")
              + juce::String::fromUTF8("hàng 55 chống hú: nền tối + chữ trắng nhãn Hz vẽ trên cột đỏ không bị đè, nhãn trong plot, cột đỏ dưới nhãn vẫn còn (pixel offscreen)")
+             + (ok55 ? juce::String()
+                     : " [darkN=" + juce::String(darkN)
+                       + " whiteN=" + juce::String(whiteN)
+                       + " whiteCenterN=" + juce::String(whiteCenterN)
+                       + " redLabelN=" + juce::String(redLabelN)
+                       + " redBelowN=" + juce::String(redBelowN)
+                       + " mx=" + juce::String(mx)
+                       + " labelX=" + juce::String(labelX)
+                       + " labelW=" + juce::String(labelW)
+                       + " plotY=" + juce::String(plot.getY()) + "]")
              + "\n";
         if (!ok55) return false;
     }
