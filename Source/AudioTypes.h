@@ -459,6 +459,20 @@ inline bool samePhysicalDevice(const DeviceInfo& a,const DeviceInfo& b){
  return sameDeviceName(a.name,b.name);
 }
 inline bool validDeviceIdIdentity(const DeviceInfo& d,bool input);
+// CI280: identity cfg doi chieu identity device that trong danh
+// sach: GUID WASAPI khong phan biet hoa thuong (backend ghi
+// thuong, cfg cu co the ghi hoa) va khoang trang dau/cuoi khong
+// doi danh tinh; cfg chua khai identity (rong, settings cu) thi
+// id exact trong danh sach la moc, khong chan oan. Identity khac
+// that (GUID khac, WinMM khac mid/pid/ten) van chan nhu cu.
+inline bool identityMatchesListed(const juce::String& cfgId,
+                                  const juce::String& listedId){
+ auto a=cfgId.trim(),b=listedId.trim();
+ if(a.isEmpty()) return true;
+ if(a.toLowerCase().startsWith("wasapi:")
+    &&b.toLowerCase().startsWith("wasapi:"))
+  return a.toLowerCase()==b.toLowerCase();
+ return a==b;}
 // Kiem tra cap chon tay trong danh sach that: mo ho (hai ung vien cung
 // khop) hoac khac identity/clock deu bi chan ngay o open(), khong chi
 // o ghep tu dong. Ca hai phia phai pairable that (phat stereo, thu
@@ -480,7 +494,8 @@ inline bool validateDevicePair(const std::vector<DeviceInfo>& devs,
   // chi khai rate ngoai mien khong qua validate bang id dung.
   return hits==1&&pairableInput(*listed)&&pairableOutput(*listed)
    &&listed->name==in.name&&listed->name==out.name
-   &&listed->identity==in.identity&&listed->identity==out.identity
+   &&identityMatchesListed(in.identity,listed->identity)
+   &&identityMatchesListed(out.identity,listed->identity)
    &&listed->inputChannels==in.inputChannels
    &&listed->outputChannels==in.outputChannels
    &&listed->inputChannels==out.inputChannels
@@ -501,12 +516,12 @@ inline bool validateDevicePair(const std::vector<DeviceInfo>& devs,
  // id roi de backend doi chieu caps/endpoint chan sau, khong de
  // cfg khai stereo/rate ma listed mono/khac rate qua validate cap.
  if(devs[(size_t)inIdx].name!=in.name
-    ||devs[(size_t)inIdx].identity!=in.identity
+    ||!identityMatchesListed(in.identity,devs[(size_t)inIdx].identity)
     ||devs[(size_t)inIdx].inputChannels!=in.inputChannels
     ||devs[(size_t)inIdx].outputChannels!=in.outputChannels
     ||devs[(size_t)inIdx].sampleRates!=in.sampleRates
     ||devs[(size_t)outIdx].name!=out.name
-    ||devs[(size_t)outIdx].identity!=out.identity
+    ||!identityMatchesListed(out.identity,devs[(size_t)outIdx].identity)
     ||devs[(size_t)outIdx].inputChannels!=out.inputChannels
     ||devs[(size_t)outIdx].outputChannels!=out.outputChannels
     ||devs[(size_t)outIdx].sampleRates!=out.sampleRates) return false;
@@ -647,8 +662,11 @@ inline bool resolveIoDefaultBackend(const std::vector<DeviceInfo>& devs,
  // (settings cu/tick backend) thi uu tien chuan ASIO truoc.
  bool lockedLost=choiceLocked
   &&(lockedInId.isNotEmpty()||lockedOutId.isNotEmpty());
- int firstPri=(lockedLost&&isKnownBackend(current))
-  ?(backendPriority(current)+1)%4:0;
+ // CI280: khoa theo device hien tai ma chua khai id (tick backend
+ // /settings cu) thi uu tien dung loai hien tai truoc, khong nhay
+ // sang ASIO; cap khoa cu the da mat moi xoay sang backend ke tiep.
+ int firstPri=(choiceLocked&&isKnownBackend(current))
+  ?(backendPriority(current)+(lockedLost?1:0))%4:0;
  if(preferredPairedDevice(devs,inIdx,outIdx,firstPri)){
   wanted=devs[(size_t)inIdx].backend;
   fellBack=choiceLocked;return true;}
@@ -858,7 +876,13 @@ inline bool validDeviceIdIdentity(const DeviceInfo& d,bool input){
    bool suffixCombining=false;
    for(auto c:idSuffix)
     if(isCombiningMarkChar((int)c)) suffixCombining=true;
-   return hasIdSuffix(d.id,input?"wasapi-in:":"wasapi-out:")
+   // CI280: mot so danh sach ghi id Exclusive dang wasapi-ex-in:/
+   // wasapi-ex-out: — chi Exclusive nhan tien to nay, Shared van
+   // chi wasapi-in:/wasapi-out: (khep dung loai, khong tron che do).
+   bool idOk=hasIdSuffix(d.id,input?"wasapi-in:":"wasapi-out:")
+    ||(d.backend==BackendKind::WasapiExclusive
+       &&hasIdSuffix(d.id,input?"wasapi-ex-in:":"wasapi-ex-out:"));
+   return idOk
     &&suffixAlnum&&!suffixCombining
     &&idSuffix.length()<=1000
     &&!idSuffix.containsAnyOf(" \t\r\n")
@@ -1015,8 +1039,8 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
      ||listedOut->inputChannels!=cfg.output.inputChannels
      ||listedOut->outputChannels!=cfg.output.outputChannels
      ||listedIn->name!=cfg.input.name||listedOut->name!=cfg.output.name
-     ||listedIn->identity!=cfg.input.identity
-     ||listedOut->identity!=cfg.output.identity
+     ||!identityMatchesListed(cfg.input.identity,listedIn->identity)
+     ||!identityMatchesListed(cfg.output.identity,listedOut->identity)
      ||listedIn->sampleRates!=cfg.input.sampleRates
      ||listedOut->sampleRates!=cfg.output.sampleRates)
    return U("Chặn: cấu hình khai không khớp danh sách thiết bị thật (kênh/tên/identity/rate thu ")
@@ -1038,7 +1062,15 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
 }
 // Sanitize mau o MOI bien backend/engine: NaN/inf thanh 0 (khong de
 // lot vao meter/FFT/convert int la UB), gioi han cuoi +/-0.99 sau trim.
-inline float sanitizeSample(float v){return std::isfinite(v)?juce::jlimit(-4.0f,4.0f,v):0.0f;} // CI279 huge-finite kep +/-4, khong overflow Inf o input monitor/meter
+// CI280: mau huge-finite (1e300/DBL_MAX o duong double, >4 o
+// duong float) la mau KHONG hop le (driver loi), tra 0 thay vi
+// kep thanh +/-4 gia lam meter/FFT bao muc tran. Headroom that
+// toi +/-4 giu nguyen; clampInputSample van kep o bien engine
+// nhu lop phong thu thu hai, khong overflow/Inf o input monitor.
+inline float sanitizeSample(float v){
+ return (std::isfinite(v)&&std::abs(v)<=4.0f)?v:0.0f;}
+inline float sanitizeSample(double v){
+ return (std::isfinite(v)&&std::abs(v)<=4.0)?(float)v:0.0f;}
 // Tran mau vao truoc FFT/meter: float huu han cuc lon (driver loi)
 // kep +/-4 (+12 dBFS headroom float that), NaN/inf thanh 0. Backend
 // sanitize o bien vao (WASAPI) hoac convert bao dam huu han (WinMM

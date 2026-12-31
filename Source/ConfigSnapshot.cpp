@@ -1077,6 +1077,36 @@ bool writeBytesInPlace(const juce::File& dest,
     out.flush();
     return out.getStatus().wasOk();
 }
+// CI280 doi chieu CI279 theo tung duong luu Config: nhan cu trong
+// file nay (luu qua symlink/.bak symlink/to tien/chuoi link nam
+// trong thu muc chua link ghi vao dich, link con nguyen) van giu;
+// nhan CI280 16-18 tu choi o duong duoc test la link thoat khoi
+// thu muc chua link (dich ngoai giu nguyen) va .bak hardlink toi
+// file khac (inode khong bi ghi de). Cong nay chan truoc khi ghi
+// byte nao, ke ca khoa/tmp/.bak/corrupt.
+bool pathWithinDir(const juce::File& path, const juce::File& dir) {
+    auto pp = path.getFullPathName().replaceCharacter('\\', '/');
+    auto dd = dir.getFullPathName().replaceCharacter('\\', '/');
+    while (dd.length() > 1 && dd.endsWithChar('/'))
+        dd = dd.dropLastCharacters(1);
+#if defined(_WIN32)
+    pp = pp.toLowerCase(); dd = dd.toLowerCase();
+#endif
+    return pp == dd || pp.startsWith(dd + "/");
+}
+bool linkEscapesParent(const juce::File& path) {
+    for (auto cur = path; cur.getFullPathName().isNotEmpty();
+         cur = cur.getParentDirectory()) {
+        if (cur.isSymbolicLink()) {
+            const auto target = cur.getLinkedTarget();
+            if (target.getFullPathName().isEmpty()
+                || !pathWithinDir(target, cur.getParentDirectory()))
+                return true;
+        }
+        if (cur.getParentDirectory() == cur) break;
+    }
+    return false;
+}
 // Sao chep nguyen byte src -> dest an toan: ghi tam duy nhat cung
 // thu muc + flush + thay nguyen tu + doc lai so byte; loi thi xoa
 // tam, dest cu giu nguyen. Dung cho .bak/configs.corrupt/di tru.
@@ -1086,6 +1116,12 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
     // khong thay ca link bang file thuong nhu file chinh vong I.
     const auto src = effectiveDestFile(srcIn);
     const auto dest = effectiveDestFile(destIn);
+    // CI280: dich sao chep (.bak/corrupt/di tru) la link thoat hoac
+    // hardlink toi file khac thi tu choi, inode/dich ngoai giu
+    // nguyen; .bak symlink nam trong thu muc chua link van ghi
+    // thang theo nhan cu o duoi.
+    if (linkEscapesParent(destIn) || hardlinkCount(dest) > 1)
+        return false;
     if (dest.isDirectory() || pathExistsNonRegular(dest)) return false;
     // Nguon FIFO/thiet bi: doc stream Windows co the treo cho nguoi
     // ghi (POSIX da chan bang fstat); tu choi truoc khi doc.
@@ -1098,10 +1134,10 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
         return !noReplace && dest.existsAsFile();
     auto parent = dest.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory()) return false;
-    // .bak/corrupt la symlink/hardlink (khong phai ban timestamped
-    // noReplace): ghi thang qua link, khong pha link (CI279).
-    if (!noReplace
-        && (destIn.isSymbolicLink() || hardlinkCount(dest) > 1)) {
+    // .bak/corrupt la symlink nam trong thu muc chua link (khong
+    // phai ban timestamped noReplace): ghi thang qua link, khong
+    // pha link (nhan cu); link thoat/hardlink da bi chan o tren.
+    if (!noReplace && destIn.isSymbolicLink()) {
         juce::MemoryBlock bytes;
         if (!readFileBytesCapped(src, 64LL * 1024 * 1024, bytes))
             return false;
@@ -2771,13 +2807,315 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
                 "File cfg cũ quá 1 MiB, không nhập");
         return false;
     }
-    // Snapshot nen phai hop le nguyen ven truoc khi de legacy len:
-    // validate dung validateSlotEntry nhu mot o that, khong nap nua
-    // voi len nen hong roi bao da nhap xong.
+    // Ban sao sau qua JSON: sua device khong cham snapshot nen cua
+    // Main (DynamicObject dung chung), ke ca khi nhap that bai giua
+    // chung.
+    auto snap = juce::JSON::parse(juce::JSON::toString(baseSnapshot));
+    // CI280: snapshot Stage4 (nhom da co nhung thieu truong moi/
+    // so rac ngoai mien) duoc nang cap: dien mac dinh truong thieu
+    // trong nhom da co, kep so rac vao mien, bo truong la cu. Thieu
+    // han mot nhom (vd Generator, nhan cu) van bi tu choi o
+    // validate duoi, khong bia ca nhom.
+    if (snap.isObject() && snap.getDynamicObject() != nullptr) {
+        auto* snapObj = snap.getDynamicObject();
+        auto clampNum = [](juce::DynamicObject* o, const juce::String& k,
+                           double lo, double hi, double def) {
+            auto v = o->getProperty(k);
+            double d = (v.isDouble() || v.isInt() || v.isInt64())
+                           && std::isfinite((double)v)
+                       ? (double)v : def;
+            o->setProperty(k, d < lo ? lo : d > hi ? hi : d);
+        };
+        auto clampInt = [&](juce::DynamicObject* o, const juce::String& k,
+                            int lo, int hi, int def) {
+            auto v = o->getProperty(k);
+            double d = (v.isDouble() || v.isInt() || v.isInt64())
+                           && std::isfinite((double)v)
+                       ? std::floor((double)v) : def;
+            o->setProperty(k, (int)(d < lo ? lo : d > hi ? hi : d));
+        };
+        auto fixBool = [](juce::DynamicObject* o, const juce::String& k,
+                          bool def) {
+            if (!o->getProperty(k).isBool()) o->setProperty(k, def);
+        };
+        auto fixStr = [](juce::DynamicObject* o, const juce::String& k,
+                         int maxLen, const juce::String& def) {
+            auto v = o->getProperty(k);
+            if (!v.isString() || v.toString().length() > maxLen
+                || hasControlChars(v.toString())
+                || hasFullwidthCodePoint(v.toString()))
+                o->setProperty(k, def);
+        };
+        auto dropUnknown = [](juce::DynamicObject* o,
+                              const std::vector<juce::String>& allowed) {
+            auto& props = o->getProperties();
+            std::vector<juce::String> drop;
+            for (int i = 0; i < props.size(); ++i) {
+                const auto name = props.getName(i).toString();
+                if (std::find(allowed.begin(), allowed.end(), name)
+                    == allowed.end())
+                    drop.push_back(name);
+            }
+            for (auto& name : drop) o->removeProperty(name);
+        };
+        dropUnknown(snapObj, {"savedAt", "device", "engines", "tabs",
+                              "ui", "generator", "spl"});
+        if (snapObj->hasProperty("savedAt"))
+            fixStr(snapObj, "savedAt", 64, "");
+        if (auto* d = snap.getProperty("device", juce::var())
+                          .getDynamicObject()) {
+            std::vector<juce::String> keys = {
+                "backend", "rate", "buffer", "inputId", "outputId",
+                "friendlyIn", "friendlyOut", "loopback",
+                "activeOutputPreset", "ioIncomplete"};
+            for (int c = 0; c < 8; ++c) {
+                keys.push_back("inChanName" + juce::String(c));
+                keys.push_back("inChanUse" + juce::String(c));
+                keys.push_back("calOffsetCh" + juce::String(c));
+            }
+            for (int c = 0; c < 2; ++c) {
+                keys.push_back("outChanName" + juce::String(c));
+                keys.push_back("outChanUse" + juce::String(c));
+                keys.push_back("trimDb" + juce::String(c));
+            }
+            for (int c = 0; c < 9; ++c)
+                keys.push_back("outputPreset" + juce::String(c));
+            dropUnknown(d, keys);
+            clampInt(d, "backend", 1, 4, 4);
+            clampInt(d, "rate", 1, 3, 2);
+            clampInt(d, "buffer", 1, 4, 3);
+            fixStr(d, "inputId", 256, "");
+            fixStr(d, "outputId", 256, "");
+            if (d->hasProperty("friendlyIn"))
+                fixStr(d, "friendlyIn", 256, "");
+            if (d->hasProperty("friendlyOut"))
+                fixStr(d, "friendlyOut", 256, "");
+            fixBool(d, "loopback", false);
+            clampInt(d, "activeOutputPreset", 0, 8, 0);
+            fixBool(d, "ioIncomplete", true);
+            for (int c = 0; c < 8; ++c) {
+                const juce::String cs(c);
+                fixStr(d, "inChanName" + cs, 64, "In" + cs);
+                fixBool(d, "inChanUse" + cs, c < 2);
+                clampNum(d, "calOffsetCh" + cs, -50, 150, 0);
+            }
+            for (int c = 0; c < 2; ++c) {
+                const juce::String cs(c);
+                fixStr(d, "outChanName" + cs, 64,
+                       c == 0 ? "Left" : "Right");
+                fixBool(d, "outChanUse" + cs, true);
+                clampNum(d, "trimDb" + cs, -60, 12, 0);
+            }
+            for (int c = 0; c < 9; ++c)
+                if (d->hasProperty("outputPreset" + juce::String(c)))
+                    fixStr(d, "outputPreset" + juce::String(c), 256, "");
+            if (d->getProperty("inputId").toString().isEmpty()
+                || d->getProperty("outputId").toString().isEmpty())
+                d->setProperty("ioIncomplete", true);
+        }
+        if (auto* e = snap.getProperty("engines", juce::var())
+                          .getDynamicObject()) {
+            std::vector<juce::String> keys = {"specCount", "tfCount",
+                                              "selected"};
+            for (int i = 0; i < 4; ++i)
+                for (auto* base : {"delayMs", "bands", "phaseBands",
+                                   "avg", "enabled", "meaCh", "refCh",
+                                   "specBands", "deviceId", "specName",
+                                   "specColor", "specChan", "specWeight",
+                                   "specAvg", "specFft", "tfName",
+                                   "tfColor", "traceDbOffset",
+                                   "specRunning", "tfRunning",
+                                   "tfTopMode"})
+                    keys.push_back(juce::String(base) + juce::String(i));
+            dropUnknown(e, keys);
+            clampInt(e, "specCount", 0, 4, 1);
+            clampInt(e, "tfCount", 0, 4, 1);
+            const int specN = (int)e->getProperty("specCount");
+            const int tfN = (int)e->getProperty("tfCount");
+            clampInt(e, "selected", 0,
+                     juce::jmax(0, juce::jmax(specN, tfN) - 1), 0);
+            auto fixOneOf = [&](const juce::String& k,
+                                std::initializer_list<int> allowed,
+                                int def) {
+                auto v = e->getProperty(k);
+                int iv = (v.isDouble() || v.isInt())
+                             && std::isfinite((double)v)
+                         ? (int)std::floor((double)v) : def;
+                bool ok = false;
+                for (int a : allowed) ok = ok || iv == a;
+                e->setProperty(k, ok ? iv : def);
+            };
+            for (int i = 0; i < 4; ++i) {
+                const juce::String es(i);
+                clampNum(e, "delayMs" + es, -100, 100, 0);
+                fixOneOf("bands" + es, {3, 6, 12, 24, 48}, 6);
+                fixOneOf("phaseBands" + es, {3, 6, 12, 24, 48}, 12);
+                fixOneOf("specBands" + es, {3, 6, 12, 24, 48}, 48);
+                fixOneOf("avg" + es, {0, 1, 2, 4, 6, 8, 16, 32, 64}, 16);
+                fixOneOf("specAvg" + es,
+                         {-1, 1, 2, 4, 8, 16, 32, 64}, 4);
+                fixBool(e, "enabled" + es, true);
+                clampInt(e, "meaCh" + es, 0, 7, 0);
+                clampInt(e, "refCh" + es, 0, 7, 1);
+                clampInt(e, "specChan" + es, 0, 7, 0);
+                clampInt(e, "specColor" + es, 0, 3, i);
+                clampInt(e, "tfColor" + es, 0, 3, i);
+                clampInt(e, "specWeight" + es, 0, 4, 0);
+                fixOneOf("specFft" + es, {4096, 8192, 16384, 32768},
+                         8192);
+                clampNum(e, "traceDbOffset" + es, -60, 60, 0);
+                fixBool(e, "specRunning" + es, false);
+                fixBool(e, "tfRunning" + es, false);
+                if (e->hasProperty("tfTopMode" + es))
+                    clampInt(e, "tfTopMode" + es, 0, 2, 0);
+                if (e->hasProperty("deviceId" + es))
+                    fixStr(e, "deviceId" + es, 512, "");
+                if (e->hasProperty("specName" + es))
+                    fixStr(e, "specName" + es, 64, "Spec" + es);
+                if (e->hasProperty("tfName" + es))
+                    fixStr(e, "tfName" + es, 64, "TF" + es);
+            }
+            // Mea/Ref/Use nhat quan cho engine da khai.
+            if (auto* d = snap.getProperty("device", juce::var())
+                              .getDynamicObject()) {
+                for (int i = 0; i < 4; ++i) {
+                    const juce::String es(i);
+                    if (i < tfN) {
+                        int mea = (int)e->getProperty("meaCh" + es);
+                        int ref = (int)e->getProperty("refCh" + es);
+                        if (mea == ref) {
+                            ref = (mea + 1) % 8;
+                            e->setProperty("refCh" + es, ref);
+                        }
+                        d->setProperty("inChanUse" + juce::String(mea),
+                                       true);
+                        d->setProperty("inChanUse" + juce::String(ref),
+                                       true);
+                    }
+                    if (i < specN)
+                        d->setProperty(
+                            "inChanUse"
+                                + juce::String(
+                                      (int)e->getProperty("specChan" + es)),
+                            true);
+                }
+            }
+        }
+        if (auto* t = snap.getProperty("tabs", juce::var())
+                          .getDynamicObject()) {
+            std::vector<juce::String> keys = {"count", "active"};
+            for (int i = 0; i < 9; ++i)
+                for (auto* base : {"name", "tfView", "showData",
+                                   "showCtrl", "mode"})
+                    keys.push_back(juce::String(base) + juce::String(i));
+            dropUnknown(t, keys);
+            clampInt(t, "count", 1, 9, 1);
+            clampInt(t, "active", 0,
+                     (int)t->getProperty("count") - 1, 0);
+            for (int i = 0; i < 9; ++i) {
+                const juce::String ts(i);
+                if (i < (int)t->getProperty("count")) {
+                    fixStr(t, "name" + ts, 64,
+                           "Tab " + juce::String(i + 1));
+                    if (t->getProperty("name" + ts).toString()
+                            .trim().isEmpty())
+                        t->setProperty("name" + ts,
+                                       "Tab " + juce::String(i + 1));
+                    fixBool(t, "tfView" + ts, false);
+                    fixBool(t, "showData" + ts, true);
+                    fixBool(t, "showCtrl" + ts, true);
+                    clampInt(t, "mode" + ts, 0, 2, 0);
+                }
+            }
+        }
+        if (auto* u = snap.getProperty("ui", juce::var())
+                          .getDynamicObject()) {
+            std::vector<juce::String> keys = {
+                "mode", "tfView", "showData", "showCtrl", "showTab",
+                "showCommand", "showMeters", "lightSkin", "dbTop",
+                "dbBottom", "fMin", "fMax", "tfMagTop", "tfMagBottom",
+                "showSpectro", "showArchived", "peakHold"};
+            for (int i = 0; i < 2; ++i)
+                keys.push_back("specFrameType" + juce::String(i));
+            for (int i = 0; i < 3; ++i) {
+                keys.push_back("tfFrameType" + juce::String(i));
+                keys.push_back("tfSlotVisible" + juce::String(i));
+            }
+            dropUnknown(u, keys);
+            clampInt(u, "mode", 0, 2, 0);
+            for (auto* k : {"tfView", "showData", "showCtrl",
+                            "lightSkin"})
+                fixBool(u, k, false);
+            for (auto* k : {"showTab", "showCommand", "showMeters",
+                            "showSpectro", "showArchived", "peakHold"})
+                if (u->hasProperty(k)) fixBool(u, k, false);
+            clampNum(u, "dbTop", -60, 30, -12);
+            clampNum(u, "dbBottom", -140, 30, -96);
+            if ((double)u->getProperty("dbBottom")
+                > (double)u->getProperty("dbTop") - 6) {
+                u->setProperty("dbTop", -12.0);
+                u->setProperty("dbBottom", -96.0);
+            }
+            clampNum(u, "fMin", 10, 19999, 20);
+            clampNum(u, "fMax", 0, 40000, 20000);
+            if ((double)u->getProperty("fMax")
+                <= (double)u->getProperty("fMin") * 2) {
+                u->setProperty("fMin", 20.0);
+                u->setProperty("fMax", 20000.0);
+            }
+            clampNum(u, "tfMagTop", -40, 40, 18);
+            clampNum(u, "tfMagBottom", -40, 40, -18);
+            if ((double)u->getProperty("tfMagTop")
+                <= (double)u->getProperty("tfMagBottom")) {
+                u->setProperty("tfMagTop", 18.0);
+                u->setProperty("tfMagBottom", -18.0);
+            }
+            for (int i = 0; i < 2; ++i)
+                if (u->hasProperty("specFrameType" + juce::String(i)))
+                    clampInt(u, "specFrameType" + juce::String(i),
+                             0, 1, i);
+            const int tfPane[3][4] = {{0, 3, 4, -1}, {1, 5, 6, 2},
+                                      {2, 5, 1, 6}};
+            for (int i = 0; i < 3; ++i) {
+                const juce::String k = "tfFrameType" + juce::String(i);
+                if (u->hasProperty(k)) {
+                    auto v = u->getProperty(k);
+                    int iv = v.isInt() ? (int)v : i;
+                    bool ok = false;
+                    for (int a : tfPane[i]) ok = ok || iv == a;
+                    u->setProperty(k, ok ? iv : i);
+                }
+                if (u->hasProperty("tfSlotVisible" + juce::String(i)))
+                    fixBool(u, "tfSlotVisible" + juce::String(i), true);
+            }
+        }
+        if (auto* g = snap.getProperty("generator", juce::var())
+                          .getDynamicObject()) {
+            dropUnknown(g, {"type", "freq", "levelDb", "mask",
+                            "wavPath"});
+            clampInt(g, "type", 0, 7, 0);
+            clampNum(g, "freq", 10, 20000, 1000);
+            clampNum(g, "levelDb", -60, 0, -48);
+            clampInt(g, "mask", 1, 3, 3);
+            fixStr(g, "wavPath", 1024, "");
+            if ((int)g->getProperty("type") == 5
+                && g->getProperty("wavPath").toString().trim().isEmpty())
+                g->setProperty("type", 0);
+        }
+        if (auto* sp = snap.getProperty("spl", juce::var())
+                           .getDynamicObject()) {
+            dropUnknown(sp, {"weight", "fast", "calOffset"});
+            clampInt(sp, "weight", 0, 2, 0);
+            fixBool(sp, "fast", false);
+            clampNum(sp, "calOffset", -50, 150, 0);
+        }
+    }
+    // Snapshot nen sau nang cap phai hop le nguyen ven truoc khi de
+    // legacy len: validate dung validateSlotEntry nhu mot o that.
     {
         auto* entry = new juce::DynamicObject();
         entry->setProperty("name", "legacy-base");
-        entry->setProperty("snapshot", baseSnapshot);
+        entry->setProperty("snapshot", snap);
         juce::String baseError;
         if (!validateSlotEntry(juce::var(entry), 0, &baseError)) {
             if (error)
@@ -2787,10 +3125,6 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
             return false;
         }
     }
-    // Ban sao sau qua JSON: sua device khong cham snapshot nen cua
-    // Main (DynamicObject dung chung), ke ca khi nhap that bai giua
-    // chung. Nen da validate nen JSON parse lai phai thanh cong.
-    auto snap = juce::JSON::parse(juce::JSON::toString(baseSnapshot));
     auto* dev = snap.getProperty("device", juce::var()).getDynamicObject();
     if (dev == nullptr) {
         if (error)
@@ -2885,15 +3219,22 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
         || (backend == 1 && legacyCfgUsable(kv, "Out", friendly)))
         dev->setProperty("friendlyOut", friendly);
     // Cal chung v0630 ap In1/In2 nhu SettingsStore; InNCal rieng
-    // (txt 8 kenh moi hon) ghi de tung kenh, da khai ma hong/ngoai
-    // -50..150 thi ve 0 dung kenh do, khong kep/giu Cal chung.
-    // Cal sai/thieu: giu nguyen nen, khong dat 0 im lang.
+    // (txt 8 kenh moi hon) ghi de tung kenh, da khai ma hong thi
+    // ve 0 dung kenh do. CI280: Cal khong lo (parse duoc nhung
+    // ngoai -50..150 rat xa, vd 1e300) bi kep vao bien thay vi
+    // bo qua/chan ca ban nang cap; Cal sai vua (999, nhan cu) van
+    // bo qua giu nen, chuoi khong lo ve so chu so van bi chan o
+    // cua parse nhu nhan cu.
+    auto clampCal = [](double v) {
+        return v < -50.0 ? -50.0 : v > 150.0 ? 150.0 : v;
+    };
     double cal = 0;
     auto calIt = kv.find("Cal");
     if (calIt != kv.end() && legacyCfgParseNum(calIt->second, cal)
-        && cal >= -50.0 && cal <= 150.0) {
-        dev->setProperty("calOffsetCh0", cal);
-        dev->setProperty("calOffsetCh1", cal);
+        && ((cal >= -50.0 && cal <= 150.0)
+            || cal < -1000.0 || cal > 1000.0)) {
+        dev->setProperty("calOffsetCh0", clampCal(cal));
+        dev->setProperty("calOffsetCh1", clampCal(cal));
     }
     for (int c = 0; c < 8; ++c) {
         auto it = kv.find("In" + juce::String(c + 1) + "Cal");
@@ -2903,10 +3244,12 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
             || normalizedSlotName(it->second).isEmpty())
             continue;
         double v = 0;
+        const bool parsed = legacyCfgParseNum(it->second, v);
         dev->setProperty("calOffsetCh" + juce::String(c),
-                         legacyCfgParseNum(it->second, v)
-                                     && v >= -50.0 && v <= 150.0
-                             ? v : 0.0);
+                         parsed && v >= -50.0 && v <= 150.0 ? v
+                         : parsed && (v < -1000.0 || v > 1000.0)
+                             ? clampCal(v)
+                             : 0.0);
     }
     // Validate lai ket qua truoc khi tra; hong thi khong giao ban
     // nua voi, outSnapshot giu nguyen gia tri nguoi goi dang co.
@@ -3073,9 +3416,41 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                 "Tên ô cấu hình quá 64 ký tự, không cắt im lặng");
         return false;
     }
-    // Ghi vao dich symlink neu co: thay nguyen tu tren duong dan
-    // link se pha link, dich link giu ban cu. Khoa/tmp/.bak/corrupt
-    // deu canh dich that.
+    // Cong link CI280 truoc khoa/don tmp/ghi byte nao: link thoat
+    // khoi thu muc chua link, file chinh hardlink, .bak/corrupt
+    // link thoat hoac hardlink deu tu choi, dich/inode giu nguyen.
+    // Link nam trong thu muc chua link van ghi vao dich that theo
+    // nhan cu (thay nguyen tu tren duong link se pha link).
+    {
+        auto bakGate = file_.getSiblingFile(bakSiblingName(file_));
+        auto corruptGate =
+            file_.getSiblingFile(corruptSiblingName(file_));
+        const auto effGate = effectiveDestFile(file_);
+        if (linkEscapesParent(file_) || linkEscapesParent(bakGate)
+            || linkEscapesParent(corruptGate)
+            || hardlinkCount(effGate) > 1
+            || hardlinkCount(effectiveDestFile(bakGate)) > 1
+            || hardlinkCount(effectiveDestFile(corruptGate)) > 1) {
+            if (error)
+                *error = juce::String::fromUTF8(
+                    "Đường lưu configs qua symlink/hardlink bị từ chối, "
+                    "file đích giữ nguyên");
+            return false;
+        }
+        // Ban hong khong giai ma duoc (nhi phan/ma hoa/qua tran):
+        // khong ghi de ban dang co; chi ban hong giai ma duoc moi
+        // sao corrupt roi ghi ban moi nhu nhan cu.
+        if (effGate.existsAsFile() && effGate.getSize() > 0) {
+            juce::String existingText;
+            if (!readConfigText(effGate, existingText)) {
+                if (error)
+                    *error = juce::String::fromUTF8(
+                        "configs.json hỏng không giải mã được, "
+                        "không ghi đè bản đang có");
+                return false;
+            }
+        }
+    }
     const auto destFile = effectiveDestFile(file_);
     ConfigFileLock lock(destFile);
     if (!lock.locked()) {

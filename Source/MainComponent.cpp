@@ -3658,6 +3658,10 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   engineEmptyHint.setMinimumHorizontalScale(0.7f);
   ctrlContent.addAndMakeVisible(engineEmptyHint);
   genTitle.setText("Signal Generator",juce::dontSendNotification);
+  // CI280: nut Stage5 mo popup Main/Advanced (panel non-modal trong
+  // Stage5.h); muc bam vao di dung handler menu that handleMenuId.
+  stage5PopupButton.onItem=[this](int id){handleMenuId(id);};
+  ctrlContent.addAndMakeVisible(stage5PopupButton);
   timerLabel.setText("00:00",juce::dontSendNotification);
   searchIcon.setText(U("\u2315"),juce::dontSendNotification);
   for(auto*l:{&readoutUnit,&readoutMax,&avgLabel,&genTitle,&timerLabel})
@@ -6558,7 +6562,9 @@ void MainComponent::resized(){
   genTitle.setJustificationType(juce::Justification::centredLeft);
   genTitle.setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
   genTitle.setMinimumHorizontalScale(0.75f);
-  genTitle.setBounds(6,nextRow(compactCtrl?16:22),w,compactCtrl?16:22);
+  {int gy=nextRow(compactCtrl?16:22);
+   genTitle.setBounds(6,gy,w*62/100,compactCtrl?16:22);
+   stage5PopupButton.setBounds(6+w*64/100,gy,w*36/100-2,compactCtrl?16:22);}
   {int genRowH=compactCtrl?23:rowH;int y=nextRow(genRowH);
    // run163: tach Generator thanh 3 hang de khong o nao bi "..." o
    // DPI100/125/150. Hang 1: loai tin hieu tron chieu rong Ctrl
@@ -6609,7 +6615,7 @@ void MainComponent::resized(){
  stack(dataContent,dataW,{{&dataTitle,30},{&groupLabels[0],26},{&sessionLabel,44},{&traceTreeLabel,150},{&dataMenuButton,38},{&searchEditor,38},{&searchLabel,24},{&captureIdxBox,40},{&captureHideButton,42},{&captureLastButton,42},{&captureClearButton,46}});
  stack(ctrlContent,ctrlW,{{&ctrlTitle,30},{&groupLabels[1],26},{&modeButtons[0],38},{&ctrlReadout,68},{&specAvgBox,38},{&startButton,ctrlW<216?86:40},{&tfChanBox,38},{&engineBox,38},{&genBox,38},{&genFreqEditor,38},{&genLevelEditor,38},{&genTrimEditor,38},{&genPlayButton,40},{&peakHoldButton,38},
  {&groupLabels[2],26},{&backendBox,38},{&inputBox,48},{&outputBox,48},{&rateBox,38},{&bufferBox,38},{&refreshButton,42},{&openButton,40},
- {&groupLabels[3],26},{&pinkButton,46},{&pink24Button,56},{&analyzeButton,46},{&goldenButton,42},{&genWavButton,40},{&genLabel,62},{&polarityButton,46},
+ {&groupLabels[3],26},{&pinkButton,46},{&pink24Button,56},{&analyzeButton,46},{&goldenButton,42},{&genWavButton,40},{&genLabel,62},{&stage5PopupButton,40},{&polarityButton,46},
  {&groupLabels[4],26},{&subBox,38},
  {&groupLabels[5],26},{&captureTFButton,40},{&captureAllButton,42},{&tfSelBox,38},{&tfAvgBox,38},{&tfEnableButton,40},{&tfDelayBox,38},{&tfDelaySlider,38},{&tfNameEditor,38},{&specNameEditor,38},{&tfColorBox,38},{&tfDeviceBox,38},{&specWeightBox,38},{&fftBox,38},{&tfLabel,80},
  {&groupLabels[6],26},{&splWeightBox,38},{&splSpeedBox,38},{&calOffsetEditor,38},{&splResetButton,40},{&splExportButton,40},{&scopeButton,40},{&scopeTimeBox,38},{&scopeVoltBox,38},{&scopeTrigEditor,38},{&scopeFreezeButton,40},{&splLabel,100},

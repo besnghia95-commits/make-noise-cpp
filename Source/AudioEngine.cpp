@@ -177,9 +177,13 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   // capture mix>2 khai 0 kenh van la endpoint thu can hien note).
   bool input;
   if(d.backend==BackendKind::Asio)input=true;
-  else if(d.id.startsWith("winmm-in:")||d.id.startsWith("wasapi-in:"))
+  else if(d.id.startsWith("winmm-in:")||d.id.startsWith("wasapi-in:")
+          ||(d.backend==BackendKind::WasapiExclusive
+             &&d.id.startsWith("wasapi-ex-in:")))
    input=true;
-  else if(d.id.startsWith("winmm-out:")||d.id.startsWith("wasapi-out:"))
+  else if(d.id.startsWith("winmm-out:")||d.id.startsWith("wasapi-out:")
+          ||(d.backend==BackendKind::WasapiExclusive
+             &&d.id.startsWith("wasapi-ex-out:")))
    input=false;
   else continue;
   if(!validDeviceIdIdentity(d,input))continue;
@@ -904,8 +908,11 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  // Stereo that = khai >=2 VA callback >=2 VA hai con tro rieng.
  // Khai mono ma callback bao stereo (nhan doi) -> mono, R=0.
  int cfgInCh=cfgInputChannelsMirror.load(std::memory_order_acquire);
- bool stereo=cfgInCh>=2&&inputChannels>=2
-             &&inR!=nullptr&&inR!=inL;
+ // CI280: stereo theo so kenh khai + callback bao, khong theo
+ // con tro rieng: L/R cung buffer (dual-mono that) van la 2 kenh,
+ // polarity/meter R dung du lieu do; khai mono ma callback bao
+ // stereo van mono o cfgInCh>=2 nhu cu.
+ bool stereo=cfgInCh>=2&&inputChannels>=2&&inR!=nullptr;
  if(!multiDownstream.load()){actualInputChannels=stereo?2:((inputChannels>=1
              ||cfgInCh>=1)?1:0);
   channelPresentMask=stereo?3:(actualInputChannels.load()>=1?1:0);}
@@ -1083,7 +1090,9 @@ bool audioBackendSelfTest(juce::String& log){
    d.identity="winmm:3409:4105:Speakers (UMC204HD)";
    d.inputChannels=0;d.outputChannels=2;excl.push_back(d);
    d.backend=BackendKind::WasapiExclusive;d.id="wasapi-in:{E}";
-   d.name="Line (UMC204HD)";d.inputChannels=2;d.outputChannels=0;excl.push_back(d);
+   d.name="Line (UMC204HD)";d.inputChannels=2;d.outputChannels=0;
+   d.identity="wasapi:{bbbbbbbb-cccc-dddd-eeee-ffffffffffff}";
+   excl.push_back(d);
    d.id="wasapi-out:{F}";d.name="Speakers (UMC204HD)";
    d.inputChannels=0;d.outputChannels=2;excl.push_back(d);}
   {auto sortedEx=excl;sortDevicesByBackendPriority(sortedEx);
@@ -1711,9 +1720,11 @@ bool audioBackendSelfTest(juce::String& log){
   check(U("Validate tên khai khác danh sách bị chặn"),
         validateStreamConfig(c,devs).isNotEmpty());
   auto listed=devs;listed[0].identity="winmm:3409:4106:Line (UMC204HD 192k)";
+  listed[1].identity="winmm:3409:4106:Speakers (UMC204HD 192k)";
   check(U("Validate identity danh sách khác cfg bị chặn"),
         validateStreamConfig(good,listed).isNotEmpty());
   c=good;c.input.identity=listed[0].identity;
+  c.output.identity=listed[1].identity;
   check(U("Validate identity khớp danh sách qua"),
         validateStreamConfig(c,listed).isEmpty());}
  // Khai mono ma callback bao stereo (nhan doi): van mono that
@@ -2189,16 +2200,16 @@ bool audioBackendSelfTest(juce::String& log){
         &&!g.deviceLostCached.load());
   // Het han: running/polarity cung xoa; callback den lai thi
   // running dung lai, muc live lai.
-  {std::vector<float> loud(512,0.5f),oL(512),oR(512);
+  {std::vector<float> loud(512,0.5f),loudR(512,0.5f),oL(512),oR(512);
    g.config.input.inputChannels=2;g.syncConfigMirror();
    g.streamRunning=true;
-   g.process(loud.data(),loud.data(),oL.data(),oR.data(),512,0.0,2);
+   g.process(loud.data(),loudR.data(),oL.data(),oR.data(),512,0.0,2);
    bool live=g.meters().running.load()
      &&g.polarityCorrelation()>0.9;
    g.lastCallbackMs.store(juce::Time::getMillisecondCounter()-10000);
    bool expired=!g.meters().running.load()
      &&g.meters().inPeakL.load()==0&&g.polarityCorrelation()==0;
-   g.process(loud.data(),loud.data(),oL.data(),oR.data(),512,
+   g.process(loud.data(),loudR.data(),oL.data(),oR.data(),512,
              512/48000.0,2);
    check(U("Meter het han xoa running/polarity, callback lai dung lai"),
     live&&expired&&g.meters().running.load()

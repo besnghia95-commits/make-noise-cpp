@@ -248,6 +248,7 @@ private:
  std::shared_ptr<juce::FileChooser> micChooser,importChooser;
  juce::TextButton pauseButton,timerButton,ctrlGearButton,addEngineButton,viewButton,timerViewButton,genMinusButton,genPlusButton,dataInfoButton;
  juce::ComboBox genOutputBox; juce::Label readoutUnit,readoutMax,avgLabel,genTitle,timerLabel,searchIcon;
+ mn::Stage5PopupButton stage5PopupButton; // CI280 popup Stage5 Main/Advanced
  bool displayPaused=false,showTimer=false; double timerStartSec=0,timerElapsedSec=0,readoutPeakMax=0;
  void showIoConfig(int initialTab=0,bool demoTicked=false); void styleGraphCombos();
  void showNewSpectrum(bool avg); void showNewTf(bool avg);

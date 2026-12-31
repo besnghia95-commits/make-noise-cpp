@@ -1046,5 +1046,119 @@ struct PresetFileState{
     }
 };
 
+// CI280 Stage5 popup: panel KHONG modal (khong dung PopupMenu async)
+// nen mo menu chinh (File/Config/...) khong dismiss no nhu PopupMenu.
+// Mac dinh dung 8 muc id 2/3/5/6/7/8/9/10 (id handler menu that cua
+// MainComponent) chia Main (2/3/5/6) va Advanced (7/8/9/10), tick san.
+// Hanh vi: click nut mo, click lai dong; Space mo; Enter dong; Esc
+// dong + focus ve nut; Tab dong roi de focus di tiep; bam ra ngoai
+// dong tru bam vao nut menu chinh/panel/nut Stage5.
+struct Stage5PopupPanel final:juce::Component{
+    struct Item{int id;const char* label;bool advanced;};
+    static constexpr Item kItems[8]={
+        {2,"2 Nap lai cai dat",false},{3,"3 Lam moi thiet bi",false},
+        {5,"5 Dat lai trung binh",false},{6,"6 Xoa Peak",false},
+        {7,"7 Thanh du lieu",true},{8,"8 Thanh dieu khien",true},
+        {9,"9 Xem Spectrum",true},{10,"10 Xem TF",true}};
+    juce::Label mainLabel{"","Main"},advLabel{"","Advanced"};
+    juce::ToggleButton boxes[8];
+    std::function<void(int)> onItem;
+    std::function<void()> onCloseKey; // Esc/Enter/Tab tu panel
+    Stage5PopupPanel(){
+        setName("Stage5Popup");
+        setWantsKeyboardFocus(true);
+        for(auto*l:{&mainLabel,&advLabel}){
+            l->setFont(juce::FontOptions("Segoe UI",13.0f,juce::Font::bold));
+            addAndMakeVisible(*l);}
+        for(int i=0;i<8;++i){
+            boxes[i].setButtonText(juce::String::fromUTF8(kItems[i].label));
+            boxes[i].setToggleState(true,juce::dontSendNotification);
+            boxes[i].setName("Stage5PopupItem"+juce::String(kItems[i].id));
+            boxes[i].onClick=[this,i]{if(onItem)onItem(kItems[i].id);};
+            addAndMakeVisible(boxes[i]);}
+        setSize(220,8*26+2*22+12);}
+    bool defaultItemsOk()const{
+        for(int i=0;i<8;++i)if(!boxes[i].getToggleState())return false;
+        return true;}
+    void paint(juce::Graphics&g)override{
+        g.setColour(juce::Colour(0xff2a2f33));g.fillRoundedRectangle(getLocalBounds().toFloat(),4.0f);
+        g.setColour(juce::Colour(0xff8a8f94));g.drawRoundedRectangle(getLocalBounds().toFloat().reduced(0.5f),4.0f,1.0f);}
+    void resized()override{
+        auto a=getLocalBounds().reduced(6);
+        mainLabel.setBounds(a.removeFromTop(22));
+        for(int i=0;i<4;++i)boxes[i].setBounds(a.removeFromTop(26));
+        advLabel.setBounds(a.removeFromTop(22));
+        for(int i=4;i<8;++i)boxes[i].setBounds(a.removeFromTop(26));}
+    bool keyPressed(const juce::KeyPress&k)override{
+        if(k==juce::KeyPress::escapeKey||k==juce::KeyPress::returnKey){
+            if(onCloseKey)onCloseKey();return true;}
+        if(k==juce::KeyPress::tabKey){
+            if(onCloseKey)onCloseKey();return false;} // dong + focus di tiep
+        return juce::Component::keyPressed(k);}
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Stage5PopupPanel)
+};
+struct Stage5PopupButton final:juce::TextButton,juce::MouseListener{
+    Stage5PopupPanel panel;
+    juce::Component* host=nullptr; // top-level chua panel khi dang mo
+    std::function<void(int)> onItem;
+    Stage5PopupButton():juce::TextButton("Stage5"){
+        setName("Stage5PopupButton");
+        setTooltip(juce::String::fromUTF8("Popup Stage5 (Main/Advanced)"));
+        setWantsKeyboardFocus(true);
+        panel.setVisible(false);
+        panel.onItem=[this](int id){if(onItem)onItem(id);};
+        panel.onCloseKey=[this]{closePopup(true);};
+        onClick=[this]{togglePopup();};}
+    ~Stage5PopupButton()override{
+        if(host!=nullptr)host->removeMouseListener(this);
+        if(panel.getParentComponent()!=nullptr)
+            panel.getParentComponent()->removeChildComponent(&panel);}
+    bool isPopupOpen()const{return panel.isVisible();}
+    void openPopup(){
+        if(panel.isVisible())return;
+        auto*top=getTopLevelComponent();
+        if(top==nullptr)top=getParentComponent();
+        if(top==nullptr)return;
+        host=top;
+        if(panel.getParentComponent()!=top)top->addChildComponent(panel);
+        auto btn=top->getLocalArea(this,getLocalBounds());
+        int x=juce::jlimit(0,juce::jmax(0,top->getWidth()-panel.getWidth()),
+                           btn.getRight()-panel.getWidth());
+        int y=btn.getBottom()+2;
+        if(y+panel.getHeight()>top->getHeight())
+            y=juce::jmax(0,btn.getY()-panel.getHeight()-2);
+        panel.setTopLeftPosition(x,y);
+        panel.setVisible(true);
+        panel.toFront(true);
+        top->addMouseListener(this,true);
+        panel.grabKeyboardFocus();}
+    void closePopup(bool focusButton){
+        if(host!=nullptr){host->removeMouseListener(this);host=nullptr;}
+        panel.setVisible(false);
+        if(focusButton)grabKeyboardFocus();}
+    void togglePopup(){
+        if(panel.isVisible())closePopup(true);else openPopup();}
+    bool keyPressed(const juce::KeyPress&k)override{
+        if(k.getTextCharacter()==' '||k==juce::KeyPress::spaceKey){
+            openPopup();return true;}
+        if(k==juce::KeyPress::returnKey){closePopup(true);return true;}
+        if(k==juce::KeyPress::escapeKey){closePopup(true);return true;}
+        if(k==juce::KeyPress::tabKey){closePopup(false);return false;}
+        return juce::TextButton::keyPressed(k);}
+    void mouseDown(const juce::MouseEvent&e)override{
+        if(!panel.isVisible())return;
+        auto*src=e.eventComponent;
+        if(src==this||src==&panel||panel.isParentOf(src))return;
+        // Bam nut menu chinh (File/Config/Options/View/Command/
+        // Window/Help) mo menu Main khong dong popup Stage5.
+        if(auto*b=dynamic_cast<juce::TextButton*>(src)){
+            const auto t=b->getButtonText();
+            for(auto*n:{"File","Config","Options","View","Command",
+                        "Window","Help"})
+                if(t==n)return;}
+        closePopup(false);}
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Stage5PopupButton)
+};
+
 bool stage5SelfTest(juce::String& log);
 } // namespace mn

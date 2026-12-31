@@ -696,12 +696,44 @@ bool writeBytesInPlace(const juce::File& dest,
     out.flush();
     return out.getStatus().wasOk();
 }
+// CI280 doi chieu CI279 theo tung duong luu Capture: nhan cu
+// (luu qua symlink/chuoi 2 tang/to tien xa nam trong thu muc chua
+// link ghi vao dich, .bak canh dich that) van giu; nhan CI280
+// 27-29 tu choi o duong duoc test (Data Bar) la link thoat khoi
+// thu muc chua link, dich giu nguyen. .bak hardlink da bi chan tu
+// nhan cu. Cong nay chan truoc khi tao thu muc/khoa/ghi byte nao.
+bool pathWithinDir(const juce::File& path, const juce::File& dir) {
+    auto pp = path.getFullPathName().replaceCharacter('\\', '/');
+    auto dd = dir.getFullPathName().replaceCharacter('\\', '/');
+    while (dd.length() > 1 && dd.endsWithChar('/'))
+        dd = dd.dropLastCharacters(1);
+#if defined(_WIN32)
+    pp = pp.toLowerCase(); dd = dd.toLowerCase();
+#endif
+    return pp == dd || pp.startsWith(dd + "/");
+}
+bool linkEscapesParent(const juce::File& path) {
+    for (auto cur = path; cur.getFullPathName().isNotEmpty();
+         cur = cur.getParentDirectory()) {
+        const auto target = linkedTargetFile(cur);
+        if (target.getFullPathName().isNotEmpty()
+            && !pathWithinDir(target, cur.getParentDirectory()))
+            return true;
+        if (cur.getParentDirectory() == cur) break;
+    }
+    return false;
+}
 // Sao chep nguyen byte src->dest an toan (.bak): tam duy nhat + flush
 // + thay nguyen tu + doc lai so byte; loi thi dest cu giu nguyen,
 // khong copyFileTo ghi de truc tiep lam .bak do dang.
 bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn) {
     const auto src = effectiveDestFile(srcIn);
     const auto dest = effectiveDestFile(destIn);
+    // CI280: .bak link thoat/hardlink toi file khac tu choi, inode/
+    // dich ngoai giu nguyen; .bak symlink trong thu muc chua link
+    // van ghi thang theo nhan cu o duoi.
+    if (linkEscapesParent(destIn) || hardlinkCount(dest) > 1)
+        return false;
     if (dest.isDirectory() || pathExistsNonRegular(dest)) return false;
     if (normalizedPathKey(src) == normalizedPathKey(dest)
         || sameFileIdentity(src, dest))
@@ -710,9 +742,10 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn) {
     // sao luu duoc thi giu nguyen ca hai, khong OOM.
     juce::MemoryBlock bytes;
     if (!readFileBytesCapped(src, 64LL * 1024 * 1024, bytes)) return false;
-    // .bak la symlink/hardlink: ghi thang qua link toi dich/moi
-    // ten, khong thay nguyen tu pha link (CI279).
-    if (destIn.isSymbolicLink() || hardlinkCount(dest) > 1) {
+    // .bak la symlink trong thu muc chua link: ghi thang qua link
+    // toi dich, khong thay nguyen tu pha link (nhan cu); link
+    // thoat/hardlink da bi chan o tren.
+    if (destIn.isSymbolicLink()) {
         if (!writeBytesInPlace(dest, bytes)) return false;
         flushParentDirectory(dest);
         return fileBytesEqual(dest, bytes);
@@ -1940,6 +1973,18 @@ bool CaptureStore::saveSessionSzsAtomic(const juce::File& file,
         if (!probeOk)
             return fail(juce::String::fromUTF8(
                 "Dữ liệu Phiên không tự kiểm tra được - giữ file cũ"));
+    }
+    // Cong link CI280 truoc khi tao thu muc/khoa/ghi byte nao:
+    // link thoat (file/chuoi/to tien), dich hardlink, .bak link
+    // thoat/hardlink deu tu choi, dich/inode giu nguyen.
+    {
+        auto bakGate = bakSiblingFile(dest);
+        if (linkEscapesParent(file) || linkEscapesParent(bakGate)
+            || hardlinkCount(dest) > 1
+            || hardlinkCount(effectiveDestFile(bakGate)) > 1)
+            return fail(juce::String::fromUTF8(
+                "Lưu Phiên qua symlink/hardlink bị từ chối - "
+                "đích giữ nguyên"));
     }
     auto parent = dest.getParentDirectory();
     if (!parent.isDirectory() && !parent.createDirectory())

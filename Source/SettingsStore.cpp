@@ -959,6 +959,21 @@ bool SettingsStore::importLegacyV0630(const juce::String& uiText,
     if (io.count("Driver"))
         set("legacyDriver", io.at("Driver").substring(0, 64));
     // Khong tu Run/phat o day; Main doc asio*/legacyDriver khi khai I-O.
+    // Quan he thang do legacy rac (DbTop<=DbBot, FreqMax<=2*FreqMin,
+    // MagTop<=MagBot mac dinh) ve mac dinh thay vi lam ca ban nap
+    // that bai: doc dang Main+legacy phai doc dung mac dinh, khong loi.
+    if ((double)working.getProperty("uiDbTop", 0)
+        <= (double)working.getProperty("uiDbBottom", 0)) {
+        set("uiDbTop", -12.0); set("uiDbBottom", -96.0);
+    }
+    if ((double)working.getProperty("uiFMax", 0)
+        <= (double)working.getProperty("uiFMin", 0) * 2.0) {
+        set("uiFMin", 20.0); set("uiFMax", 20000.0);
+    }
+    if ((double)working.getProperty("tfMagTop", 0)
+        <= (double)working.getProperty("tfMagBottom", 0)) {
+        set("tfMagTop", 18.0); set("tfMagBottom", -18.0);
+    }
     if (!validate(working, error)) return false;
     out = working;
     return true;
@@ -1029,6 +1044,42 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
             obj->setProperty("histDelayMs" + hs, 0.0);
         if (!obj->hasProperty("histStamp" + hs))
             obj->setProperty("histStamp" + hs, "");
+        if (!obj->hasProperty("histMeta" + hs))
+            obj->setProperty("histMeta" + hs, "");
+        if (!obj->hasProperty("histVisible" + hs))
+            obj->setProperty("histVisible" + hs, true);
+    }
+    // Doc dang Main+legacy: quan he thang do rac ve mac dinh nhu
+    // importLegacyV0630, khong lam ca doc bi tu choi khi nap.
+    auto numProp = [&](const char* key) {
+        auto v = obj->getProperty(key);
+        return (v.isDouble() || v.isInt()) && std::isfinite((double)v)
+                   ? (double)v : 0.0;
+    };
+    if (numProp("uiDbTop") <= numProp("uiDbBottom")) {
+        obj->setProperty("uiDbTop", -12.0);
+        obj->setProperty("uiDbBottom", -96.0);
+    }
+    if (numProp("uiFMax") <= numProp("uiFMin") * 2.0) {
+        obj->setProperty("uiFMin", 20.0);
+        obj->setProperty("uiFMax", 20000.0);
+    }
+    if (numProp("tfMagTop") <= numProp("tfMagBottom")) {
+        obj->setProperty("tfMagTop", 18.0);
+        obj->setProperty("tfMagBottom", -18.0);
+    }
+    for (int i = 0; i < 9; ++i) {
+        const juce::String s(i);
+        if (numProp(("presetDbTop" + s).toUTF8().getAddress())
+            <= numProp(("presetDbBottom" + s).toUTF8().getAddress())) {
+            obj->setProperty("presetDbTop" + s, -12.0);
+            obj->setProperty("presetDbBottom" + s, -96.0);
+        }
+        if (numProp(("presetFMax" + s).toUTF8().getAddress())
+            <= numProp(("presetFMin" + s).toUTF8().getAddress()) * 2.0) {
+            obj->setProperty("presetFMin" + s, 20.0);
+            obj->setProperty("presetFMax" + s, 20000.0);
+        }
     }
     // Transactional (CI277 settings): validate ban ung vien truoc,
     // chi gan out khi thanh cong. Khoi phuc tu file loi khong duoc
@@ -1132,33 +1183,51 @@ static bool sameFileIdentity(const juce::File& a, const juce::File& b) {
 #endif
 }
 
+// CI280 doi chieu CI279 theo tung duong luu Settings: file chinh
+// symlink da bi chan tu CI279; .bak/corrupt symlink/hardlink o
+// CI279 ghi thang qua link, CI280 (nhan config/capture cung co che
+// .bak) yeu cau tu choi, dich/inode giu nguyen. To tien symlink
+// thoat khoi thu muc chua link cung tu choi truoc khi ghi byte nao
+// (ke ca log/tmp/.bak/corrupt). Link nam trong thu muc chua no o
+// duong Config/Capture van ghi thang theo nhan cu, Settings khong
+// co nhan cu nao cho .bak ghi thang nen chan han o day.
+static bool pathWithinDir(const juce::File& path, const juce::File& dir) {
+    auto p = path.getFullPathName().replaceCharacter('\\', '/');
+    auto d = dir.getFullPathName().replaceCharacter('\\', '/');
+    while (d.length() > 1 && d.endsWithChar('/'))
+        d = d.dropLastCharacters(1);
+#if JUCE_WINDOWS
+    p = p.toLowerCase(); d = d.toLowerCase();
+#endif
+    return p == d || p.startsWith(d + "/");
+}
+static bool linkEscapesParent(const juce::File& path) {
+    for (auto cur = path; cur.getFullPathName().isNotEmpty();
+         cur = cur.getParentDirectory()) {
+        if (cur.isSymbolicLink()) {
+            const auto target = cur.getLinkedTarget();
+            if (target.getFullPathName().isEmpty()
+                || !pathWithinDir(target, cur.getParentDirectory()))
+                return true;
+        }
+        if (cur.getParentDirectory() == cur) break;
+    }
+    return false;
+}
 // Sao chép byte-exact qua file tạm duy nhất, kiểm copy + move + nội dung
 // đích; bất kỳ bước lỗi nào cũng không ghi đè/mất bản đích tốt hiện có.
-// Dich la symlink/hardlink: ghi thang qua link (byte nguyen ven ke
-// ca ban hong khong giai ma duoc, khong so qua text da giai ma
-// mat byte nhu truoc - CI279 "ban hong khong giai ma duoc noi
-// dung da ma hoa": ban sao corrupt phai giu dung byte goc).
+// Dich la symlink/hardlink: tu choi (CI280), khong ghi thang qua
+// link nua; ban sao corrupt van giu dung byte goc qua duong tam
+// thuong (CI279 "ban hong khong giai ma duoc").
 static bool copyFileVerified(const juce::File& source, const juce::File& target,
                              const juce::String& sourceText) {
     if (target.exists() && !target.existsAsFile()) return false;
+    if (target.isSymbolicLink() || hardlinkCount(target) > 1
+        || linkEscapesParent(target)
+        || sameFileIdentity(source, target))
+        return false;
     juce::MemoryBlock sourceBytes;
     if (!source.loadFileAsData(sourceBytes)) return false;
-    if (target.isSymbolicLink() || hardlinkCount(target) > 1) {
-        // .bak/corrupt tro ve chinh nguon thi khong phai ban sao
-        // doc lap: chan, nguon giu nguyen.
-        if (sameFileIdentity(source, target)) return false;
-        juce::FileOutputStream out(target);
-        if (out.failedToOpen()) return false;
-        out.setPosition(0);
-        out.truncate();
-        if (sourceBytes.getSize() > 0
-            && !out.write(sourceBytes.getData(), sourceBytes.getSize()))
-            return false;
-        out.flush();
-        if (out.getStatus().failed()) return false;
-        juce::MemoryBlock written;
-        return target.loadFileAsData(written) && written == sourceBytes;
-    }
     auto tmp = uniqueTmpSibling(target, "copy");
     if (tmp == juce::File()) return false;
     juce::MemoryBlock tmpBytes;
@@ -1307,6 +1376,30 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
         rootToSave = migrated;
     }
 
+    // Cong link CI280 truoc khi tao thu muc/ghi log/tmp/.bak:
+    // to tien thoat, file chinh/.bak/corrupt symlink/hardlink deu
+    // tu choi, dich/inode/link giu nguyen. Khong ghi runtime log o
+    // ca nay vi log canh settings cung nam sau to tien link.
+    {
+        auto bakGate = backupFile();
+        auto corruptGate = file_.getSiblingFile("settings.corrupt.json");
+        auto bakCorruptGate =
+            file_.getSiblingFile("settings.bak.corrupt.json");
+        if (linkEscapesParent(file_) || file_.isSymbolicLink()
+            || hardlinkCount(file_) > 1
+            || bakGate.isSymbolicLink() || hardlinkCount(bakGate) > 1
+            || corruptGate.isSymbolicLink()
+            || hardlinkCount(corruptGate) > 1
+            || bakCorruptGate.isSymbolicLink()
+            || hardlinkCount(bakCorruptGate) > 1) {
+            if (error != nullptr)
+                *error = juce::String::fromUTF8(
+                    "Đường lưu settings qua symlink/hardlink bị từ chối, "
+                    "file đích giữ nguyên: ")
+                    + file_.getFullPathName();
+            return false;
+        }
+    }
     auto parent = file_.getParentDirectory();
     if (parent.exists() && !parent.isDirectory())
         return fail(juce::String::fromUTF8("Thư mục chứa settings không phải thư mục: ")
