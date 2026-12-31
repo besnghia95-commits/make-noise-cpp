@@ -124,8 +124,8 @@ jobs:
               throw "selftest thieu marker SELFTEST SUITE PASS $suite"
             }
           }
-          $passCount = ([regex]::Matches($log, '(?m)^PASS[ :]')).Count
-          $failCount = ([regex]::Matches($log, '(?m)^FAIL[ :]')).Count
+          $passCount = ([regex]::Matches($log, '(?m)^(?:SELFTEST )?PASS[ :]')).Count
+          $failCount = ([regex]::Matches($log, '(?m)^(?:SELFTEST )?FAIL[ :]')).Count
           if ($failCount -ne 0) { throw "selftest co $failCount dong FAIL" }
           # Nguong toi thieu = baseline xanh gan nhat CI255: 616 PASS.
           # Mat assert nao duoi baseline la do, ke ca marker con du.
