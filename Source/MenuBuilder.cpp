@@ -1774,17 +1774,22 @@ bool menuBuilderSelfTest(juce::String& log) {
           canonFirst && canonSuffixed && canonOriginal
           && canonWinFirst && canonWinSuffixed);
     MenuState nulSt = st; nulSt.octId = 5;
-    nulSt.octItems = {juce::String::charToString((juce::juce_wchar)0),
-                      juce::String("1/3")
-                          + juce::String::charToString(
-                                (juce::juce_wchar)0)
-                          + juce::String("x")};
+    // CI289: fixture cu dung charToString(0) tuong tao NUL, nhung
+    // ham do ghi byte 0 roi dung String tu buffer null-terminated
+    // nen cho chuoi rong: muc hai thanh "1/3x" khong he co NUL,
+    // ky vong "1/3 x" khong bao gio dung (FAIL CI288). juce::String
+    // khong luu do dai rieng, length()/quet CharPointer dung tai
+    // NUL, nen chu sau NUL khong the khoi phuc an toan. Dung
+    // fromUTF8 kem so byte de nhung NUL that vao buffer: muc toan
+    // NUL thanh rong bi bo, muc lan chu cat tai NUL thanh "1/3".
+    nulSt.octItems = {juce::String::fromUTF8("\0", 1),
+                      juce::String::fromUTF8("1/3\0x", 5)};
     bool nulDropped = true, nulClean = false;
     auto menuNul = buildMenu(kMenuOptions, nulSt);
     for (auto& r : items(menuNul)) if (r.sub != nullptr)
         for (auto& s : items(*r.sub)) {
             if (s.id == 130) nulDropped = false;
-            if (s.id == 131) nulClean = s.text == juce::String("1/3 x");
+            if (s.id == 131) nulClean = s.text == juce::String("1/3");
         }
     check("menu nhãn NUL toàn xấu bỏ, lẫn chữ vệ sinh",
           nulDropped && nulClean);

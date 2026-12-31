@@ -112,7 +112,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!root.isObject()) return fail(juce::String::fromUTF8("Settings không phải object JSON"));
     auto* obj = root.getDynamicObject();
     if (obj == nullptr) return fail(juce::String::fromUTF8("Settings không phải object JSON"));
-    // CI284: doc dang Main ghi 426 truong co dinh + dataFolderCount
+    // CI284/CI289: doc dang Main ghi 425 truong co dinh + dataFolderCount
     // ten thu muc + 9 truong/trace lich su. Khoi khung hinh
     // spec/tfFrameType (5) va khoi UiSettings/engine v0630 (84)
     // Main khong ghi: vang mat thi chap nhan (migrate dien mac
@@ -451,8 +451,8 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
             return false;
     }
 
-    // Không thừa trường lạ: 286 schema cũ (13 gốc + 19 UI + 9 tab x5
-    // + 9 preset x13 + 23 trường/engine x4) + 226 trường cố định Main
+    // Không thừa trường lạ: 285 schema cũ (31 gốc/UI/global + 9 tab x5
+    // + 9 preset x13 + 23 trường/engine x4) + 140 trường cố định Main
     // ghi thêm (suite/genMask/genType/genFreq/genLevelDb/spec-tfEngines/
     // friendly/loopback/preset
     // ra + 6 trường kênh x2 + 5 trường outputPreset/config x9 +
@@ -466,7 +466,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // riêng ở trên nên chỉ chặn THIẾU trường, không chặn thừa.
     // Trường động cũ thừa (hist/dataFolder ngoài count) vẫn bị
     // chặn ở các vòng kiểm phía trên, không hồi sinh dữ liệu cũ.
-    int expected = 426 + dataFolderCount + 9 * hist; // CI284 dang Main
+    int expected = 425 + dataFolderCount + 9 * hist; // CI289: dem lai 425
     if (obj->getProperties().size() < expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu tối thiểu ") + juce::String(expected));
@@ -2095,8 +2095,8 @@ bool settingsSelfTest(juce::String& log) {
             // CI287 fixture: makeGoodSettings dung defaultSettings
             // day du gom khoi khung hinh (5) + UiSettings/engine
             // v0630 (84) ma Main khong ghi va validate CI284 cho
-            // vang mat. Khong go hai khoi nay thi doc 539 truong,
-            // khong phai dang Main 450 truong check duoi yeu cau.
+            // vang mat. Khong go hai khoi nay thi doc 538 truong,
+            // khong phai dang Main 449 truong check duoi yeu cau.
             auto* mo = mainShaped.getDynamicObject();
             for (auto* key : {"specFrameType0", "specFrameType1",
                               "tfFrameType0", "tfFrameType1",
@@ -2129,7 +2129,7 @@ bool settingsSelfTest(juce::String& log) {
         check(juce::String::fromUTF8("doc dạng Main ghi qua validate (426+2 thư mục+18 lịch sử trường)"),
               SettingsStore::validate(mainShaped, &mainErr)
                   && mainShaped.getDynamicObject()->getProperties().size()
-                         == 286 + 140 + 2 + 11 * 2);
+                         == 285 + 140 + 2 + 11 * 2);
         check(juce::String::fromUTF8("lưu doc dạng Main ghi"), store.save(mainShaped, false));
         auto mainLoaded = store.load();
         auto& mr = mainLoaded.root;

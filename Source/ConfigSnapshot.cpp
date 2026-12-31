@@ -639,20 +639,32 @@ bool jsonTextShapeOk(const juce::String& text) {
 // de thay ca link treo; dich tuong doi ghep theo thu muc chua link.
 bool linkTargetIfSymlink(const juce::File& file, juce::File& target) {
 #if defined(_WIN32)
-    WIN32_FIND_DATAW findData {};
-    HANDLE find = FindFirstFileW(
-        file.getFullPathName().toWideCharPointer(), &findData);
-    if (find == INVALID_HANDLE_VALUE) return false;
-    const DWORD attrs = findData.dwFileAttributes;
-    FindClose(find);
-    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
+    // CI289: nhu CaptureStore linkedTargetFile (capture-kind xanh
+    // CI288): link treo lam GetFileAttributesW/FindFirstFile tra
+    // INVALID du node link ton tai, cong FindFirstFile o ban cu
+    // chan giai link dich chinh treo truoc khi mo reparse point.
+    // Thu mo reparse point truc tiep khi attrs INVALID hoac co
+    // REPARSE_POINT; duong khong ton tai that thi CreateFileW
+    // that bai va roi xuong fallback getLinkedTarget o duoi.
+    const DWORD attrs = GetFileAttributesW(
+        file.getFullPathName().toWideCharPointer());
+    if (attrs != INVALID_FILE_ATTRIBUTES
+        && (attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0)
+        return false;
     HANDLE h = CreateFileW(
         file.getFullPathName().toWideCharPointer(), 0,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING,
         FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
         nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h == INVALID_HANDLE_VALUE) {
+        if (file.isSymbolicLink()) {
+            target = file.getLinkedTarget();
+            return target.getFullPathName().isNotEmpty()
+                   && target != file;
+        }
+        return false;
+    }
     std::vector<char> buffer(16384);
     DWORD returned = 0;
     const bool ok = DeviceIoControl(
@@ -686,7 +698,14 @@ bool linkTargetIfSymlink(const juce::File& file, juce::File& target) {
     if (name.isEmpty())
         name = nameAt(layout->substituteOffset,
                       layout->substituteLength);
-    if (name.startsWith("\\\\?\\UNC\\"))
+    // SubstituteName dang NT \??\C:\... hoac \??\UNC\may\chia-se
+    // (mot dau gach, hai dau hoi); ban cu chi cat \\?\ nen dich
+    // tu substitute bi neo tuong doi sai khi PrintName rong.
+    if (name.startsWith("\\??\\UNC\\"))
+        name = "\\\\" + name.substring(8);
+    else if (name.startsWith("\\??\\"))
+        name = name.substring(4);
+    else if (name.startsWith("\\\\?\\UNC\\"))
         name = "\\\\" + name.substring(8);
     else if (name.startsWith("\\\\?\\"))
         name = name.substring(4);
@@ -3588,6 +3607,26 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
             && backup.existsAsFile()
             && filesEqualStreaming(backup, destFile);
         bool backedUp = sameBackup;
+        // CI289: ban sao chinh khac noi dung thi lan luu hong truoc
+        // da sinh ban timestamped; lan sau ban hong giong het phai
+        // dung lai ban timestamped do, khong sinh them moi lan luu.
+        // Ban cu chi so voi configs.corrupt.json nen moi lan luu
+        // lai sinh mot timestamped moi (FAIL CI288).
+        if (!backedUp) {
+            const auto corruptStem = truncatedFileName(
+                destFile.getFileNameWithoutExtension(), 190);
+            for (auto cand : destFile.getParentDirectory()
+                     .findChildFiles(juce::File::findFiles, false,
+                                     corruptStem + ".corrupt*.json")) {
+                if (!sameEffectivePath(cand, destFile)
+                    && cand.existsAsFile()
+                    && filesEqualStreaming(cand, destFile)) {
+                    backup = cand;
+                    backedUp = true;
+                    break;
+                }
+            }
+        }
         if (!backedUp && !backup.existsAsFile())
             backedUp = atomicCopyDurable(destFile, backup);
         // Ban sao chinh khac noi dung: ghi ban timestamped khong ghi
@@ -4524,8 +4563,15 @@ bool configSnapshotSelfTest(juce::String& log) {
                                          &error)
                       && linkAncestor.isSymbolicLink()
                       && realSub.getChildFile("configs.json").existsAsFile()
+#if !defined(_WIN32)
+                      // CI289 fixture: .lock chi co o POSIX flock;
+                      // Windows khoa bang named mutex, khong tao
+                      // file .lock nen dieu kien nay khong bao gio
+                      // dung tren Windows du luu qua link dung.
                       && realSub.getChildFile("configs.json.lock")
-                             .existsAsFile());
+                             .existsAsFile()
+#endif
+                      );
         }
 #if !defined(_WIN32)
         auto long250 = ConfigSnapshotStore(dir.getChildFile(
