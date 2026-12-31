@@ -652,6 +652,28 @@ static juce::var defaultSettings() {
 
 
 namespace {
+// Sao chep sau var JSON: juce::var chia se DynamicObject/Array theo
+// tham chieu, gan thang thi ban migrate va ban cu dung chung object
+// long nhau, sua ben nay tron sang ben kia. Scalar giu nguyen kieu.
+juce::var cloneVarDeep(const juce::var& v, int depth = 0) {
+    if (depth > 64) return juce::var();
+    if (v.isObject()) {
+        auto* src = v.getDynamicObject();
+        if (src == nullptr) return v;
+        auto* obj = new juce::DynamicObject();
+        auto& props = src->getProperties();
+        for (int i = 0; i < props.size(); ++i)
+            obj->setProperty(props.getName(i),
+                             cloneVarDeep(props.getValueAt(i), depth + 1));
+        return juce::var(obj);
+    }
+    if (v.isArray()) {
+        juce::Array<juce::var> arr;
+        for (auto& e : *v.getArray()) arr.add(cloneVarDeep(e, depth + 1));
+        return juce::var(arr);
+    }
+    return v;
+}
 // Doc key=value txt v0630: dong sai/thieu dau = bi bo qua, khoa trung
 // lay gia tri sau cung nhu Load-UiSettings v0630.
 std::map<juce::String, juce::String> legacyKv(const juce::String& text) {
@@ -985,20 +1007,50 @@ bool SettingsStore::migrateLegacy(const juce::var& root, juce::var& out, juce::S
         return false;
     }
     auto version = root.getProperty("schemaVersion", juce::var());
-    if (!version.isVoid() && (!version.isInt() || (int)version != schemaVersion)) {
+    // Ban cu schemaVersion thieu/0..hien tai deu chuyen doi duoc;
+    // ban moi hon (lon hon schema hien tai) moi tu choi, khong nap
+    // roi ghi de mat truong chua hieu.
+    if (!version.isVoid()
+        && (!version.isInt() || (int)version < 0
+            || (int)version > schemaVersion)) {
         if (error) *error = juce::String::fromUTF8("schemaVersion không hỗ trợ chuyển đổi");
         return false;
     }
     // Giữ nguyên mọi giá trị cũ, chỉ điền mặc định cho trường còn thiếu.
+    // Sao chep sau: object long nhau cua ban cu khong dung chung voi
+    // ban migrate, sua ban moi khong tron nguoc vao ban cu.
     auto* obj = new juce::DynamicObject();
     auto& props = root.getDynamicObject()->getProperties();
     for (int i = 0; i < props.size(); ++i)
-        obj->setProperty(props.getName(i), props.getValueAt(i));
+        obj->setProperty(props.getName(i), cloneVarDeep(props.getValueAt(i)));
+    obj->setProperty("schemaVersion", schemaVersion);
+    // Cap dem Capture ghi cung mot so o hai khoa: ban cu thieu mot
+    // phia thi lay phia con lai, khong dien mac dinh 0 lam lech cap
+    // roi validate tu choi ca doc du gia tri cu van dung.
+    if (!obj->hasProperty("sessionTraces")
+        && obj->hasProperty("captureHistorySize"))
+        obj->setProperty("sessionTraces",
+                         obj->getProperty("captureHistorySize"));
+    if (!obj->hasProperty("captureHistorySize")
+        && obj->hasProperty("sessionTraces"))
+        obj->setProperty("captureHistorySize",
+                         obj->getProperty("sessionTraces"));
+    // Ban cu thieu uiTabCount nhung da co uiActiveTab: so tab toi
+    // thieu phai chua tab dang mo, khong dien mac dinh 1 lam
+    // uiActiveTab vuot so tab.
+    if (!obj->hasProperty("uiTabCount")
+        && obj->hasProperty("uiActiveTab")) {
+        auto active = obj->getProperty("uiActiveTab");
+        if (active.isInt())
+            obj->setProperty("uiTabCount",
+                             juce::jlimit(1, 9, (int)active + 1));
+    }
     auto defaults = defaultSettings();
     auto& defProps = defaults.getDynamicObject()->getProperties();
     for (int i = 0; i < defProps.size(); ++i)
         if (!obj->hasProperty(defProps.getName(i)))
-            obj->setProperty(defProps.getName(i), defProps.getValueAt(i));
+            obj->setProperty(defProps.getName(i),
+                             cloneVarDeep(defProps.getValueAt(i)));
     // Settings cu chua co tick I-O: da co id thiet bi = da khai tu
     // truoc, mo I-O tick san + hien cong; chua co id thi chua tick.
     if (!root.getDynamicObject()->hasProperty("ioInTicked"))

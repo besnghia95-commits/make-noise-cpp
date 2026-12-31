@@ -2849,7 +2849,9 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   tfDelayStatus[i]=2; refreshEngineCards(); saveSettings();};
  tfDeviceBox.setEnabled(false); tfDeviceBox.setTextWhenNothingSelected(juce::String::fromUTF8("Thiết bị chung"));
  tfEnableButton.onClick=[this]{int i=selId(tfSelBox,1,4,1)-1; engine.tfSettings[i].enabled=!engine.tfSettings[i].enabled;
-  tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?juce::String::fromUTF8(" bật"):juce::String::fromUTF8(" tắt")),juce::dontSendNotification); saveSettings();};
+  tfCardRunning[i]=engine.tfSettings[i].enabled; // cong tac TF dong bo the, khong lech trang thai
+  tfLabel.setText("TF"+juce::String(i+1)+(engine.tfSettings[i].enabled?juce::String::fromUTF8(" bật"):juce::String::fromUTF8(" tắt")),juce::dontSendNotification);
+  refreshEngineCards(); saveSettings();};
  // run161: ten ngan vua o chon Ctrl hep (khong con "..."), chi tiet o tooltip.
  genBox.addItemList({"Noise","White","Sine",juce::String::fromUTF8("Vuông"),juce::String::fromUTF8("Quét 1 lượt 10s"),"WAV",juce::String::fromUTF8("Quét nhiễu hồng 1 lượt 10s"),"SMPTE"},1); genBox.setSelectedId(1);
  genBox.setTooltip(juce::String::fromUTF8("Loại tín hiệu phát: Noise/White/Sine/Vuông (cảnh báo)/Quét 1 lượt 10s/WAV/Quét nhiễu hồng 1 lượt 10s/SMPTE 60Hz+7kHz"));
@@ -3213,25 +3215,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  specAvgBox.addItemList({"-1","1","2","4","8","16","32","64"},1); specAvgBox.setSelectedId(1,juce::dontSendNotification); specAvgBox.setTooltip(juce::String::fromUTF8("Averaging Depth: None = không trung bình"));
  specAvgBox.onChange=[this]{int i=juce::jlimit(0,engineCount-1,tfSelBox.getSelectedId()-1);{int vals[]={-1,1,2,4,8,16,32,64};engine.tfSettings[i].specAvg=vals[juce::jlimit(0,7,specAvgBox.getSelectedId()-1)];}specSmooth[i].clear();saveSettings();}; rateBox.onChange=[this]{saveSettings();}; bufferBox.onChange=[this]{saveSettings();};
  openButton.onClick=[this]{openSelected();};
- startButton.onClick=[this]{
-  // Bam Chay la chay: chua mo thi tu mo dung cong da khai I-O truoc,
-  // khong bat nguoi dung tim nut Mo thiet bi an trong Ctrl cuon.
-  {int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
-   bool diff=!engine.isOpen()||ii<0||oo<0||ii>=(int)devices.size()||oo>=(int)devices.size()
-    ||engine.openConfig().input.id!=devices[(size_t)ii].id
-    ||engine.openConfig().output.id!=devices[(size_t)oo].id
-    ||engine.openConfig().sampleRate!=desiredRate(rateBox)
-    ||engine.openConfig().bufferFrames!=desiredBuffer(bufferBox);
-   // Khong refreshDevices() o day: listAllDevices probe ASIO
-   // (createDevice tung driver) ngay truoc open da/gii driver UMC
-   // lam start khong callback, RTA dung im (anh test CI217).
-   // Giu danh sach + lua chon I-O hien tai, mo thang.
-   if(diff)openSelected();}
-  if(!engine.isOpen()){result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();return;}
-  auto r=engine.start();
-  status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
-  result.setText(status.getText(),juce::dontSendNotification);updateButtons();repaint();};
- stopButton.onClick=[this]{invalidateGenPending();cancelSweepRun(true);engine.stop(); invalidateTfDelayLocks(3); status.setText(engine.status(),juce::dontSendNotification); updateButtons();};
+ startButton.onClick=[this]{startEngineFromUi();};
+ stopButton.onClick=[this]{stopEngineFromUi();};
  pinkButton.onClick=[this]{if(engine.pinkEnabled()){invalidateGenPending();cancelSweepRun(true);engine.setPinkEnabled(false,engine.pinkLevelDbfs());updateButtons();repaintPanels();}else genPlayButton.triggerClick();};
  pink24Button.onClick=[this]{invalidateGenPending();
   if(engine.deviceLost()||!engine.meters().running.load()){result.setText(engine.status(),juce::dontSendNotification);updateButtons();return;}
@@ -3270,7 +3255,29 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
  addAndMakeVisible(tabButton);tabButton.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff202326));tabButton.setColour(juce::TextButton::textColourOffId,juce::Colours::white);
  tabButton.setButtonText("Default Tab");
  tabButton.onClick=[this]{if(tabs.size()>1){int n=(activeTab+1)%(int)tabs.size();
-  tabBox.setSelectedId(n+1);}else{tfView=false;resized();repaint();}};
+  selectTabFromUi(n);}else{tfView=false;resized();repaint();}};
+ // CI283: Start/Stop + Preset ngay tren thanh tab, dung chung handler
+ // that voi nut Ctrl va menu Command/View (khong trang thai rieng).
+ tabStartButton.setName("tabStartButton");tabStopButton.setName("tabStopButton");
+ tabPresetBox.setName("tabPresetBox");tabBox.setName("tabBox");
+ tabStartButton.setButtonText(juce::String::fromUTF8("\u25b6 Chạy"));
+ tabStopButton.setButtonText(juce::String::fromUTF8("\u25a0 Dừng"));
+ tabStartButton.setTooltip(juce::String::fromUTF8("Chạy engine đo (Start)"));
+ tabStopButton.setTooltip(juce::String::fromUTF8("Dừng engine đo (Stop)"));
+ tabStartButton.onClick=[this]{startEngineFromUi();};
+ tabStopButton.onClick=[this]{stopEngineFromUi();};
+ for(int i=0;i<9;++i)tabPresetBox.addItem(juce::String::fromUTF8("Preset ")+juce::String(i+1),i+1);
+ tabPresetBox.setTextWhenNothingSelected(juce::String::fromUTF8("Preset xem"));
+ tabPresetBox.setTooltip(juce::String::fromUTF8("Gọi Preset xem 1-9 (đồng bộ menu View > Gọi Preset, phím 1-9)"));
+ tabPresetBox.onChange=[this]{int n=tabPresetBox.getSelectedId()-1;
+  if(n>=0&&n<9)applyPreset(n,false);};
+ addAndMakeVisible(tabStartButton);addAndMakeVisible(tabStopButton);
+ addAndMakeVisible(tabPresetBox);
+ for(auto*b:{&tabStartButton,&tabStopButton}){
+  b->setColour(juce::TextButton::buttonColourId,juce::Colour(0xff646b70));
+  b->setColour(juce::TextButton::textColourOffId,juce::Colours::white);}
+ tabPresetBox.setColour(juce::ComboBox::backgroundColourId,juce::Colour(0xff282d31));
+ tabPresetBox.setColour(juce::ComboBox::textColourId,juce::Colours::white);
  addAndMakeVisible(commandBar);
  commandBar.buttons[0].onClick=[this]{showData=!showData;resized();repaint();};
  commandBar.buttons[1].onClick=[this]{captureTFButton.triggerClick();};
@@ -3603,14 +3610,21 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    specCards[i].onPlay=[this,i]{
     // Engine moi tao dat cardRunning=true nhung chua chay: bam Play lan
     // dau phai Chay ngay, khong toggle tat. Chi toggle khi dang chay that.
-    if(!engine.meters().running.load()){specCardRunning[i]=true;startButton.triggerClick();}
-    else specCardRunning[i]=!specCardRunning[i];
-    refreshEngineCards();};
+    // Start loi thi tra the ve tat, khong hien dang chay gia.
+    if(!engine.meters().running.load()){specCardRunning[i]=true;
+     if(!startEngineFromUi())specCardRunning[i]=false;}
+    else{specCardRunning[i]=!specCardRunning[i];
+     bool any=false;for(int k=0;k<4;++k)any=any||specCardRunning[k]||tfCardRunning[k];
+     if(!any)stopEngineFromUi();} // tat the cuoi = tat engine that
+    refreshEngineCards();updateButtons();};
    tfCards[i].onFindDelay=[this,i]{tfSelBox.setSelectedId(i+1);findDelayForEngine(i);};
    tfCards[i].onPlay=[this,i]{
-    if(!engine.meters().running.load()){tfCardRunning[i]=true;engine.tfSettings[i].enabled=true;startButton.triggerClick();}
-    else{tfCardRunning[i]=!tfCardRunning[i];engine.tfSettings[i].enabled=tfCardRunning[i];}
-    refreshEngineCards();saveSettings();};
+    if(!engine.meters().running.load()){tfCardRunning[i]=true;engine.tfSettings[i].enabled=true;
+     if(!startEngineFromUi()){tfCardRunning[i]=false;engine.tfSettings[i].enabled=false;}}
+    else{tfCardRunning[i]=!tfCardRunning[i];engine.tfSettings[i].enabled=tfCardRunning[i];
+     bool any=false;for(int k=0;k<4;++k)any=any||specCardRunning[k]||tfCardRunning[k];
+     if(!any)stopEngineFromUi();}
+    refreshEngineCards();updateButtons();saveSettings();};
    ctrlContent.addAndMakeVisible(specCards[i]);
    ctrlContent.addAndMakeVisible(tfCards[i]);}
   viewButton.setButtonText("View");viewButton.setTooltip(U("Hiện/ẩn Data Bar"));
@@ -3910,8 +3924,11 @@ void MainComponent::showGraphSettings(){
 void MainComponent::applyPreset(int n,bool save){
  if(n<0||n>8)return;auto&p=presets[n];
  if(save){p={true,tfView,showData,showCtrl,showTab,showCommand,showMeters,skinToPersist(),mode,dbTop,dbBottom,fMin,fMax};
+  activePresetIdx=n;tabPresetBox.setSelectedId(n+1,juce::dontSendNotification);
   if(saveSettings())result.setText(juce::String::fromUTF8("Đã lưu View Preset ")+juce::String(n+1),juce::dontSendNotification);return;}
- if(!p.valid){result.setText(juce::String::fromUTF8("View Preset ")+juce::String(n+1)+juce::String::fromUTF8(" chưa lưu (Shift+")+juce::String(n+1)+juce::String::fromUTF8(" để lưu)"),juce::dontSendNotification);return;}
+ if(!p.valid){tabPresetBox.setSelectedId(activePresetIdx+1,juce::dontSendNotification);
+  result.setText(juce::String::fromUTF8("View Preset ")+juce::String(n+1)+juce::String::fromUTF8(" chưa lưu (Shift+")+juce::String(n+1)+juce::String::fromUTF8(" để lưu)"),juce::dontSendNotification);return;}
+ activePresetIdx=n;tabPresetBox.setSelectedId(n+1,juce::dontSendNotification);
  tfView=p.tfView;showData=p.showData;showCtrl=p.showCtrl;showTab=p.showTab;showCommand=p.showCommand;showMeters=p.showMeters;
  persistedLightSkin=p.light;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:p.light;dbTop=p.dbTop;dbBottom=p.dbBottom;fMin=p.fMin;fMax=p.fMax;setMode(p.mode);applySkin();resized();repaint();
  result.setText(juce::String::fromUTF8("View Preset ")+juce::String(n+1),juce::dontSendNotification);}
@@ -4675,6 +4692,10 @@ void MainComponent::showMenu(int which){
   for(int i=0;i<juce::jmin(4,tfEngineCount);++i)
    if(tfCardRunning[i]&&engine.tfSettings[i].enabled&&live)st.tfRunning=true;
   const int sel=captureIdxBox.getSelectedId()-1;
+  const int selEng=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
+  st.selEngineIdx=selEng;
+  st.selEngineRunning=live&&tfCardRunning[selEng]&&engine.tfSettings[selEng].enabled;
+  st.selSpecRunning=live&&specCardRunning[selEng];
   st.hasSelectedTrace=sel>=0&&sel<(int)capture.history.size();
   st.hasTfTrace=capture.countKind(mn::CaptureStore::kindTF)>0;}
  st.showSpectro=showSpectroFrame;st.activeTab=activeTab;
@@ -4724,7 +4745,9 @@ void MainComponent::handleMenuId(int id){
   if(id>=330&&id<333){int i=id-330;tfSlotVisible[i]=!tfSlotVisible[i];
    if(!tfSlotVisible[0]&&!tfSlotVisible[1]&&!tfSlotVisible[2])tfSlotVisible[i]=true;
    tfView=true;resized();repaint();saveSettings();return;}
-  if(id>=340&&id<349){int n=id-340;if(n<(int)tabs.size())tabBox.setSelectedId(n+1);return;}
+  if(id>=340&&id<349){selectTabFromUi(id-340);return;}
+  if(id==350){startEngineFromUi();return;}
+  if(id==351){stopEngineFromUi();return;}
   switch(id){
    case 1:saveSettings();break;case 2:loadSettings();break;
    case 3:refreshDevices();break;case 4:openSelected();break;
@@ -5003,10 +5026,10 @@ void MainComponent::refreshEngineCards(){
    ?engine.tfSettings[i].specName:("Spectrum "+juce::String(i+1));
   specCards[i].colour=cols[juce::jlimit(0,3,engine.tfSettings[i].specColor)];
   specCards[i].selected=i==sel;specCards[i].running=specCardRunning[i]&&m.running.load();
-  specCards[i].level=specCardRunning[i]?lv:0.0f;specCards[i].repaint();
+  specCards[i].level=(specCardRunning[i]&&m.running.load())?lv:0.0f;specCards[i].repaint();
   tfCards[i].name=tfNames[i];tfCards[i].colour=cols[juce::jlimit(0,3,tfColors[i])];
   tfCards[i].selected=i==sel;tfCards[i].running=tfCardRunning[i]&&m.running.load();
-  tfCards[i].level=tfCardRunning[i]?lv:0.0f;
+  tfCards[i].level=(tfCardRunning[i]&&m.running.load())?lv:0.0f;
   // 2 den Mea/Ref rieng: lay peak dung kenh meaCh/refCh cua engine i
   // (doi Mea2/Ref1 thi den doi theo), engine tat thi den ve 0.
   tfCards[i].dualMeter=true;
@@ -5014,8 +5037,8 @@ void MainComponent::refreshEngineCards(){
   tfCards[i].refCh=engine.tfSettings[i].refCh;
   const float pk[2]={m.inPeakL.load(),m.inPeakR.load()};
   auto meterFor=[&](int ch){return ch==persistedPairStart?pk[0]:(ch==persistedPairStart+1?pk[1]:0.0f);};
-  tfCards[i].levelMea=tfCardRunning[i]?meterFor(tfCards[i].meaCh):0.0f;
-  tfCards[i].levelRef=tfCardRunning[i]?meterFor(tfCards[i].refCh):0.0f;
+  tfCards[i].levelMea=(tfCardRunning[i]&&m.running.load())?meterFor(tfCards[i].meaCh):0.0f;
+  tfCards[i].levelRef=(tfCardRunning[i]&&m.running.load())?meterFor(tfCards[i].refCh):0.0f;
   bool demoCard=captureDemo&&tfView&&i==0;
   tfCards[i].delayMs=demoCard?5.28:engine.tfSettings[i].delayMs;
   tfCards[i].delayStatus=tfDelayCardStatus(tfDelayStatus[i],
@@ -5807,38 +5830,22 @@ void MainComponent::styleGraphCombos(){
   b->setColour(juce::ComboBox::arrowColourId,juce::Colours::white);}}
 bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
  // Phim tat chuan Suite cho chuc nang da co; khong cuop phim khi dang go chu.
- if(dynamic_cast<juce::TextEditor*>(origin)!=nullptr) return false;
+ // Rieng Ctrl+Tab/Ctrl+so/Ctrl+W chon tab: xu ly truoc guard TextEditor,
+ // focus dang o o nhap van chuyen tab duoc (khong chen ky tu nao).
  auto mods=k.getModifiers(); int code=k.getKeyCode();
+ if(mods.isCtrlDown()&&(code==juce::KeyPress::tabKey||code=='W'
+    ||(code>='1'&&code<='9'))){
+  if(code==juce::KeyPress::tabKey){
+   const int count=(int)tabs.size();
+   if(count>0){const int step=mods.isShiftDown()?-1:1;
+    selectTabFromUi(((activeTab+step)%count+count)%count);}
+   return true;}
+  if(code=='W'){if(tabs.size()>1)handleMenuId(310);return true;}
+  selectTabFromUi(code-'1');return true;}
+ if(dynamic_cast<juce::TextEditor*>(origin)!=nullptr) return false;
  auto plain=[&]{return !mods.isCtrlDown()&&!mods.isAltDown()&&!mods.isCommandDown();};
- // CI277 ctrl-repaint: Ctrl+Tab/Ctrl+Shift+Tab/Ctrl+so chuyen
- // tab, Ctrl+W dong tab; moi duong deu repaint the engine dang
- // chon + thanh tab ngay (tabBox.onChange chi repaint toan cua
- // so, the con trong Ctrl viewport giu bong chon cu). Mot tab
- // duy nhat van repaint the dang chon, khong nuot phim im lang.
- // Khong cuop phim cu: 1-9 thuong la View Preset, Alt+1..5 zoom
- // Hz, Ctrl+W/Ctrl+Tab truoc day khong co chuc nang nao.
- auto repaintSelectedCard=[this]{
-  refreshEngineCards();
-  const int sel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
-  specCards[sel].repaint();tfCards[sel].repaint();
-  tabBox.repaint();repaint();};
- auto selectTab=[this,&repaintSelectedCard](int n){
-  if(n<0||n>=(int)tabs.size()){repaintSelectedCard();return;}
-  if(n==activeTab){repaintSelectedCard();return;}
-  tabBox.setSelectedId(n+1); // onChange: luu tab cu, resized, repaint
-  repaintSelectedCard();};
- if(mods.isCtrlDown()&&code==juce::KeyPress::tabKey){
-  const int count=(int)tabs.size();
-  if(count>0){
-   const int step=mods.isShiftDown()?-1:1;
-   selectTab(((activeTab+step)%count+count)%count);}
-  else repaintSelectedCard();
-  return true;}
- if(mods.isCtrlDown()&&code>='1'&&code<='9'){
-  selectTab(code-'1');return true;}
- if(mods.isCtrlDown()&&code=='W'){
-  if(tabs.size()>1)handleMenuId(310); // dong tab, chon the con lai
-  repaintSelectedCard();return true;}
+ // Ctrl+Tab/Ctrl+so/Ctrl+W da xu ly o dau ham (truoc guard TextEditor);
+ // selectTabFromUi repaint the engine + thanh tab ngay.
  if(code==juce::KeyPress::F1Key){showMenu(6);return true;}
  if(code==juce::KeyPress::F2Key){renameTrace(captureIdxBox.getSelectedId()-1);return true;}
  if(code==juce::KeyPress::deleteKey){confirmDeleteTrace(captureIdxBox.getSelectedId()-1);return true;}
@@ -6075,6 +6082,39 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
  status.setText(msg,juce::dontSendNotification);result.setText(msg,juce::dontSendNotification);updateButtons();
  return r;
 }
+bool MainComponent::startEngineFromUi(){
+ // Handler Start dung chung Ctrl/menu/thanh tab/the engine.
+ if(engine.meters().running.load()){updateButtons();refreshEngineCards();return true;}
+ {int ii=inputBox.getSelectedId()-1,oo=outputBox.getSelectedId()-1;
+  bool diff=!engine.isOpen()||ii<0||oo<0||ii>=(int)devices.size()||oo>=(int)devices.size()
+   ||engine.openConfig().input.id!=devices[(size_t)ii].id
+   ||engine.openConfig().output.id!=devices[(size_t)oo].id
+   ||engine.openConfig().sampleRate!=desiredRate(rateBox)
+   ||engine.openConfig().bufferFrames!=desiredBuffer(bufferBox);
+  if(diff)openSelected();} // khong refreshDevices: probe ASIO truoc open lam start khong callback (CI217)
+ if(!engine.isOpen()){result.setText(status.getText(),juce::dontSendNotification);
+  updateButtons();refreshEngineCards();repaint();return false;}
+ auto r=engine.start();
+ status.setText(r.wasOk()?engine.status():r.getErrorMessage(),juce::dontSendNotification);
+ result.setText(status.getText(),juce::dontSendNotification);
+ updateButtons();refreshEngineCards();repaint();
+ return engine.meters().running.load();}
+void MainComponent::stopEngineFromUi(){
+ // Handler Stop dung chung: dung that + muc/RMS ve san ngay, khong giu
+ // frame/muc cu tren the va readout.
+ invalidateGenPending();cancelSweepRun(true);engine.stop();
+ invalidateTfDelayLocks(3);
+ status.setText(engine.status(),juce::dontSendNotification);
+ result.setText(status.getText(),juce::dontSendNotification);
+ updateButtons();refreshEngineCards();repaint();}
+void MainComponent::selectTabFromUi(int n){
+ // Chon tab dung chung chuot/phim/menu: tabBox.onChange luu tab cu,
+ // ap trang thai tab moi, resized/repaint/saveSettings.
+ if(n<0||n>=(int)tabs.size())return;
+ if(n==activeTab){tabBox.setSelectedId(n+1,juce::dontSendNotification);
+  refreshEngineCards();repaint();return;}
+ tabBox.setSelectedId(n+1);
+ refreshEngineCards();repaint();}
 void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; static bool lastTfView=false;
  // Mo/dong/rut thiet bi doi visibility the engine ngay, khong
  // cho resize cua so moi an/hien (CI277 engine-card-visibility).
@@ -6096,6 +6136,7 @@ void MainComponent::updateButtons(){ static size_t lastHist=(size_t)-1; static b
  bool running=engine.meters().running.load();
  for(auto*c:{(juce::Component*)&backendBox,(juce::Component*)&inputBox,(juce::Component*)&outputBox,(juce::Component*)&rateBox,(juce::Component*)&bufferBox,(juce::Component*)&refreshButton,(juce::Component*)&openButton})c->setEnabled(!running);
  startButton.setEnabled(!running); stopButton.setEnabled(running); pauseButton.setEnabled(running);
+ tabStartButton.setEnabled(!running); tabStopButton.setEnabled(running);
  addEngineButton.setEnabled(visibleEngineCardCount(tfView,specEngineCount,tfEngineCount)<4); pinkButton.setEnabled(running); pink24Button.setEnabled(running); analyzeButton.setEnabled(running&&!analyzing.load()); goldenButton.setEnabled(!analyzing.load());
 }
 void MainComponent::timerCallback(){
@@ -6327,7 +6368,9 @@ void MainComponent::timerCallback(){
    +juce::String(finiteMag[2])+"/"+juce::String(finitePhase[2])+"/"+juce::String(finiteCoh[2]),juce::dontSendNotification);
   updateButtons();}
  if(lastFrame.valid)readoutPeakMax=juce::jmax(readoutPeakMax,lastFrame.peakDbfs);
- {juce::String t=(!tfView&&mode==0)?(lastFrame.valid?juce::String(lastFrame.peakDbfs,1):juce::String("0.0"))
+ {const bool liveNow=engine.meters().running.load();
+  juce::String t=!liveNow?juce::String::fromUTF8("-- dBFS\nchưa chạy đo")
+   :(!tfView&&mode==0)?(lastFrame.valid?juce::String(lastFrame.peakDbfs,1):juce::String("0.0"))
    :(lastFrame.valid?juce::String(lastFrame.peakDbfs,1)+" dBFS Peak\n"+juce::String(lastFrame.rmsDbfs,1)+" dBFS RMS":juce::String::fromUTF8("-- dBFS\nchưa chạy đo"));
   if(t!=ctrlReadout.getText())ctrlReadout.setText(t,juce::dontSendNotification);
   juce::String mx="Max "+juce::String(readoutPeakMax,1);
@@ -6436,9 +6479,15 @@ void MainComponent::resized(){
   for(int i=0;i<7;++i)menuButtons[i].setBounds(menu.removeFromLeft(mw[i]));}
  tabButton.setBounds(tabArea.getX()+2,tabArea.getY()+2,92,tabArea.getHeight()-4);
  addTabButton.setBounds(tabArea.getX()+96,tabArea.getY()+2,24,tabArea.getHeight()-4);
- tabBox.setBounds(tabArea.getX()+122,tabArea.getY()+2,10,10);
+ // CI283: tabBox hien that de chon tab bang chuot (truoc an 10x10),
+ // ke tiep Start/Stop + Preset tren cung thanh tab.
+ {int tx=tabArea.getX()+122;const int th=tabArea.getHeight()-4;
+  tabBox.setBounds(tx,tabArea.getY()+2,120,th);tx+=124;
+  tabStartButton.setBounds(tx,tabArea.getY()+2,64,th);tx+=68;
+  tabStopButton.setBounds(tx,tabArea.getY()+2,64,th);tx+=68;
+  tabPresetBox.setBounds(tx,tabArea.getY()+2,96,th);}
  {juce::TextButton* topBtns[6]={&autoPeqButton,&subMapButton,&autoXoverTopButton,&giaoThoaButton,&chongHuTopButton,&xover3TopButton};
-  int tw[6]={92,92,96,110,92,104};int total=586+10;bool fits=showTab&&tabArea.getWidth()>=140+total;
+  int tw[6]={92,92,96,110,92,104};int total=586+10;bool fits=showTab&&tabArea.getWidth()>=500+total;
   int bx=tabArea.getRight()-total;
   for(int i=0;i<6;++i){topBtns[i]->setVisible(fits);topBtns[i]->setBounds(bx,tabArea.getY()+2,tw[i],tabArea.getHeight()-4);bx+=tw[i]+2;}}
  title.setBounds(tabArea.withTrimmedRight(48).reduced(8,2));
@@ -6636,7 +6685,8 @@ void MainComponent::resized(){
   else{int qw=w/4;findDelayButton.setBounds(4,iy,qw-3,40);startButton.setBounds(4+qw,iy,qw-3,40);
    stopButton.setBounds(4+2*qw,iy,qw-3,40);peakResetButton.setBounds(4+3*qw,iy,w-3*qw-3,40);}}
  }
- tabButton.setVisible(showTab);title.setVisible(false);tabBox.setVisible(false);addTabButton.setVisible(showTab);
+ tabButton.setVisible(showTab);title.setVisible(false);tabBox.setVisible(showTab);addTabButton.setVisible(showTab);
+ tabStartButton.setVisible(showTab);tabStopButton.setVisible(showTab);tabPresetBox.setVisible(showTab);
  dataTitle.setText(mode==1?"Impulse":(mode==2?"SPL":(tfView?"Transfer Function":"Spectrum")),juce::dontSendNotification);
  ctrlTitle.setText(mode==1?"Impulse":(mode==2?"SPL":(tfView?"Transfer Function":"Spectrum")),juce::dontSendNotification);
  auto centre=centreArea.reduced(5,4);

@@ -1088,6 +1088,14 @@ inline float limitSample(float v){
 // backend+timestamp hien tai. Doc atomic tu thread bat ky.
 struct MeterState{ std::atomic<float> inPeakL{0},inPeakR{0},inRmsL{0},inRmsR{0},outPeakL{0},outPeakR{0};
  std::atomic<uint64_t> frames{0},xruns{0}; std::atomic<bool> running{false}; };
+// CI283: RMS/peak meter la bien do tuyen tinh; doi sang dBFS dung
+// 20log10 (bien do), san -120 dB cho 0/khong huu han/am, khong
+// dung 10log10 cua cong suat cho bien do RMS/peak.
+inline double meterLinearToDbfs(double v){
+ return (std::isfinite(v)&&v>0.0)?juce::jmax(-120.0,20.0*std::log10(v)):-120.0;}
+inline double meterCrestDb(double peak,double rms){
+ return (std::isfinite(peak)&&std::isfinite(rms)&&peak>0.0&&rms>0.0)
+  ?juce::jmax(0.0,20.0*std::log10(peak/rms)):0.0;}
 // Callback: (inL,inR,outL,outR,frames,timestampSec,inputChannels).
 // frames>0, inL/outL/outR khac null, outL!=outR ghi duoc frames mau,
 // buffer vao/ra phan biet (out khong trung in: ghi ra khong duoc pha

@@ -42,6 +42,32 @@ namespace mn {
 ConfigSnapshotStore::ConfigSnapshotStore(juce::File file) : file_(std::move(file)) {}
 
 namespace {
+// Sao chep sau var JSON: juce::var chia se DynamicObject/Array theo
+// tham chieu. Tra/gan thang snapshot thi khoi phuc A sua truc tiep
+// vao o luu, A/B tron lan, khoi phuc lai khong con gia tri cu.
+// Scalar giu nguyen kieu (int/double/bool/chuoi).
+juce::var cloneVarDeep(const juce::var& v, int depth = 0) {
+    if (depth > 64) return juce::var();
+    if (v.isObject()) {
+        auto* src = v.getDynamicObject();
+        if (src == nullptr) return v;
+        auto* obj = new juce::DynamicObject();
+        auto& props = src->getProperties();
+        for (int i = 0; i < props.size(); ++i)
+            obj->setProperty(props.getName(i),
+                             cloneVarDeep(props.getValueAt(i), depth + 1));
+        return juce::var(obj);
+    }
+    if (v.isArray()) {
+        juce::Array<juce::var> arr;
+        for (auto& e : *v.getArray()) arr.add(cloneVarDeep(e, depth + 1));
+        return juce::var(arr);
+    }
+    return v;
+}
+} // namespace
+
+namespace {
 // Ghi toan bo byte xuong file va flush xuong dia truoc khi dong:
 // tren Windows CreateFileW + WriteFile lap + FlushFileBuffers (fsync
 // that, khong chi flush buffer cua stream); ngoai Windows dung JUCE
@@ -3266,7 +3292,7 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
             return false;
         }
     }
-    outSnapshot = snap;
+    outSnapshot = cloneVarDeep(snap);
     if (error) *error = {};
     return true;
 }
@@ -3382,7 +3408,10 @@ juce::var ConfigSnapshotStore::slotSnapshot(const juce::var& root, int slot) {
     if (slot < 0 || slot >= slotCount || !validate(root)) return {};
     auto s = (*root.getProperty("slots", juce::var()).getArray())[(size_t)slot];
     if (!s.isObject()) return {};
-    return s.getProperty("snapshot", juce::var());
+    // Tao lai state rieng cho lan khoi phuc nay: ban tra ve sua
+    // truong nao chi doi dung truong do o ban sao, o luu va o khac
+    // giu nguyen gia tri cu.
+    return cloneVarDeep(s.getProperty("snapshot", juce::var()));
 }
 
 juce::String ConfigSnapshotStore::slotName(const juce::var& root, int slot) {
@@ -3475,7 +3504,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                                    ? juce::String::fromUTF8("Cấu hình ")
                                          + juce::String(slot + 1)
                                    : trimmedName);
-    entry->setProperty("snapshot", snapshot);
+    entry->setProperty("snapshot", cloneVarDeep(snapshot));
     auto slots = root.getProperty("slots", juce::var());
     slots.getArray()->set(slot, juce::var(entry));
     // Validate ca root moi (gom trung ten voi 8 o con lai) truoc khi
@@ -3697,7 +3726,9 @@ bool ConfigSnapshotSession::restore(const ConfigSnapshotStore& store,
                                     const juce::String& newPath) {
     const auto doc = store.load();
     if (doc.corrupt) return false; // giu nguyen current + path dang dung
-    current = doc.root;
+    // Tao lai state tu ban sao sau, khong dung chung object voi
+    // document vua nap: ap/sua current khong tron vao ban goc.
+    current = cloneVarDeep(doc.root);
     path = newPath;
     return true;
 }

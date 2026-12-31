@@ -7,6 +7,7 @@
 #include <vector>
 #include <memory>
 #include <cstdint>
+#include <limits>
 #include <thread>
 #include <utility>
 // Giai doan 5: SPL / Generator / Oscilloscope / Polarity.
@@ -484,6 +485,13 @@ struct Generator {
         // khong duoc tat ngay khi wantOn=false trong luc fade.
         crestCappedAtomic=!wavSilent&&(wantOn||fadeGain>0.001)&&level>capDb+0.01;
         double targetDb=juce::jmin(level,capDb);
+        // CI283: bat tu im lang (fadeGain=0) thi muc mem phai
+        // snap thang targetDb: truoc day smoothLevelDb khoi dau
+        // -48 va hoi phuc tau 10ms trong mien dB, do RMS cua so
+        // ngan sau khi bat (Pink/White theo moc) thap hon muc
+        // dat nhieu dB du AGC/RMS chuan hoa dung. Fade 10ms o
+        // duoi van chong click; doi muc khi dang phat van mem.
+        if(wantOn&&fadeGain<=0.0) smoothLevelDb=targetDb;
         if(!std::isfinite(smoothLevelDb)) smoothLevelDb=-48;
         if(!std::isfinite(fadeGain)) fadeGain=0;
         double aLv=1.0-std::exp(-1.0/(sr*0.010));
@@ -575,6 +583,49 @@ struct Generator {
         return (float)out;
     }
 };
+// CI283: phep toan bang TF (trace) trong mien phuc. Magnitude
+// ghi dB, phase do; tong/hieu la cong/tru vector phuc (khong cong
+// dB truc tiep), tich/thuong cong/tru dB va phase, phase wrap ve
+// (-180,180]. Mono = trung binh cong suat magnitude + phase vector
+// trung binh; L/R = chenh magnitude/phase giua hai kenh. Dau vao
+// khong huu han cho ket qua NaN ro rang, khong bia so 0.
+struct TfTracePoint{double magDb=std::numeric_limits<double>::quiet_NaN();
+                    double phaseDeg=std::numeric_limits<double>::quiet_NaN();};
+inline double wrapPhaseDeg(double deg){
+ if(!std::isfinite(deg)) return std::numeric_limits<double>::quiet_NaN();
+ double w=std::fmod(deg+180.0,360.0); if(w<=0.0) w+=360.0; return w-180.0;}
+inline TfTracePoint tfFromComplex(double re,double im){
+ if(!std::isfinite(re)||!std::isfinite(im)) return {};
+ double m=std::hypot(re,im);
+ if(!(m>0.0)) return {-std::numeric_limits<double>::infinity(),0.0};
+ return {20.0*std::log10(m),wrapPhaseDeg(std::atan2(im,re)*180.0/3.141592653589793)};}
+inline void tfToComplex(const TfTracePoint& a,double& re,double& im){
+ double m=std::pow(10.0,a.magDb/20.0),r=a.phaseDeg*3.141592653589793/180.0;
+ re=m*std::cos(r); im=m*std::sin(r);}
+inline bool tfPointValid(const TfTracePoint& a){
+ return std::isfinite(a.magDb)&&std::isfinite(a.phaseDeg);}
+inline TfTracePoint tfTraceAdd(const TfTracePoint& a,const TfTracePoint& b){
+ if(!tfPointValid(a)||!tfPointValid(b)) return {};
+ double ar,ai,br,bi; tfToComplex(a,ar,ai); tfToComplex(b,br,bi);
+ return tfFromComplex(ar+br,ai+bi);}
+inline TfTracePoint tfTraceSub(const TfTracePoint& a,const TfTracePoint& b){
+ if(!tfPointValid(a)||!tfPointValid(b)) return {};
+ double ar,ai,br,bi; tfToComplex(a,ar,ai); tfToComplex(b,br,bi);
+ return tfFromComplex(ar-br,ai-bi);}
+inline TfTracePoint tfTraceMul(const TfTracePoint& a,const TfTracePoint& b){
+ if(!tfPointValid(a)||!tfPointValid(b)) return {};
+ return {a.magDb+b.magDb,wrapPhaseDeg(a.phaseDeg+b.phaseDeg)};}
+inline TfTracePoint tfTraceDiv(const TfTracePoint& a,const TfTracePoint& b){
+ if(!tfPointValid(a)||!tfPointValid(b)) return {};
+ return {a.magDb-b.magDb,wrapPhaseDeg(a.phaseDeg-b.phaseDeg)};}
+inline TfTracePoint tfTraceMono(const TfTracePoint& a,const TfTracePoint& b){
+ if(!tfPointValid(a)||!tfPointValid(b)) return {};
+ double mag=10.0*std::log10((std::pow(10.0,a.magDb/10.0)
+     +std::pow(10.0,b.magDb/10.0))*0.5);
+ TfTracePoint v=tfTraceAdd(a,b);
+ return {mag,v.phaseDeg};}
+inline TfTracePoint tfTraceLR(const TfTracePoint& l,const TfTracePoint& r){
+ return tfTraceDiv(l,r);} // chenh L so R: dB va phase
 struct SplMeter {
     int weight=1;          // 0 Z,1 A,2 C
     bool fast=true;        // Fast 125ms, Slow 1s

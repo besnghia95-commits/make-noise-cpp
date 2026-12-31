@@ -708,7 +708,11 @@ void AudioEngine::processMulti(const float* const* ins,int inCount,
  // kenh that cho TF/Spectrum/ghi (tfUsable/spectrumLive kiem mask).
  int present=0;for(int ch=0;ch<inCount;++ch)if(ins[ch])present|=1<<ch;
  channelPresentMask=present;
- actualInputChannels=inCount; seenCallback=true;
+ actualInputChannels=inCount;
+ if(!seenCallback.load()){int om0=genOutMask.load(),ou0=outUseMask.load();
+  maskGainL=((om0&1)&&(ou0&1))?1.0:0.0;
+  maskGainR=((loopbackOn.load()||(om0&2))&&(ou0&2))?1.0:0.0;}
+ seenCallback=true;
  int ps=cfgPairStartMirror.load(std::memory_order_acquire);
  bool pairOk=(ps>=0&&ps+1<inCount&&ins[ps]&&ins[ps+1]);
  static const float silence[8192]={0};
@@ -916,7 +920,7 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  if(!multiDownstream.load()){actualInputChannels=stereo?2:((inputChannels>=1
              ||cfgInCh>=1)?1:0);
   channelPresentMask=stereo?3:(actualInputChannels.load()>=1?1:0);}
- seenCallback=true;
+ bool firstCallback=!seenCallback.load(); seenCallback=true;
  {uint64_t g=tfGeneration.load(std::memory_order_acquire);
   if(g!=appliedTfGen){appliedTfGen=g;for(auto&e:tfEngines)e.reset();}}
  if(stereo!=wasStereo){wasStereo=stereo;
@@ -968,6 +972,10 @@ void AudioEngine::process(const float* inL,const float* inR,float* outL,float* o
  double aMask=1.0-std::exp(-1.0/(sr*0.005));
  int outUse=outUseMask.load();
  double targetL=((om&1)&&(outUse&1))?1.0:0.0, targetR=((loop||(om&2))&&(outUse&2))?1.0:0.0;
+ // CI283: callback dau tien cua luot chay snap maskGain thang
+ // dich: fade mask 5ms chi danh cho doi Output khi dang phat,
+ // khong de RMS/peak block dau thap gia vi mask khoi tao 0.
+ if(firstCallback){maskGainL=targetL;maskGainR=targetR;}
  int pairBit=multiDownstream.load()?juce::jlimit(0,6,cfgPairStartMirror.load(std::memory_order_acquire)):0;
  auto pairUse=[&]{int m=inUseMask.load();return ((m>>pairBit&1)?1:0)|((m>>(pairBit+1)&1)?2:0);};
  bool inputBad=(pairUse()!=3);

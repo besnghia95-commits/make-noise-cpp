@@ -841,6 +841,11 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
    for(int i=0;i<3;++i)add(tf,330+i,n[i],!(st.tfSlot[i]&&tfSlotsOn<=1),st.tfSlot[i]);
    addSub(m,U("Khung TF"),tf);}}
  else if(which==kMenuCommand){ // Command: disabled theo engine/trace thật
+  // CI283: Start/Stop tren menu, handler 350/351 dung chung nut Ctrl
+  // va thanh tab. Gate theo engine dang chay (spec/tf), handler tu
+  // dong bo lai trang thai that khi bam.
+  add(m,350,U("Chạy engine (Start)"),!(specRun||tfRun));
+  add(m,351,U("Dừng engine (Stop)"),specRun||tfRun);sep();
   // Handler captureCurrentView chụp theo view đang xem: Capture đơn
   // chụp engine chọn của view đó, Capture All chụp mọi engine của
   // view đó — gate theo engine đang chạy CỦA VIEW, không phải view kia

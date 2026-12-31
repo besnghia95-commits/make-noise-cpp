@@ -991,6 +991,10 @@ bool CaptureStore::addToHistory(const TFFrame& frameIn, const juce::String& fram
     // Chan Capture hong: Hz phai huu han tang dan, it nhat 1 Mag
     // huu han; Inf -> NaN khoang trong, khong luu Inf xuong settings.
     if (kind != kindSpectrum && kind != kindTF) return false;
+    // Frame nguon tu danh dau khong hop le (chua do/Ref duoi cong/
+    // live da mat) khong duoc song lai thanh Capture chi vi cac
+    // mang con so cu: tu choi truoc khi dung history du lieu cu.
+    if (!frameIn.valid) return false;
     TFFrame frame = frameIn;
     if (frame.centerHz.empty() || frame.centerHz.size() > 65536
         || frame.magDb.size() != frame.centerHz.size()
@@ -1589,6 +1593,10 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
         bool visibleBadCounted = false;
         bool phaseBadCounted = false;
         bool cohBadCounted = false;
+        // Trace vuot tran 65536 diem: tu choi ca trace, khong cat
+        // cut 65536 diem dau roi nhan nhu trace day du (CI282
+        // capture suite: trace qua dai).
+        bool tooLong = false;
     };
     std::vector<Group> groups;
     const double nan = std::numeric_limits<double>::quiet_NaN();
@@ -1677,9 +1685,12 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
                 ++skippedFields; group->colourBadCounted = true;
             }
         }
-        if ((!group->frame.centerHz.empty()
-             && hz <= group->frame.centerHz.back())
-            || group->frame.centerHz.size() >= 65536) {
+        if (group->frame.centerHz.size() >= 65536) {
+            group->tooLong = true;
+            ++skippedLines; continue;
+        }
+        if (!group->frame.centerHz.empty()
+            && hz <= group->frame.centerHz.back()) {
             ++skippedLines; continue;
         }
         group->frame.centerHz.push_back(hz);
@@ -1769,7 +1780,7 @@ bool CaptureStore::parseSessionSzs(const juce::String& text,
     for (auto& group : groups) {
         bool anyMag = false;
         for (double m : group.frame.magDb) anyMag = anyMag || std::isfinite(m);
-        if (!group.frame.centerHz.empty() && anyMag) {
+        if (!group.tooLong && !group.frame.centerHz.empty() && anyMag) {
             group.frame.valid = true;
             valid.push_back(std::move(group));
         } else {
@@ -2427,7 +2438,12 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
             *error = juce::String::fromUTF8("File CSV quá lớn (>64 MB)");
         return false;
     }
-    struct Block { juce::String name; TFFrame frame; };
+    struct Block {
+        juce::String name; TFFrame frame;
+        // Trace vuot tran 65536 diem: tu choi ca khoi, khong cat
+        // cut roi nhan (CI282 capture suite: trace qua dai).
+        bool tooLong = false;
+    };
     std::vector<Block> blocks;
     int skipped = 0;
     bool overflowBlock = false; // khoi >32: bo ca du lieu, khong gop khoi cuoi
@@ -2549,8 +2565,11 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
         }
         if (blocks.empty()) blocks.push_back(Block());
         auto& fr = blocks.back().frame;
-        if ((!fr.centerHz.empty() && hz <= fr.centerHz.back())
-            || fr.centerHz.size() >= 65536) {
+        if (fr.centerHz.size() >= 65536) {
+            blocks.back().tooLong = true;
+            ++skipped; continue;
+        }
+        if (!fr.centerHz.empty() && hz <= fr.centerHz.back()) {
             ++skipped; continue;
         }
         fr.centerHz.push_back(hz); fr.magDb.push_back(db);
@@ -2561,6 +2580,12 @@ bool CaptureStore::parseTraceCsv(const juce::String& text, int kind,
     int added = 0;
     for (auto& block : blocks) {
         block.frame.valid = true;
+        if (block.tooLong) {
+            // Ca khoi qua dai bi tu choi: khong them ban cat cut,
+            // khoi hop le khac van nap, loi bao qua skipped.
+            skipped += juce::jmax(1, (int)block.frame.centerHz.size());
+            continue;
+        }
         if (trial.addToHistory(block.frame,
                                block.name.isEmpty()
                                    ? kindLabel(kind) + " CSV" : block.name,

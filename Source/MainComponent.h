@@ -154,6 +154,7 @@ public:
  void mouseMove(const juce::MouseEvent&) override; void mouseDown(const juce::MouseEvent&) override;
  void computeRegionStats(); void computeSpectrumRegionStats(); void mouseExit(const juce::MouseEvent&) override; void mouseDrag(const juce::MouseEvent&) override; void mouseUp(const juce::MouseEvent&) override;
  void showMenu(int); void handleMenuId(int);
+ bool startEngineFromUi(); void stopEngineFromUi(); void selectTabFromUi(int);
  bool keyPressed(const juce::KeyPress&,juce::Component*) override;
 private:
  void timerCallback() override; bool saveSettings(); void loadSettings(bool appStart=false); void refreshDevices(); juce::Result openSelected(); void deleteEngine(int idx,bool isTf); void updateButtons();
@@ -168,7 +169,7 @@ private:
   analyzeButton,goldenButton;
  std::atomic<bool> analyzing{false}; bool loadingSettings=false,settingsCorrupt=false; juce::String loadNotice; std::vector<double> specSmooth[4]; juce::ComboBox specWeightBox,tfOctBox,tfPhaseOctBox,specChanBox,specAvgBox,fftBox;
  juce::TextButton menuButtons[7];
- juce::TextButton tabButton; mn::ui::CommandBar commandBar;
+ juce::TextButton tabButton,tabStartButton,tabStopButton; juce::ComboBox tabPresetBox; int activePresetIdx=-1; mn::ui::CommandBar commandBar;
  juce::Label dataTitle{juce::String(),"Data"},ctrlTitle{juce::String(),"Ctrl"};
  mn::ui::PanelContent dataContent,ctrlContent; juce::Viewport dataViewport,ctrlViewport;
  bool comboPopupWasActive=false; // dong dropdown -> repaint Ctrl/Data xoa bong chu
