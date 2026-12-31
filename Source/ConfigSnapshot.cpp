@@ -3835,6 +3835,18 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                                 && writeDest.existsAsFile()
                                 && !pathExistsNonRegular(
                                        writeDest)));
+    // CI294: link (ke ca chuoi 12 nac) giai duoc toi file that
+    // dang co va chung minh cung danh tinh file voi dich hieu
+    // dung thi thay nguyen tu dung file that do nhu truoc
+    // CI292, moi nac link giu nguyen; ghi tai cho qua node dau
+    // chuoi la duong duy nhat con khac ban xanh truoc CI292.
+    // Khong chung minh duoc danh tinh (link treo dich chua co,
+    // parse payload lech) thi van ghi qua node de he thong tu
+    // giai dich, khong thay nham file khac.
+    const bool atomicResolvedDest =
+        originalLinkNode && !danglingLink && linkResolvedElsewhere
+        && effDest.existsAsFile() && !pathExistsNonRegular(effDest)
+        && sameFileIdentity(effDest, writeDest);
     if (writeDest.isDirectory()
         || (originalLinkNode
                 ? linkGateBlocked
@@ -3969,7 +3981,13 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
     // chi kiem haveBak TRUOC khi copy nen .bak vua tao khong duoc
     // dung de khoi phuc, file moi hong o lai tren dia.
     auto bak = destFile.getSiblingFile(bakSiblingName(destFile));
-    const bool hadDest = writeDest.existsAsFile();
+    // CI294: node link treo ton tai nhu node reparse nen
+    // existsAsFile() true du dich that chua co (DIAG CI293:
+    // dangling=1 nhung chet o sao luu .bak tu dich chua co).
+    // Luu qua link treo la lan luu dau: chua co file cu de
+    // sao .bak, rollback cung theo nghia chua co dich.
+    // Cong .bak alias o duoi van chay truoc va van chan.
+    const bool hadDest = !danglingLink && writeDest.existsAsFile();
     // Byte goc truoc khi ghi de rollback dung nguyen byte ke ca khi
     // ban cu hong/khong giai ma duoc (priorText rong): rollback bang
     // text rong se xoa mat ban hong goc. Qua tran sao chep thi
@@ -3995,7 +4013,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
             return false;
         }
     } else if (hadDest && !doc.corrupt) {
-        if (!atomicCopyDurable(writeDest, bak)) {
+        if (!atomicCopyDurable(atomicResolvedDest ? destFile : writeDest, bak)) {
             tmp.deleteFile();
             if (error)
                 *error = juce::String::fromUTF8("Không sao lưu được configs.json.bak");
@@ -4034,7 +4052,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         if (priorBytesOk) {
             // CI291: dich la node link chua giai duoc thi khoi
             // phuc ghi qua link, thay nguyen tu se pha link.
-            if (writeThroughLink) {
+            if (writeThroughLink && !atomicResolvedDest) {
                 if (!writeBytesInPlace(writeDest, priorBytes))
                     return false;
                 juce::MemoryBlock restoredBytes;
@@ -4053,7 +4071,7 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
                     true);
                 if (result == WriteResult::exists) continue;
                 restored = result == WriteResult::ok
-                           && replaceFileDurable(restoreTmp, writeDest);
+                           && replaceFileDurable(restoreTmp, atomicResolvedDest ? destFile : writeDest);
                 if (!restored && result == WriteResult::ok)
                     restoreTmp.deleteFile();
                 break;
@@ -4072,19 +4090,26 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         // tren dia chi vi byte goc qua lon de doc vao RAM.
         if (doc.corrupt)
             return corruptBackupReady
-                   && atomicCopyDurable(corruptBackup, writeDest);
-        return bakReady && atomicCopyDurable(bak, writeDest);
+                   && atomicCopyDurable(corruptBackup,
+                                        atomicResolvedDest ? destFile
+                                                           : writeDest);
+        return bakReady
+               && atomicCopyDurable(bak, atomicResolvedDest ? destFile
+                                                            : writeDest);
     };
     // CI290: link treo ghi tai cho qua link (tao dich, link con
     // nguyen) thay vi thay nguyen tu tren duong link pha link;
     // tmp da ghi + validate o tren, xoa tmp sau khi ghi xong.
     const auto writtenUtf8 = written.toUTF8();
-    const bool replaced = writeThroughLink
-        ? writeBytesInPlace(writeDest,
-                            juce::MemoryBlock(writtenUtf8.getAddress(),
-                                              writtenUtf8.sizeInBytes() - 1))
-        : replaceFileDurable(tmp, destFile);
-    if (writeThroughLink) tmp.deleteFile();
+    const bool replaced = atomicResolvedDest
+        ? replaceFileDurable(tmp, destFile)
+        : writeThroughLink
+              ? writeBytesInPlace(
+                    writeDest,
+                    juce::MemoryBlock(writtenUtf8.getAddress(),
+                                      writtenUtf8.sizeInBytes() - 1))
+              : replaceFileDurable(tmp, destFile);
+    if (writeThroughLink && !atomicResolvedDest) tmp.deleteFile();
     if (!replaced) {
         tmp.deleteFile();
         const bool rolledBack = rollback();
