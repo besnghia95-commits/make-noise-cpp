@@ -110,6 +110,23 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     if (!root.isObject()) return fail(juce::String::fromUTF8("Settings không phải object JSON"));
     auto* obj = root.getDynamicObject();
     if (obj == nullptr) return fail(juce::String::fromUTF8("Settings không phải object JSON"));
+    // CI284: doc dang Main ghi 426 truong co dinh + dataFolderCount
+    // ten thu muc + 9 truong/trace lich su. Khoi khung hinh
+    // spec/tfFrameType (5) va khoi UiSettings/engine v0630 (84)
+    // Main khong ghi: vang mat thi chap nhan (migrate dien mac
+    // dinh khi nap/luu), co mat thi van kiem dung kieu/mien.
+    auto optBool = [&](const juce::String& k) {
+        return !obj->hasProperty(k) || boolIn(root, k, error); };
+    auto optInt = [&](const juce::String& k, int lo, int hi) {
+        return !obj->hasProperty(k) || intIn(root, k, lo, hi, error); };
+    auto optDouble = [&](const juce::String& k, double lo, double hi) {
+        return !obj->hasProperty(k) || doubleIn(root, k, lo, hi, error); };
+    auto optString = [&](const juce::String& k, int maxLen, bool allowEmpty) {
+        return !obj->hasProperty(k)
+            || stringIn(root, k, maxLen, allowEmpty, error); };
+    auto optOneOf = [&](const juce::String& k,
+                        std::initializer_list<int> allowed) {
+        return !obj->hasProperty(k) || intOneOf(root, k, allowed, error); };
 
     if (!intOneOf(root, "schemaVersion", {schemaVersion}, error)) return false;
     if (!intIn(root, "engines", 1, 4, error)) return false;
@@ -188,14 +205,14 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // Dropdown khung theo Main: 1 Phase, 2 Magnitude, 5 RTA,
     // 6 Spectrograph; giu 0/3/4 cu de settings cu van nap duoc.
     for (int i = 0; i < 2; ++i)
-        if (!intOneOf(root, "specFrameType" + juce::String(i),
-                      {0, 1, 2, 5, 6}, error)) return false;
-    if (!intOneOf(root, "tfFrameType0", {0, 1, 2, 3, 4, 5, 6}, error)) return false;
+        if (!optOneOf("specFrameType" + juce::String(i),
+                      {0, 1, 2, 5, 6})) return false;
+    if (!optOneOf("tfFrameType0", {0, 1, 2, 3, 4, 5, 6})) return false;
     // Dropdown khung Phase/Magnitude theo Main: 1 Phase, 2 Magnitude,
     // 5 RTA, 6 Spectrograph; giu 0/3 cu de settings cu van nap duoc.
     for (int i = 1; i < 3; ++i)
-        if (!intOneOf(root, "tfFrameType" + juce::String(i),
-                      {0, 1, 2, 3, 5, 6}, error)) return false;
+        if (!optOneOf("tfFrameType" + juce::String(i),
+                      {0, 1, 2, 3, 5, 6})) return false;
     if (!intIn(root, "uiTabCount", 1, 9, error)) return false;
     if (!intIn(root, "uiActiveTab", 0, 8, error)) return false;
     if ((int)root.getProperty("uiActiveTab", 0) >= (int)root.getProperty("uiTabCount", 1))
@@ -345,7 +362,8 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
                 return fail(juce::String::fromUTF8("Trường histDelayMs") + s
                             + juce::String::fromUTF8(" phải là số/chuỗi số -100..100"));
             auto stampVar = root.getProperty("histStamp" + s, juce::var());
-            const bool stampOk = (stampVar.isString()
+            const bool stampOk = !obj->hasProperty("histStamp" + s)
+                || (stampVar.isString()
                     && stampVar.toString().length() <= 64)
                 || stampVar.isInt() || stampVar.isDouble();
             if (!stampOk)
@@ -362,45 +380,46 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     }
 
 
-    // Truong UiSettings/engine v0630 giu nguyen so, khong mat am tham.
+    // Truong UiSettings/engine v0630: tuy chon nhu tren, co mat
+    // thi kiem dung kieu/mien, vang mat migrate dien mac dinh.
     for (auto* key : {"uiGrid", "uiPeakHold", "uiShowAll", "uiMtw",
                       "uiPhaseUnwrap", "uiPhaseGd", "splMode"})
-        if (!boolIn(root, key, error)) return false;
-    if (!intIn(root, "uiTarget", 0, 2, error)) return false;
-    if (!doubleIn(root, "uiCohBlank", 0.0, 100.0, error)) return false;
-    if (!intIn(root, "uiTfFreqMode", 0, 3, error)) return false;
-    if (!intIn(root, "splCombo", 0, 16, error)) return false;
-    if (!intIn(root, "legacyGenOut", 0, 16, error)) return false;
-    if (!intIn(root, "uiLinMode", 0, 16, error)) return false;
-    if (!intIn(root, "uiPhaseFrame", 0, 16, error)) return false;
-    if (!intIn(root, "uiMagFrame", 0, 16, error)) return false;
-    if (!intIn(root, "uiLeftCh", 0, 7, error)) return false;
+        if (!optBool(key)) return false;
+    if (!optInt("uiTarget", 0, 2)) return false;
+    if (!optDouble("uiCohBlank", 0.0, 100.0)) return false;
+    if (!optInt("uiTfFreqMode", 0, 3)) return false;
+    if (!optInt("splCombo", 0, 16)) return false;
+    if (!optInt("legacyGenOut", 0, 16)) return false;
+    if (!optInt("uiLinMode", 0, 16)) return false;
+    if (!optInt("uiPhaseFrame", 0, 16)) return false;
+    if (!optInt("uiMagFrame", 0, 16)) return false;
+    if (!optInt("uiLeftCh", 0, 7)) return false;
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
         for (auto* key : {"tfInvert", "tfFollow", "specShow", "specFollow",
                           "specFftGlobal", "specAvgGlobal"})
-            if (!boolIn(root, juce::String(key) + s, error)) return false;
-        if (!intIn(root, "specSlot" + s, 0, 7, error)) return false;
+            if (!optBool(juce::String(key) + s)) return false;
+        if (!optInt("specSlot" + s, 0, 7)) return false;
     }
 
-    if (!intIn(root, "uiSpecType", 0, 16, error)) return false;
-    if (!doubleIn(root, "uiUnwrapCenter", 0.0, 24000.0, error)) return false;
-    if (!doubleIn(root, "uiGdRange", 0.0, 1000.0, error)) return false;
-    if (!intIn(root, "uiRtaColor", 0, 16, error)) return false;
-    if (!doubleIn(root, "uiLineWidth", 0.0, 20.0, error)) return false;
-    if (!boolIn(root, "uiLiveAvg", error)) return false;
-    if (!boolIn(root, "uiWeakMode", error)) return false;
-    if (!stringIn(root, "legacySubMap", 16384, true, error)) return false;
+    if (!optInt("uiSpecType", 0, 16)) return false;
+    if (!optDouble("uiUnwrapCenter", 0.0, 24000.0)) return false;
+    if (!optDouble("uiGdRange", 0.0, 1000.0)) return false;
+    if (!optInt("uiRtaColor", 0, 16)) return false;
+    if (!optDouble("uiLineWidth", 0.0, 20.0)) return false;
+    if (!optBool("uiLiveAvg")) return false;
+    if (!optBool("uiWeakMode")) return false;
+    if (!optString("legacySubMap", 16384, true)) return false;
     for (int i = 0; i < 4; ++i) {
         juce::String s(i);
-        if (!intIn(root, "tfFft" + s, 0, 65536, error)) return false;
-        if (!stringIn(root, "tfAvgType" + s, 64, true, error)) return false;
-        if (!stringIn(root, "tfPlot" + s, 64, true, error)) return false;
-        if (!intIn(root, "tfPhaseSmooth" + s, 0, 64, error)) return false;
-        if (!intIn(root, "tfMagSmooth" + s, 0, 64, error)) return false;
-        if (!stringIn(root, "tfWeighting" + s, 64, true, error)) return false;
-        if (!stringIn(root, "tfRefDeviceId" + s, 512, true, error)) return false;
-        if (!stringIn(root, "specDeviceName" + s, 512, true, error)) return false;
+        if (!optInt("tfFft" + s, 0, 65536)) return false;
+        if (!optString("tfAvgType" + s, 64, true)) return false;
+        if (!optString("tfPlot" + s, 64, true)) return false;
+        if (!optInt("tfPhaseSmooth" + s, 0, 64)) return false;
+        if (!optInt("tfMagSmooth" + s, 0, 64)) return false;
+        if (!optString("tfWeighting" + s, 64, true)) return false;
+        if (!optString("tfRefDeviceId" + s, 512, true)) return false;
+        if (!optString("specDeviceName" + s, 512, true)) return false;
     }
 
     // Truong Analysis/Config tuy chon (ban Main/Cal/Settings/
@@ -445,7 +464,7 @@ bool SettingsStore::validate(const juce::var& root, juce::String* error) {
     // riêng ở trên nên chỉ chặn THIẾU trường, không chặn thừa.
     // Trường động cũ thừa (hist/dataFolder ngoài count) vẫn bị
     // chặn ở các vòng kiểm phía trên, không hồi sinh dữ liệu cũ.
-    int expected = 286 + 226 + 2 + dataFolderCount + 11 * hist;
+    int expected = 426 + dataFolderCount + 9 * hist; // CI284 dang Main
     if (obj->getProperties().size() < expected)
         return fail(juce::String::fromUTF8("Settings có ") + juce::String(obj->getProperties().size())
                     + juce::String::fromUTF8(" trường, schema yêu cầu tối thiểu ") + juce::String(expected));
@@ -1235,36 +1254,55 @@ static bool sameFileIdentity(const juce::File& a, const juce::File& b) {
 #endif
 }
 
-// CI280 doi chieu CI279 theo tung duong luu Settings: file chinh
-// symlink da bi chan tu CI279; .bak/corrupt symlink/hardlink o
-// CI279 ghi thang qua link, CI280 (nhan config/capture cung co che
-// .bak) yeu cau tu choi, dich/inode giu nguyen. To tien symlink
-// thoat khoi thu muc chua link cung tu choi truoc khi ghi byte nao
-// (ke ca log/tmp/.bak/corrupt). Link nam trong thu muc chua no o
-// duong Config/Capture van ghi thang theo nhan cu, Settings khong
-// co nhan cu nao cho .bak ghi thang nen chan han o day.
-static bool pathWithinDir(const juce::File& path, const juce::File& dir) {
-    auto p = path.getFullPathName().replaceCharacter('\\', '/');
-    auto d = dir.getFullPathName().replaceCharacter('\\', '/');
-    while (d.length() > 1 && d.endsWithChar('/'))
-        d = d.dropLastCharacters(1);
-#if JUCE_WINDOWS
-    p = p.toLowerCase(); d = d.toLowerCase();
-#endif
-    return p == d || p.startsWith(d + "/");
-}
-static bool linkEscapesParent(const juce::File& path) {
-    for (auto cur = path; cur.getFullPathName().isNotEmpty();
-         cur = cur.getParentDirectory()) {
-        if (cur.isSymbolicLink()) {
-            const auto target = cur.getLinkedTarget();
-            if (target.getFullPathName().isEmpty()
-                || !pathWithinDir(target, cur.getParentDirectory()))
-                return true;
+// CI284: giai symlink cua file va moi to tien thanh dich that.
+// Luu qua symlink ghi vao dich, link con nguyen; tmp/.bak/corrupt
+// canh dich that. Vong lap link dung o duong cuoi da qua.
+static juce::File resolveLinkPath(const juce::File& file) {
+    auto result = file;
+    for (int hop = 0; hop < 40; ++hop) {
+        if (result.isSymbolicLink()) {
+            const auto target = result.getLinkedTarget();
+            if (target.getFullPathName().isEmpty() || target == result)
+                break;
+            result = target;
+            continue;
         }
-        if (cur.getParentDirectory() == cur) break;
+        bool resolved = false;
+        for (auto anc = result.getParentDirectory();
+             anc.getFullPathName().isNotEmpty();
+             anc = anc.getParentDirectory()) {
+            if (!anc.isSymbolicLink()) {
+                if (anc.getParentDirectory() == anc) break;
+                continue;
+            }
+            const auto target = anc.getLinkedTarget();
+            if (target.getFullPathName().isEmpty() || target == anc)
+                break;
+            std::vector<juce::String> tail;
+            for (auto cur = result; cur != anc;
+                 cur = cur.getParentDirectory())
+                tail.push_back(cur.getFileName());
+            auto rebuilt = target;
+            for (int i = (int) tail.size() - 1; i >= 0; --i)
+                rebuilt = rebuilt.getChildFile(tail[(size_t) i]);
+            if (rebuilt == result) break;
+            result = rebuilt;
+            resolved = true;
+            break;
+        }
+        if (!resolved) break;
     }
-    return false;
+    return result;
+}
+// Don tmp settings mo coi qua 1 ngay, giu tmp moi (CI284).
+static void pruneStaleSettingsTmp(const juce::File& target) {
+    const auto cutoff = juce::Time::getCurrentTime()
+                        - juce::RelativeTime::days(1);
+    for (auto f : target.getParentDirectory().findChildFiles(
+             juce::File::findFiles, false, "*.tmp-*"))
+        if (f.getFileName().contains(".tmp-")
+            && f.getLastModificationTime() < cutoff)
+            f.deleteFile();
 }
 // Sao chép byte-exact qua file tạm duy nhất, kiểm copy + move + nội dung
 // đích; bất kỳ bước lỗi nào cũng không ghi đè/mất bản đích tốt hiện có.
@@ -1273,31 +1311,43 @@ static bool linkEscapesParent(const juce::File& path) {
 // thuong (CI279 "ban hong khong giai ma duoc").
 static bool copyFileVerified(const juce::File& source, const juce::File& target,
                              const juce::String& sourceText) {
-    if (target.exists() && !target.existsAsFile()) return false;
-    if (target.isSymbolicLink() || hardlinkCount(target) > 1
-        || linkEscapesParent(target)
-        || sameFileIdentity(source, target))
+    // CI284: dich symlink ghi vao dich that, link con nguyen;
+    // hardlink/cung file van tu choi. Ban sao giong het da co thi
+    // khong ghi/sinh corrupt moi.
+    const auto effTarget = resolveLinkPath(target);
+    const auto effSource = resolveLinkPath(source);
+    if (effTarget.exists() && !effTarget.existsAsFile()) return false;
+    if (hardlinkCount(effTarget) > 1
+        || sameFileIdentity(effSource, effTarget))
         return false;
     juce::MemoryBlock sourceBytes;
-    if (!source.loadFileAsData(sourceBytes)) return false;
-    auto tmp = uniqueTmpSibling(target, "copy");
+    if (!effSource.loadFileAsData(sourceBytes)) return false;
+    if (effTarget.existsAsFile()) {
+        juce::MemoryBlock existing;
+        if (effTarget.loadFileAsData(existing)
+            && existing == sourceBytes)
+            return true;
+    }
+    auto tmp = uniqueTmpSibling(effTarget, "copy");
     if (tmp == juce::File()) return false;
     juce::MemoryBlock tmpBytes;
-    if (!source.copyFileTo(tmp) || !tmp.loadFileAsData(tmpBytes)
+    if (!effSource.copyFileTo(tmp) || !tmp.loadFileAsData(tmpBytes)
         || tmpBytes != sourceBytes) {
         tmp.deleteFile();
         return false;
     }
-    if (!tmp.moveFileTo(target)) {
+    if (!tmp.moveFileTo(effTarget)) {
         tmp.deleteFile();
         return false;
     }
     juce::MemoryBlock targetBytes;
-    return target.existsAsFile() && target.loadFileAsData(targetBytes)
+    return effTarget.existsAsFile()
+        && effTarget.loadFileAsData(targetBytes)
         && targetBytes == sourceBytes;
 }
 
-static bool writeViaTmpVerified(const juce::String& text, const juce::File& target) {
+static bool writeViaTmpVerified(const juce::String& text, const juce::File& targetIn) {
+    const auto target = resolveLinkPath(targetIn);
     if (target.exists() && !target.existsAsFile()) return false;
     auto tmp = uniqueTmpSibling(target, "rollback");
     if (tmp == juce::File()) return false;
@@ -1428,31 +1478,18 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
         rootToSave = migrated;
     }
 
-    // Cong link CI280 truoc khi tao thu muc/ghi log/tmp/.bak:
-    // to tien thoat, file chinh/.bak/corrupt symlink/hardlink deu
-    // tu choi, dich/inode/link giu nguyen. Khong ghi runtime log o
-    // ca nay vi log canh settings cung nam sau to tien link.
-    {
-        auto bakGate = backupFile();
-        auto corruptGate = file_.getSiblingFile("settings.corrupt.json");
-        auto bakCorruptGate =
-            file_.getSiblingFile("settings.bak.corrupt.json");
-        if (linkEscapesParent(file_) || file_.isSymbolicLink()
-            || hardlinkCount(file_) > 1
-            || bakGate.isSymbolicLink() || hardlinkCount(bakGate) > 1
-            || corruptGate.isSymbolicLink()
-            || hardlinkCount(corruptGate) > 1
-            || bakCorruptGate.isSymbolicLink()
-            || hardlinkCount(bakCorruptGate) > 1) {
-            if (error != nullptr)
-                *error = juce::String::fromUTF8(
-                    "Đường lưu settings qua symlink/hardlink bị từ chối, "
-                    "file đích giữ nguyên: ")
-                    + file_.getFullPathName();
-            return false;
-        }
+    // CI284: luu qua symlink ghi vao dich that, link con nguyen;
+    // .bak/corrupt/tmp canh dich that. Hardlink file chinh van
+    // tu choi de khong ghi de inode dung chung.
+    const auto effFile = resolveLinkPath(file_);
+    if (hardlinkCount(effFile) > 1) {
+        if (error != nullptr)
+            *error = juce::String::fromUTF8(
+                "settings.json đang là hardlink dùng chung, không lưu: ")
+                + file_.getFullPathName();
+        return false;
     }
-    auto parent = file_.getParentDirectory();
+    auto parent = effFile.getParentDirectory();
     if (parent.exists() && !parent.isDirectory())
         return fail(juce::String::fromUTF8("Thư mục chứa settings không phải thư mục: ")
                     + parent.getFullPathName());
@@ -1460,26 +1497,17 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
     if (dirResult.failed() || !parent.isDirectory())
         return fail(juce::String::fromUTF8("Không tạo được thư mục settings: ")
                     + dirResult.getErrorMessage());
-    if (file_.exists() && !file_.existsAsFile())
+    if (effFile.exists() && !effFile.existsAsFile())
         return fail(juce::String::fromUTF8("settings.json đang là thư mục, không ghi đè: ")
                     + file_.getFullPathName());
-    // settings.json la symlink tro ra ngoai: luu qua link bi chan,
-    // muc tieu ngoai va link giu nguyen, khong ghi de file la
-    // (CI279 "luu qua symlink bi chan, muc tieu ngoai khong doi").
-    // .bak symlink/hardlink thi nguoc lai ghi thang qua link o
-    // copyFileVerified.
-    if (file_.isSymbolicLink())
-        return fail(juce::String::fromUTF8(
-            "settings.json đang là symlink trỏ ra ngoài, không lưu qua link: ")
-                    + file_.getFullPathName());
-    auto bak = backupFile();
+    auto bak = effFile.getSiblingFile("settings.bak.json");
     if (bak.exists() && !bak.existsAsFile())
         return fail(juce::String::fromUTF8("settings.bak.json đang là thư mục, không ghi đè bản dự phòng: ")
                     + bak.getFullPathName());
 
-    const bool mainExists = file_.existsAsFile();
+    const bool mainExists = effFile.existsAsFile();
     const bool bakExists = bak.existsAsFile();
-    const juce::String mainText = mainExists ? file_.loadFileAsString() : juce::String();
+    const juce::String mainText = mainExists ? effFile.loadFileAsString() : juce::String();
     const juce::String bakText = bakExists ? bak.loadFileAsString() : juce::String();
     juce::var mainUsableRoot, bakUsableRoot;
     const bool mainUsable = mainExists
@@ -1517,12 +1545,12 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
     // Sao lưu file hỏng trước; copy lỗi thì dừng, chưa ghi đè gì cả.
     if (preserveCorrupt) {
         if (mainExists && !mainUsable
-            && !copyFileVerified(file_, file_.getSiblingFile("settings.corrupt.json"),
+            && !copyFileVerified(effFile, effFile.getSiblingFile("settings.corrupt.json"),
                                  mainText))
             return fail(juce::String::fromUTF8(
                 "Không sao lưu được settings hỏng thành settings.corrupt.json, chưa lưu gì"));
         if (bakExists && !bakUsable
-            && !copyFileVerified(bak, file_.getSiblingFile("settings.bak.corrupt.json"),
+            && !copyFileVerified(bak, effFile.getSiblingFile("settings.bak.corrupt.json"),
                                  bakText))
             return fail(juce::String::fromUTF8(
                 "Không sao lưu được bản dự phòng hỏng thành settings.bak.corrupt.json, chưa lưu gì"));
@@ -1530,7 +1558,8 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
 
     // Ghi nội dung mới vào file tạm duy nhất + verify trước khi thay chính.
     const juce::String newText = juce::JSON::toString(rootToSave);
-    auto tmp = uniqueTmpSibling(file_, "save");
+    pruneStaleSettingsTmp(effFile);
+    auto tmp = uniqueTmpSibling(effFile, "save");
     if (tmp == juce::File())
         return fail(juce::String::fromUTF8("Không tạo được tên file tạm duy nhất để lưu settings"));
     if (!writeTextVerified(tmp, newText)
@@ -1541,22 +1570,22 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
 
     // Chỉ file chính còn hợp lệ mới thành .bak mới; copy lỗi thì dừng,
     // settings chính và .bak tốt hiện có đều giữ nguyên.
-    if (mainUsable && !copyFileVerified(file_, bak, mainText)) {
+    if (mainUsable && !copyFileVerified(effFile, bak, mainText)) {
         tmp.deleteFile();
         return fail(juce::String::fromUTF8(
             "Không sao chép được settings hiện tại sang settings.bak.json, chưa ghi đè settings chính"));
     }
 
-    if (!moveVerified(tmp, file_, newText)) {
+    if (!moveVerified(tmp, effFile, newText)) {
         tmp.deleteFile();
         // Move/verify lỗi mà file chính đã đổi khác bản cũ: rollback bản cũ.
         const bool mainIntact = mainExists
-            ? (file_.existsAsFile() && file_.loadFileAsString() == mainText)
-            : !file_.existsAsFile();
+            ? (effFile.existsAsFile() && effFile.loadFileAsString() == mainText)
+            : !effFile.existsAsFile();
         bool rolledBack = mainIntact;
         if (!mainIntact)
-            rolledBack = mainExists ? writeViaTmpVerified(mainText, file_)
-                                    : file_.deleteFile();
+            rolledBack = mainExists ? writeViaTmpVerified(mainText, effFile)
+                                    : effFile.deleteFile();
         return fail(juce::String::fromUTF8("Thay settings.json bằng bản mới lỗi")
                     + (rolledBack
                            ? juce::String::fromUTF8(", bản cũ đã giữ/khôi phục nguyên")
@@ -1564,10 +1593,10 @@ bool SettingsStore::save(const juce::var& root, bool preserveCorrupt,
     }
 
     // Verify sau ghi: đọc lại từ đĩa, đúng nội dung + đúng schema.
-    if (!file_.existsAsFile() || file_.loadFileAsString() != newText
-        || !validate(juce::JSON::parse(file_.loadFileAsString()))) {
-        bool rolledBack = mainExists ? writeViaTmpVerified(mainText, file_)
-                                     : file_.deleteFile();
+    if (!effFile.existsAsFile() || effFile.loadFileAsString() != newText
+        || !validate(juce::JSON::parse(effFile.loadFileAsString()))) {
+        bool rolledBack = mainExists ? writeViaTmpVerified(mainText, effFile)
+                                     : effFile.deleteFile();
         return fail(juce::String::fromUTF8("Verify settings sau khi ghi lỗi")
                     + (rolledBack
                            ? juce::String::fromUTF8(", đã khôi phục bản cũ")

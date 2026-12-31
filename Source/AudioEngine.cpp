@@ -110,7 +110,7 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
    std::vector<int> out;int scanned=0;
    bool atStartOrSpace=true;
    for(auto ch:t){
-    if(++scanned>65536)break;
+    if(++scanned>1048576)break; // CI284: tien to vo hinh dai hon 65536 van giu ten that sau do
     int c=(int)ch;
     // Vong S: fullwidth U+FF01..U+FF5E chuan hoa ASCII dong bo
     // Stage7/Main/Stage5/GraphPaint/Capture S truoc khi xet
@@ -204,13 +204,23 @@ std::vector<DeviceInfo> AudioEngine::sanitizeDeviceList(
   // Refresh. Gom roi sort/unique: find tung rate trong vector
   // da gom la O(n^2) khi ASIO khai nhieu rate phan biet.
   size_t scannedRates=0;
+  bool productKept[3]={false,false,false};
   for(int r:d.sampleRates){
-   if(++scannedRates>33554432)break;
+   ++scannedRates;
    bool product=isSupportedSampleRate(r);
-   if(scannedRates>262144&&!product)continue;
+   if(scannedRates>262144){
+    // CI284: sau tran gom chi cu rate san pham chua co, quet het
+    // danh sach (khong cat o 33554432) de rate san pham nam sau
+    // danh sach khung van bat; khu trung ngay de vector gom
+    // khong phinh theo so ban trung rate san pham.
+    if(!product)continue;
+    int pi=r==44100?0:(r==48000?1:2);
+    if(productKept[pi])continue;
+    productKept[pi]=true;rates.push_back(r);continue;}
    if(d.backend==BackendKind::Asio
-        ?(r>=8000&&r<=768000):product)
-    rates.push_back(r);}
+        ?(r>=8000&&r<=768000):product){
+    if(product)productKept[r==44100?0:(r==48000?1:2)]=true;
+    rates.push_back(r);}}
   std::sort(rates.begin(),rates.end());
   rates.erase(std::unique(rates.begin(),rates.end()),rates.end());
   if(rates.size()>64){

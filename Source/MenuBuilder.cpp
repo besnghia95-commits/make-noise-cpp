@@ -233,10 +233,12 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
  // Separator hoãn: chỉ chèn khi có mục thật phía sau, không separator
  // đầu/cuối/đôi khi mục bị bỏ vì tên rỗng hay id trùng.
  std::set<int> usedIds; bool pendingSep=false;
- // CI280: nhan chua NUL U+0000 o bat ky vi tri nao (nhan/phim
- // tat) bi gate tu choi thang, khong ve sinh thanh khoang trang
- // roi cho qua: NUL cat chuoi o tang C-string cua JUCE/Windows
- // nen nhan hien mot dang, handler/doc lai mot dang khac.
+ // CI284 (dao co che CI280 theo nhan FAIL hien tai): nhan toan
+ // ky tu xau/NUL thi bo muc, nhan lan chu that voi NUL/xau thi
+ // ve sinh NUL/ky tu dieu khien thanh khoang trang giu phan chu
+ // ("1/3\0x" -> "1/3 x"). Khong de NUL song sot toi PopupMenu:
+ // NUL cat chuoi o tang C-string JUCE/Windows nen nhan hien mot
+ // dang, handler/doc lai mot dang khac.
  // Quet CharPointer theo length() (khong dung isEmpty de khong
  // dung som tai chinh NUL) + containsChar du phong.
  auto hasNul=[](const juce::String& text){
@@ -245,27 +247,60 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   for(int i=0;i<text.length();++i,++ptr)
    if(*ptr==(juce::juce_wchar)0)return true;
   return false;};
+ // Ve sinh NUL/dieu khien cho add/addSub (cleanLabel day du o
+ // duoi dung cho nhan dong/ten tab): thay NUL/C0/DEL/C1 bang
+ // khoang trang, gop khoang trang, trim. Toan xau -> rong.
+ auto nulClean=[](const juce::String& text){
+  juce::String n=text;
+  for(int c=0;c<32;++c)
+   if(c!=9)n=n.replaceCharacter((juce::juce_wchar)c,' ');
+  n=n.replaceCharacter((juce::juce_wchar)127,' ');
+  for(int c=0x80;c<=0x9F;++c)
+   n=n.replaceCharacter((juce::juce_wchar)c,' ');
+  while(n.contains("  "))n=n.replace("  "," ");
+  return n.trim();};
  auto add=[&](juce::PopupMenu& menu,int id,const juce::String& text,
                      bool enabled=true,bool ticked=false){
   // Nhãn là phần trước '\t' (phần sau là phím tắt JUCE vẽ cột phải):
   // text chỉ có phím tắt như "\tCtrl+O" là mục nhãn rỗng, phải bỏ.
-  if(id<=0||usedIds.count(id)!=0||hasNul(text)
-     ||text.upToFirstOccurrenceOf("\t",false,false).trim().isEmpty())
+  // CI284: NUL lan chu ve sinh giu chu o ca nhan lan phim tat,
+  // nhan toan xau sau ve sinh rong thi bo muc.
+  juce::String shown=text;
+  if(hasNul(text)){
+   const juce::String label=nulClean(
+    text.upToFirstOccurrenceOf("\t",false,false));
+   if(label.isEmpty())return false;
+   const juce::String shortcut=text.containsChar('\t')
+    ?nulClean(text.fromFirstOccurrenceOf("\t",false,false))
+    :juce::String();
+   shown=shortcut.isEmpty()?label:label+"\t"+shortcut;}
+  if(id<=0||usedIds.count(id)!=0
+     ||shown.upToFirstOccurrenceOf("\t",false,false).trim().isEmpty())
    return false;
   if(&menu==&m&&pendingSep&&m.getNumItems()>0)m.addSeparator();
   if(&menu==&m)pendingSep=false;
-  usedIds.insert(id);menu.addItem(id,text,enabled,ticked);return true;};
+  usedIds.insert(id);menu.addItem(id,shown,enabled,ticked);return true;};
  auto sep=[&pendingSep](){pendingSep=true;};
  auto addSub=[&](juce::PopupMenu& menu,const juce::String& text,
                  juce::PopupMenu& sub,bool enabled=true){
   // Submenu rỗng mà vẫn enabled là mục giả; rỗng + disabled thì hiện
   // rõ chức năng đang không có mục chọn (Oct/Weighting/FFT combo
   // trống) thay vì biến mất im lặng khỏi menu.
-  if(hasNul(text)||text.trim().isEmpty()
+  // CI284: submenu NUL lan chu ve sinh giu chu, toan xau bo.
+  juce::String shown=text;
+  if(hasNul(text)){
+   const juce::String label=nulClean(
+    text.upToFirstOccurrenceOf("\t",false,false));
+   if(label.isEmpty())return;
+   const juce::String shortcut=text.containsChar('\t')
+    ?nulClean(text.fromFirstOccurrenceOf("\t",false,false))
+    :juce::String();
+   shown=shortcut.isEmpty()?label:label+"\t"+shortcut;}
+  if(shown.trim().isEmpty()
      ||(enabled&&sub.getNumItems()<=0))return;
   if(&menu==&m&&pendingSep&&m.getNumItems()>0)m.addSeparator();
   if(&menu==&m)pendingSep=false;
-  menu.addSubMenu(text,sub,enabled&&sub.getNumItems()>0);};
+  menu.addSubMenu(shown,sub,enabled&&sub.getNumItems()>0);};
  // Số đếm âm coi như 0; tabCount không nhỏ hơn số tên tab thật đang có.
  // Kẹp số đếm về miền handler thật (tối đa 4 engine/loại; tab menu
  // chỉ hiện 9 + dòng tràn): số đếm hỏng cực lớn không tràn int khi
@@ -370,9 +405,11 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   while(cut>0&&n[cut-1]==' ')--cut;
   return n.substring(0,cut)+U("…");};
  auto cleanLabel=[&](const juce::String& raw){
-  // CI280: NUL trong nhan dong/ten tab -> rong tai day; dynItems
-  // va Window tu choi thang muc chua NUL (khong nhan du phong).
-  if(hasNul(raw))return juce::String();
+  // CI284: NUL trong nhan dong/ten tab ve sinh thanh khoang
+  // trang ngay tu dau (cac vong quet CharPointer isEmpty dung
+  // som tai NUL nen phai thay truoc moi vong quet); nhan toan
+  // xau sau ve sinh thanh rong, dynItems bo muc/Window dung
+  // nhan du phong nhu nhan rong.
   // Cắt 65536 ký tự đầu trước trim (vòng R, nâng từ 8192 đồng bộ
   // trần quét tên AudioEngine R): trim()/length() trên nhãn hàng
   // MB vẫn quét/sao chép toàn chuỗi lúc mở menu. Khoảng trắng/
@@ -384,7 +421,8 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   // rỗng/dự phòng oan như tiền tố dài AudioEngine P. Nhãn thường
   // ngắn nên vòng replaceCharacter chỉ quét dài khi nhãn thật sự
   // khổng lồ, vẫn kẹp trong 65536.
-  juce::String scan=raw.substring(0,65536);
+  juce::String scan=raw.substring(0,65536)
+   .replaceCharacter((juce::juce_wchar)0,' ');
   // CI277 engine-card-visibility: tên tab dựng từ const char*
   // UTF-8 qua juce::String ASCII thành mojibake Latin-1 từng
   // byte ("Đo" -> U+00C4 U+0090 'o'), vệ sinh C1 thành khoảng
@@ -731,9 +769,9 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   juce::String cleaned[5]; bool fallback[5]{};
   std::set<std::vector<unsigned int>> originals, emitted;
   for(int i=0;i<maxN&&i<5&&i<(int)src.size();++i){
-   // CI280: nhan chua NUL bi tu choi qua gate ke ca khi dang
-   // chon: khong ve sinh, khong nhan du phong "Muc N".
-   if(hasNul(src[(size_t)i]))continue;
+   // CI284: nhan NUL lan chu qua cleanLabel ve sinh giu chu,
+   // toan xau thanh rong roi bo (dang chon dung du phong Muc N
+   // nhu nhan rong).
    // Nhãn chỉ có phím tắt ("\tCtrl+O") bỏ như add(), không vệ sinh
    // thành nhãn "Ctrl+O" giả.
    if(src[(size_t)i].upToFirstOccurrenceOf("\t",false,false)
@@ -887,15 +925,13 @@ juce::PopupMenu buildMenu(int which, const MenuState& st) {
   std::set<std::vector<unsigned int>> originals, emitted;
   // Vệ sinh mỗi tên tab đúng một lần rồi dùng lại cho cả tập tên thật
   // lẫn vòng hiện mục (trước đây tên khổng lồ bị vệ sinh hai lần).
-  juce::String cleaned[9]; bool nulTab[9]{};
+  juce::String cleaned[9];
   for(int i=0;i<9&&i<tabN&&i<st.tabNames.size();++i){
-   nulTab[i]=hasNul(st.tabNames[i]);
    cleaned[i]=cleanLabel(st.tabNames[i]);
    if(!cleaned[i].isEmpty())originals.insert(labelKey(cleaned[i]));}
   for(int i=0;i<9&&i<tabN;++i){ // handler 340-348, id theo vị trí
-   // CI280: ten tab chua NUL bi tu choi qua gate nhu nhan dong,
-   // khong hien nhan du phong "Tab N" cho ten hong nay.
-   if(nulTab[i])continue;
+   // CI284: ten tab NUL lan chu ve sinh giu chu qua cleanLabel,
+   // toan xau thanh rong dung nhan du phong nhu ten rong.
    // Tên rỗng vẫn phải chọn được tab: nhãn dự phòng "Tab N" thay vì bỏ
    // mục (bỏ là mất đường tới tab đó); tên trùng thêm hậu tố vị trí.
    // Nhãn sinh ra (dự phòng/hậu tố) không được đụng tên thật của tab

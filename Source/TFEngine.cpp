@@ -432,3 +432,108 @@ mn::TFFrame mn::mergeSweepCapture(const mn::TFFrame& captured,const mn::TFFrame&
  out.valid=captured.valid||swept.valid;
  return out;
 }
+
+// ---- Bang TF tren TFFrame (CI283) ----
+namespace {
+const double kTfNaN=std::numeric_limits<double>::quiet_NaN();
+bool tfPointOk(double magDb,double phaseDeg){
+ return std::isfinite(magDb)&&std::isfinite(phaseDeg);}
+void tfPointToComplex(double magDb,double phaseDeg,double& re,double& im){
+ double m=std::pow(10.0,magDb/20.0),r=phaseDeg*3.14159265358979323846/180.0;
+ re=m*std::cos(r); im=m*std::sin(r);}
+void tfPointFromComplex(double re,double im,double& magDb,double& phaseDeg){
+ if(!std::isfinite(re)||!std::isfinite(im)){magDb=kTfNaN;phaseDeg=kTfNaN;return;}
+ double m=std::hypot(re,im);
+ if(!(m>0.0)){magDb=-std::numeric_limits<double>::infinity();phaseDeg=0.0;return;}
+ magDb=20.0*std::log10(m);
+ phaseDeg=mn::tfWrapPhaseDeg(std::atan2(im,re)*180.0/3.14159265358979323846);}
+bool tfSameGrid(const mn::TFFrame& a,const mn::TFFrame& b){
+ if(a.centerHz.empty()||a.centerHz.size()!=b.centerHz.size()) return false;
+ for(size_t i=0;i<a.centerHz.size();++i){
+  double fa=a.centerHz[i],fb=b.centerHz[i];
+  if(!std::isfinite(fa)||!std::isfinite(fb)||fa<=0.0||fb<=0.0) return false;
+  if(std::abs(fa-fb)>std::max(1.0,fa*0.01)) return false;}
+ return true;}
+double tfAt(const std::vector<double>& v,size_t i){
+ return i<v.size()?v[i]:kTfNaN;}
+} // namespace
+
+double mn::tfWrapPhaseDeg(double deg){
+ if(!std::isfinite(deg)) return kTfNaN;
+ double w=std::fmod(deg+180.0,360.0); if(w<=0.0) w+=360.0; return w-180.0;}
+
+mn::TFFrame mn::tfTableCombine(const mn::TFFrame& a,const mn::TFFrame& b,
+                               mn::TfTableOp op){
+ mn::TFFrame out;
+ if(!a.valid||!b.valid||!tfSameGrid(a,b)) return out;
+ size_t n=a.centerHz.size();
+ out.centerHz=a.centerHz;
+ out.magDb.assign(n,kTfNaN); out.phaseDeg.assign(n,kTfNaN);
+ out.coherence.assign(n,kTfNaN);
+ int finitePts=0;
+ for(size_t i=0;i<n;++i){
+  double am=tfAt(a.magDb,i),ap=tfAt(a.phaseDeg,i);
+  double bm=tfAt(b.magDb,i),bp=tfAt(b.phaseDeg,i);
+  if(!tfPointOk(am,ap)||!tfPointOk(bm,bp)) continue;
+  double mag=kTfNaN,phase=kTfNaN;
+  switch(op){
+   case mn::TfTableOp::Add: case mn::TfTableOp::Sub: {
+    double ar,ai,br,bi;
+    tfPointToComplex(am,ap,ar,ai); tfPointToComplex(bm,bp,br,bi);
+    double s=(op==mn::TfTableOp::Add)?1.0:-1.0;
+    tfPointFromComplex(ar+s*br,ai+s*bi,mag,phase); break;}
+   case mn::TfTableOp::Mul:
+    mag=am+bm; phase=mn::tfWrapPhaseDeg(ap+bp); break;
+   case mn::TfTableOp::Div: case mn::TfTableOp::LR:
+    mag=am-bm; phase=mn::tfWrapPhaseDeg(ap-bp); break;
+   case mn::TfTableOp::Phase:
+    mag=am; phase=mn::tfWrapPhaseDeg(ap-bp); break;
+   case mn::TfTableOp::Mono: {
+    mag=10.0*std::log10((std::pow(10.0,am/10.0)
+        +std::pow(10.0,bm/10.0))*0.5);
+    double ar,ai,br,bi,vm,vp;
+    tfPointToComplex(am,ap,ar,ai); tfPointToComplex(bm,bp,br,bi);
+    tfPointFromComplex(ar+br,ai+bi,vm,vp); phase=vp; break;}
+  }
+  if(!std::isfinite(phase)) continue;
+  out.magDb[i]=mag; out.phaseDeg[i]=phase; ++finitePts;
+  double ca=tfAt(a.coherence,i),cb=tfAt(b.coherence,i);
+  if(std::isfinite(ca)&&std::isfinite(cb))
+   out.coherence[i]=std::min(ca,cb);
+ }
+ if(finitePts==0) return mn::TFFrame{};
+ switch(op){
+  case mn::TfTableOp::Mul: out.delayMs=a.delayMs+b.delayMs; break;
+  case mn::TfTableOp::Sub: case mn::TfTableOp::Div:
+  case mn::TfTableOp::LR: out.delayMs=a.delayMs-b.delayMs; break;
+  case mn::TfTableOp::Phase: out.delayMs=a.delayMs; break;
+  default: out.delayMs=0.5*(a.delayMs+b.delayMs); break;
+ }
+ out.valid=true;
+ return out;}
+
+mn::TFFrame mn::tfTableAdd(const mn::TFFrame& a,const mn::TFFrame& b){
+ return mn::tfTableCombine(a,b,mn::TfTableOp::Add);}
+mn::TFFrame mn::tfTableSub(const mn::TFFrame& a,const mn::TFFrame& b){
+ return mn::tfTableCombine(a,b,mn::TfTableOp::Sub);}
+mn::TFFrame mn::tfTableMul(const mn::TFFrame& a,const mn::TFFrame& b){
+ return mn::tfTableCombine(a,b,mn::TfTableOp::Mul);}
+mn::TFFrame mn::tfTableDiv(const mn::TFFrame& a,const mn::TFFrame& b){
+ return mn::tfTableCombine(a,b,mn::TfTableOp::Div);}
+mn::TFFrame mn::tfTablePhase(const mn::TFFrame& a,const mn::TFFrame& b){
+ return mn::tfTableCombine(a,b,mn::TfTableOp::Phase);}
+mn::TFFrame mn::tfTablePhase(const mn::TFFrame& a){
+ mn::TFFrame out;
+ if(!a.valid||a.centerHz.empty()) return out;
+ out=a; int finitePts=0;
+ for(size_t i=0;i<out.phaseDeg.size();++i){
+  double p=out.phaseDeg[i];
+  out.phaseDeg[i]=std::isfinite(p)?mn::tfWrapPhaseDeg(p):kTfNaN;
+  if(std::isfinite(out.phaseDeg[i])
+     &&std::isfinite(tfAt(out.magDb,i))) ++finitePts;}
+ out.valid=finitePts>0;
+ return out;}
+mn::TFFrame mn::tfTableLR(const mn::TFFrame& l,const mn::TFFrame& r){
+ return mn::tfTableCombine(l,r,mn::TfTableOp::LR);}
+mn::TFFrame mn::tfTableMono(const mn::TFFrame& a,const mn::TFFrame& b){
+ return mn::tfTableCombine(a,b,mn::TfTableOp::Mono);}

@@ -843,6 +843,13 @@ void pruneStaleTmp(const juce::File& dest) {
         dest.getFileNameWithoutExtension() + ".corrupt-*.tmp",
         truncatedFileName(dest.getFileNameWithoutExtension(), 80)
             + ".corrupt-*.tmp",
+        // CI284: tmp corrupt mo coi dang <ten>.tmp-* / corrupt.tmp-*
+        // / corrupt-<thoi gian>.tmp-* cung don qua 1 ngay.
+        truncatedFileName(dest.getFileName(), 80) + ".tmp*",
+        truncatedFileName(corruptSiblingName(dest), 80) + ".tmp*",
+        dest.getFileNameWithoutExtension() + ".corrupt-*.tmp*",
+        truncatedFileName(dest.getFileNameWithoutExtension(), 80)
+            + ".corrupt-*.tmp*",
     };
     int scanned = 0;
     std::vector<juce::String> seen;
@@ -862,7 +869,7 @@ void pruneStaleTmp(const juce::File& dest) {
             // quet trung nhau va file la khop mau rong (ten dich
             // chua * / ? thanh wildcard) khong an tran lam tmp
             // cua minh dung sau tran bi bo sot oan.
-            if (!ours) continue;
+            if (!ours || !name.containsIgnoreCase(".tmp")) continue;
             if (++scanned > 4096) break;
             if (f.getLastModificationTime() < cutoff)
                 f.deleteFile();
@@ -1103,36 +1110,6 @@ bool writeBytesInPlace(const juce::File& dest,
     out.flush();
     return out.getStatus().wasOk();
 }
-// CI280 doi chieu CI279 theo tung duong luu Config: nhan cu trong
-// file nay (luu qua symlink/.bak symlink/to tien/chuoi link nam
-// trong thu muc chua link ghi vao dich, link con nguyen) van giu;
-// nhan CI280 16-18 tu choi o duong duoc test la link thoat khoi
-// thu muc chua link (dich ngoai giu nguyen) va .bak hardlink toi
-// file khac (inode khong bi ghi de). Cong nay chan truoc khi ghi
-// byte nao, ke ca khoa/tmp/.bak/corrupt.
-bool pathWithinDir(const juce::File& path, const juce::File& dir) {
-    auto pp = path.getFullPathName().replaceCharacter('\\', '/');
-    auto dd = dir.getFullPathName().replaceCharacter('\\', '/');
-    while (dd.length() > 1 && dd.endsWithChar('/'))
-        dd = dd.dropLastCharacters(1);
-#if defined(_WIN32)
-    pp = pp.toLowerCase(); dd = dd.toLowerCase();
-#endif
-    return pp == dd || pp.startsWith(dd + "/");
-}
-bool linkEscapesParent(const juce::File& path) {
-    for (auto cur = path; cur.getFullPathName().isNotEmpty();
-         cur = cur.getParentDirectory()) {
-        if (cur.isSymbolicLink()) {
-            const auto target = cur.getLinkedTarget();
-            if (target.getFullPathName().isEmpty()
-                || !pathWithinDir(target, cur.getParentDirectory()))
-                return true;
-        }
-        if (cur.getParentDirectory() == cur) break;
-    }
-    return false;
-}
 // Sao chep nguyen byte src -> dest an toan: ghi tam duy nhat cung
 // thu muc + flush + thay nguyen tu + doc lai so byte; loi thi xoa
 // tam, dest cu giu nguyen. Dung cho .bak/configs.corrupt/di tru.
@@ -1146,7 +1123,9 @@ bool atomicCopyDurable(const juce::File& srcIn, const juce::File& destIn,
     // hardlink toi file khac thi tu choi, inode/dich ngoai giu
     // nguyen; .bak symlink nam trong thu muc chua link van ghi
     // thang theo nhan cu o duoi.
-    if (linkEscapesParent(destIn) || hardlinkCount(dest) > 1)
+    // CI284: dich symlink (ke ca thoat thu muc chua link) ghi
+    // vao dich that o duoi, link con nguyen; hardlink van tu choi.
+    if (hardlinkCount(dest) > 1)
         return false;
     if (dest.isDirectory() || pathExistsNonRegular(dest)) return false;
     // Nguon FIFO/thiet bi: doc stream Windows co the treo cho nguoi
@@ -3251,16 +3230,14 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
     // bo qua/chan ca ban nang cap; Cal sai vua (999, nhan cu) van
     // bo qua giu nen, chuoi khong lo ve so chu so van bi chan o
     // cua parse nhu nhan cu.
-    auto clampCal = [](double v) {
-        return v < -50.0 ? -50.0 : v > 150.0 ? 150.0 : v;
-    };
+    // CI284: Cal khong lo bi tu choi (giu nen), khong kep vao
+    // bien; InNCal hop le o duoi van ap tung kenh.
     double cal = 0;
     auto calIt = kv.find("Cal");
     if (calIt != kv.end() && legacyCfgParseNum(calIt->second, cal)
-        && ((cal >= -50.0 && cal <= 150.0)
-            || cal < -1000.0 || cal > 1000.0)) {
-        dev->setProperty("calOffsetCh0", clampCal(cal));
-        dev->setProperty("calOffsetCh1", clampCal(cal));
+        && cal >= -50.0 && cal <= 150.0) {
+        dev->setProperty("calOffsetCh0", cal);
+        dev->setProperty("calOffsetCh1", cal);
     }
     for (int c = 0; c < 8; ++c) {
         auto it = kv.find("In" + juce::String(c + 1) + "Cal");
@@ -3271,10 +3248,10 @@ bool ConfigSnapshotStore::importLegacyCfgV0630(const juce::var& baseSnapshot,
             continue;
         double v = 0;
         const bool parsed = legacyCfgParseNum(it->second, v);
+        if (parsed && (v < -1000.0 || v > 1000.0))
+            continue; // Cal khong lo tung kenh: tu choi, giu nen
         dev->setProperty("calOffsetCh" + juce::String(c),
                          parsed && v >= -50.0 && v <= 150.0 ? v
-                         : parsed && (v < -1000.0 || v > 1000.0)
-                             ? clampCal(v)
                              : 0.0);
     }
     // Validate lai ket qua truoc khi tra; hong thi khong giao ban
@@ -3455,9 +3432,9 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         auto corruptGate =
             file_.getSiblingFile(corruptSiblingName(file_));
         const auto effGate = effectiveDestFile(file_);
-        if (linkEscapesParent(file_) || linkEscapesParent(bakGate)
-            || linkEscapesParent(corruptGate)
-            || hardlinkCount(effGate) > 1
+        // CI284: luu qua symlink/.bak symlink ghi vao dich that,
+        // link con nguyen; chi hardlink dung chung moi tu choi.
+        if (hardlinkCount(effGate) > 1
             || hardlinkCount(effectiveDestFile(bakGate)) > 1
             || hardlinkCount(effectiveDestFile(corruptGate)) > 1) {
             if (error)
@@ -3471,7 +3448,13 @@ bool ConfigSnapshotStore::saveSlot(int slot, const juce::String& name,
         // sao corrupt roi ghi ban moi nhu nhan cu.
         if (effGate.existsAsFile() && effGate.getSize() > 0) {
             juce::String existingText;
-            if (!readConfigText(effGate, existingText)) {
+            const auto corruptGateEff = effectiveDestFile(corruptGate);
+            const bool identicalCorruptBackup =
+                corruptGateEff.existsAsFile()
+                && !sameEffectivePath(corruptGateEff, effGate)
+                && filesEqualStreaming(corruptGateEff, effGate);
+            if (!readConfigText(effGate, existingText)
+                && !identicalCorruptBackup) {
                 if (error)
                     *error = juce::String::fromUTF8(
                         "configs.json hỏng không giải mã được, "

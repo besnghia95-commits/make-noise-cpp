@@ -220,6 +220,7 @@ inline bool isInvisibleOrControlChar(int c){
   ||c==0x110BD||c==0x110CD
   ||(c>=0x13430&&c<=0x1343F)
   ||(c>=0xD800&&c<=0xDFFF)||c>0x10FFFF
+  ||c==0xFFFD
   ||c==0xE0001||(c>=0xE0020&&c<=0xE00FF);}
 // Khoang trang Unicode (NBSP U+00A0, ogham U+1680,
 // U+2000..U+200A, narrow U+202F, medium U+205F, ideographic
@@ -1062,15 +1063,15 @@ inline juce::String validateStreamConfig(const StreamConfig& cfg,
 }
 // Sanitize mau o MOI bien backend/engine: NaN/inf thanh 0 (khong de
 // lot vao meter/FFT/convert int la UB), gioi han cuoi +/-0.99 sau trim.
-// CI280: mau huge-finite (1e300/DBL_MAX o duong double, >4 o
-// duong float) la mau KHONG hop le (driver loi), tra 0 thay vi
-// kep thanh +/-4 gia lam meter/FFT bao muc tran. Headroom that
-// toi +/-4 giu nguyen; clampInputSample van kep o bien engine
-// nhu lop phong thu thu hai, khong overflow/Inf o input monitor.
+// CI284: mau huge-finite (1e30 float, 1e300/DBL_MAX double) kep
+// +/-4 nhu clampInputSample o bien engine: meter/scope/Spectrum/
+// TF huu han va bao muc tran that thay vi 0 gia lam mat tin hieu
+// (nhan CI283 doi kep 4). NaN/Inf van thanh 0 (khong co dau/muc
+// that de kep). Headroom that toi +/-4 giu nguyen.
 inline float sanitizeSample(float v){
- return (std::isfinite(v)&&std::abs(v)<=4.0f)?v:0.0f;}
+ return std::isfinite(v)?juce::jlimit(-4.0f,4.0f,v):0.0f;}
 inline float sanitizeSample(double v){
- return (std::isfinite(v)&&std::abs(v)<=4.0)?(float)v:0.0f;}
+ return std::isfinite(v)?(float)juce::jlimit(-4.0,4.0,v):0.0f;}
 // Tran mau vao truoc FFT/meter: float huu han cuc lon (driver loi)
 // kep +/-4 (+12 dBFS headroom float that), NaN/inf thanh 0. Backend
 // sanitize o bien vao (WASAPI) hoac convert bao dam huu han (WinMM

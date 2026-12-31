@@ -10,6 +10,7 @@
 #include "Stage9.h"
 #include "AudioEngine.h"
 #include "LiveIR.h"
+#include "TFEngine.h" // bang TF tfTable* (CI283)
 #include <algorithm>
 #include <atomic>
 #include <chrono>

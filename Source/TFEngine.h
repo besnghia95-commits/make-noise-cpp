@@ -73,4 +73,26 @@ inline bool tfCoherenceGatePass(double avgCoh01){
  return avgCoh01>=0.30;
 }
 double tfAverageCoherence(const TFFrame& fr);
+
+// Bang TF (CI283): phep toan hai trace TF tren cung luoi tan so.
+// Tong/hieu cong/tru vector phuc, tich/thuong cong/tru dB+phase,
+// phase wrap ve (-180,180], mono trung binh cong suat magnitude +
+// phase vector, L/R la chenh magnitude/phase L so R. Cung co che
+// phuc nhu helper tfTrace* trong Stage5.h; TFEngine khong include
+// Stage5.h de tranh include vong (Stage5 khong phu thuoc TFEngine
+// theo chieu nguoc lai trong cay hien tai), nen co che duoc cai
+// tai day tren TFFrame. Diem khong huu han cho NaN, khong bia so.
+enum class TfTableOp{Add,Sub,Mul,Div,Phase,LR,Mono};
+double tfWrapPhaseDeg(double deg);
+TFFrame tfTableCombine(const TFFrame& a,const TFFrame& b,TfTableOp op);
+TFFrame tfTableAdd(const TFFrame& a,const TFFrame& b);
+TFFrame tfTableSub(const TFFrame& a,const TFFrame& b);
+TFFrame tfTableMul(const TFFrame& a,const TFFrame& b);
+TFFrame tfTableDiv(const TFFrame& a,const TFFrame& b);
+// Bang phase: magnitude giu cua a, phase la chenh a-b da wrap.
+TFFrame tfTablePhase(const TFFrame& a,const TFFrame& b);
+// Bang phase mot trace: chi wrap phase ve (-180,180].
+TFFrame tfTablePhase(const TFFrame& a);
+TFFrame tfTableLR(const TFFrame& l,const TFFrame& r);
+TFFrame tfTableMono(const TFFrame& a,const TFFrame& b);
 }
