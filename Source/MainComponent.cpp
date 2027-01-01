@@ -50,6 +50,87 @@ static juce::String captureEngineGuardMsg(bool tf,int i,int count,
   ?"Chưa chụp TF: chưa chạy đo hoặc chưa có TF hợp lệ — mở thiết bị, Chạy, phát Pink trước"
   :"Chưa chụp Spectrum: chưa chạy đo hoặc chưa có sóng RTA hợp lệ — mở thiết bị, bấm Chạy trước");
  return {};}
+// Thong ke vung chon dung chung TF/Spectrum va selftest. Mag TB
+// theo cong suat, Flat/House RMS quanh Mag TB, slope hoi quy log2,
+// dinh bang nhau giu Hz dau tien cho ca peakHz va pkIx tinh Q.
+struct RegionStatsCalc{
+ int n=0;double magAvg=0,flatRms=0,houseRms=0,slopeDbOct=0;
+ int flatIn3Pct=0,houseIn3Pct=0;
+ double peakHz=0,peakDb=-1e9,bwHz=0,qVal=0;};
+static RegionStatsCalc calcRegionStats(const std::vector<double>&hzList,
+                                       const std::vector<double>&mags){
+ RegionStatsCalc r;const size_t n=juce::jmin(hzList.size(),mags.size());
+ if(n==0)return r;
+ double powSum=0;int pkIx=0;
+ for(size_t i=0;i<n;++i){
+  powSum+=std::pow(10.0,mags[i]/10.0);
+  if(mags[i]>r.peakDb){r.peakDb=mags[i];r.peakHz=hzList[i];pkIx=(int)i;}}
+ r.n=(int)n;r.magAvg=10*std::log10(powSum/(double)n);
+ double tgtMean=0;std::vector<double>tgts;tgts.reserve(n);
+ for(size_t i=0;i<n;++i){
+  double tg=std::min(6.0,6.0*std::max(0.0,std::log2(200.0/hzList[i]))/3.0);
+  tgts.push_back(tg);tgtMean+=tg;}
+ tgtMean/=(double)n;
+ const double tgtShift=r.magAvg-tgtMean;
+ double flatVar=0,houseVar=0;int flatIn3=0,houseIn3=0;
+ for(size_t i=0;i<n;++i){
+  double d=mags[i]-r.magAvg;flatVar+=d*d;if(std::abs(d)<=3)++flatIn3;
+  double hd=mags[i]-(tgts[i]+tgtShift);houseVar+=hd*hd;
+  if(std::abs(hd)<=3)++houseIn3;}
+ r.flatRms=std::sqrt(flatVar/(double)n);
+ r.houseRms=std::sqrt(houseVar/(double)n);
+ r.flatIn3Pct=(int)std::round(100.0*flatIn3/(double)n);
+ r.houseIn3Pct=(int)std::round(100.0*houseIn3/(double)n);
+ if(n>=2&&hzList[n-1]>hzList[0]){
+  double mx=0,my=0;
+  for(size_t i=0;i<n;++i){mx+=std::log2(hzList[i]);my+=mags[i];}
+  mx/=(double)n;my/=(double)n;double num=0,den=0;
+  for(size_t i=0;i<n;++i){double dx=std::log2(hzList[i])-mx;
+   num+=dx*(mags[i]-my);den+=dx*dx;}
+  r.slopeDbOct=den>0?num/den:0;}
+ int loIx=pkIx,hiIx=pkIx;
+ while(loIx>0&&mags[(size_t)loIx-1]>=r.peakDb-3)--loIx;
+ while(hiIx+1<(int)n&&mags[(size_t)hiIx+1]>=r.peakDb-3)++hiIx;
+ r.bwHz=hiIx>loIx?hzList[(size_t)hiIx]-hzList[(size_t)loIx]:0;
+ r.qVal=r.bwHz>0?r.peakHz/r.bwHz:0;
+ return r;}
+// Group Delay tu cap Hz-Phase da ghep dung chi so; Phase thieu/NaN
+// phai bi loai cung Hz cua no truoc khi goi, khong ghep lech cap.
+static bool regionGroupDelayMs(const std::vector<double>&hzList,
+                               const std::vector<double>&phases,double&gdMs){
+ const size_t n=juce::jmin(hzList.size(),phases.size());
+ if(n<3)return false;
+ std::vector<double>unw(n);unw[0]=phases[0];
+ for(size_t i=1;i<n;++i){double dp=phases[i]-phases[i-1];
+  while(dp>180)dp-=360;while(dp<=-180)dp+=360;unw[i]=unw[i-1]+dp;}
+ double mx=0,my=0;
+ for(size_t i=0;i<n;++i){mx+=hzList[i];my+=unw[i];}
+ mx/=(double)n;my/=(double)n;double num=0,den=0;
+ for(size_t i=0;i<n;++i){double dx=hzList[i]-mx;
+  num+=dx*(unw[i]-my);den+=dx*dx;}
+ if(den<=0)return false;
+ gdMs=-(num/den)/360.0*1000.0;return true;}
+static void dragRegionBounds(double startHz,double hz,double&lo,double&hi){
+ lo=juce::jmin(startHz,hz);hi=juce::jmax(startHz,hz);}
+// Keo mep vung trong 7px: neo la mep doi dien; vung khong hop le
+// hoac bam xa mep thi false de noi goi tao vung moi.
+static bool regionEdgeAnchor(int x,int loX,int hiX,
+                             double loHz,double hiHz,double&anchorHz){
+ if(!(loHz>0)||!(hiHz>loHz))return false;
+ if(std::abs(x-loX)>7&&std::abs(x-hiX)>7)return false;
+ anchorHz=std::abs(x-loX)<=std::abs(x-hiX)?hiHz:loHz;return true;}
+// Ctrl+Shift+V nhap vung Hz: dau phay thap phan, 10<=dau<cuoi<=40000.
+static bool parseRegionHzText(const juce::String&txt,double&lo,double&hi){
+ auto parts=juce::StringArray::fromTokens(txt.trim(),"-",{});
+ auto parseNum=[](juce::String t,double&v){
+  t=t.trim().replaceCharacter(',','.');if(t.isEmpty())return false;
+  int dots=0,digits=0;
+  for(auto c:t){if(c=='.')++dots;
+   else if(c>='0'&&c<='9')++digits;else return false;}
+  if(dots>1||digits==0)return false;
+  v=t.getDoubleValue();return std::isfinite(v);};
+ return parts.size()==2&&parseNum(parts[0],lo)&&parseNum(parts[1],hi)
+  &&lo>=10&&hi<=40000&&hi>lo;}
 // Backend id hop le chi 1..4 (WinMM/WASAPI Shared/Exclusive/ASIO).
 // Unknown (enum 4 -> id 5), 0, am, >5, bool/chuoi deu KHONG hop le:
 // khong kep ve WinMM (1) hay ASIO (4) khi load/combo.
@@ -4035,13 +4116,13 @@ void MainComponent::mouseDrag(const juce::MouseEvent&e){
  if(draggingSel&&!tfView&&!rtaArea.isEmpty()){
   double frac=(double)(e.x-rtaArea.getX()-54)/juce::jmax(1,rtaArea.getWidth()-54);
   double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
-  selHzLo=juce::jmin(selStartHz,hz);selHzHi=juce::jmax(selStartHz,hz);repaint();}
+  dragRegionBounds(selStartHz,hz,selHzLo,selHzHi);repaint();}
  if(draggingSel&&tfView&&!tfArea.isEmpty()){
   auto fr2=mn::ui::tfSlotAreas(tfArea,tfSlotVisible);
   auto sl=fr2.mag.getWidth()>0?fr2.mag:fr2.phase;
   double frac=(double)(e.x-sl.getX()-52)/juce::jmax(1,sl.getWidth()-52);
   double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
-  selHzLo=juce::jmin(selStartHz,hz);selHzHi=juce::jmax(selStartHz,hz);repaint();}
+  dragRegionBounds(selStartHz,hz,selHzLo,selHzHi);repaint();}
  if(draggingDbScale){double shift=(e.y-dragDbStartY)*0.15;
   dbTop=juce::jlimit(-40.0,30.0,dragDbStartTop+shift);
   dbBottom=juce::jlimit(-140.0,dbTop-12.0,dragDbStartBottom+shift);
@@ -4063,32 +4144,26 @@ void MainComponent::computeRegionStats(){
   else{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
    if(lastTFs[i].valid){fr=&lastTFs[i];src="Live "+tfNames[i];}}
   if(!fr){cursorLabel.setText(juce::String::fromUTF8("Vùng chọn: chưa có TF Capture/live hợp lệ"),juce::dontSendNotification);repaint();return;}
-  double powSum=0,cohSum=0,cohMin=1e9,sinS=0,cosS=0,powCoh=0,peakHz=0,peakDb=-1e9;int n=0,nCoh80=0,nCoh50=0,nCohF=0;std::vector<double> hzList;
+  double cohSum=0,cohMin=1e9,sinS=0,cosS=0,powCoh=0;int n=0,nCoh80=0,nCoh50=0,nCohF=0;std::vector<double> hzList;
   double dbOff=(sel>=0&&sel<4)?traceDbOffset[sel]:0; // cong DbOffset trace nhu PowerShell
-  std::vector<double> mags,phases;
+  std::vector<double> mags,phases,phaseHz;
   for(size_t k=0;k<fr->centerHz.size()&&k<fr->magDb.size();++k){
    double hz=fr->centerHz[k];if(hz<selHzLo||hz>selHzHi)continue;
    if(!std::isfinite(fr->magDb[k]))continue;
-   powSum+=std::pow(10.0,(fr->magDb[k]+dbOff)/10.0);++n;mags.push_back(fr->magDb[k]+dbOff);hzList.push_back(hz);if(fr->magDb[k]+dbOff>peakDb){peakDb=fr->magDb[k]+dbOff;peakHz=hz;}
+   ++n;mags.push_back(fr->magDb[k]+dbOff);hzList.push_back(hz);
    if(k<fr->phaseDeg.size()&&std::isfinite(fr->phaseDeg[k])){
     double r=fr->phaseDeg[k]*juce::MathConstants<double>::pi/180.0;
-    sinS+=std::sin(r);cosS+=std::cos(r);phases.push_back(fr->phaseDeg[k]);}
+    sinS+=std::sin(r);cosS+=std::cos(r);phases.push_back(fr->phaseDeg[k]);phaseHz.push_back(hz);}
    if(k<fr->coherence.size()&&std::isfinite(fr->coherence[k])){
     cohSum+=fr->coherence[k];cohMin=juce::jmin(cohMin,fr->coherence[k]);if(fr->coherence[k]>=0.8)++nCoh80;if(fr->coherence[k]>=0.5){++nCoh50;powCoh+=std::pow(10.0,(fr->magDb[k]+dbOff)/10.0);++nCohF;}}}
   if(n==0){cursorLabel.setText(juce::String::fromUTF8("Vùng chọn: không có điểm nào trong dải"),juce::dontSendNotification);repaint();return;}
-  double magAvg=10*std::log10(powSum/n);
+  auto stats=calcRegionStats(hzList,mags);
+  double magAvg=stats.magAvg,magDev=stats.flatRms;
+  double peakHz=stats.peakHz,peakDb=stats.peakDb,bwHz=stats.bwHz,qVal=stats.qVal;
   double phAvg=std::atan2(sinS,cosS)*180.0/juce::MathConstants<double>::pi;
-  double magVar=0;for(double v:mags)magVar+=(v-magAvg)*(v-magAvg);
-  double magDev=mags.empty()?0:std::sqrt(magVar/mags.size());
   double phVar=0;for(double v:phases){double dd=v-phAvg;
    while(dd>180)dd-=360;while(dd<=-180)dd+=360;phVar+=dd*dd;}
   double phRms=phases.empty()?0:std::sqrt(phVar/phases.size());
-  int pkIx=0;for(int i=0;i<(int)mags.size();++i)if(mags[(size_t)i]>=peakDb)pkIx=i;
-  int loIx=pkIx,hiIx=pkIx;
-  while(loIx>0&&mags[(size_t)loIx-1]>=peakDb-3)--loIx;
-  while(hiIx+1<(int)mags.size()&&mags[(size_t)hiIx+1]>=peakDb-3)++hiIx;
-  double bwHz=(hiIx>loIx)?(hzList[(size_t)hiIx]-hzList[(size_t)loIx]):0;
-  double qVal=bwHz>0?peakHz/bwHz:0;
   juce::String cmpTxt;
   if(sel>=0){for(int j=sel+1;j<(int)capture.history.size();++j){
    if(capture.kindAt(j)!=mn::CaptureStore::kindTF)continue;
@@ -4100,33 +4175,8 @@ void MainComponent::computeRegionStats(){
    if(nn>0)cmpTxt=juce::String::fromUTF8(", so trace kề Mag TB chênh ")
     +juce::String(magAvg-10*std::log10(ps/nn),2)+"dB";
    break;}}
-  double slopeDbOct=0,flatRms=0;int in3=0;
-  if(mags.size()>=2&&hzList.back()>hzList.front()){
-   double mx=0,my=0;for(size_t i=0;i<mags.size();++i){mx+=std::log2(hzList[i]);my+=mags[i];}
-   mx/=mags.size();my/=mags.size();double num=0,den=0;
-   for(size_t i=0;i<mags.size();++i){double dx=std::log2(hzList[i])-mx;num+=dx*(mags[i]-my);den+=dx*dx;}
-   slopeDbOct=den>0?num/den:0;}
-  for(double v:mags){flatRms+=(v-magAvg)*(v-magAvg);if(std::abs(v-magAvg)<=3)++in3;}
-  flatRms=mags.empty()?0:std::sqrt(flatRms/mags.size());
-  double houseRms=0;int houseIn3=0;
-  // House PowerShell: min(6,6*max(0,log2(200/f))/3), tgtShift=MagTB-mean(tgt)
-  std::vector<double> tgts;double tgtMean=0;
-  for(double hz:hzList){double tg=std::min(6.0,6.0*std::max(0.0,std::log2(200.0/hz))/3.0);tgts.push_back(tg);tgtMean+=tg;}
-  if(!tgts.empty())tgtMean/=tgts.size();
-  double tgtShift=magAvg-tgtMean;
-  for(size_t i=0;i<mags.size()&&i<tgts.size();++i){
-   double d=mags[i]-(tgts[i]+tgtShift);houseRms+=d*d;if(std::abs(d)<=3)++houseIn3;}
-  houseRms=mags.empty()?0:std::sqrt(houseRms/mags.size());
-  double gdMs=0;bool gdOk=false;
-  if(phases.size()>=3&&hzList.size()>=phases.size()){
-   std::vector<double> unw(phases.size());unw[0]=phases[0];
-   for(size_t i=1;i<phases.size();++i){double dp=phases[i]-phases[i-1];
-    while(dp>180)dp-=360;while(dp<=-180)dp+=360;unw[i]=unw[i-1]+dp;}
-   double mx=0,my=0;size_t nn=phases.size();
-   for(size_t i=0;i<nn;++i){mx+=hzList[i];my+=unw[i];}mx/=nn;my/=nn;
-   double num=0,den=0;
-   for(size_t i=0;i<nn;++i){double dx=hzList[i]-mx;num+=dx*(unw[i]-my);den+=dx*dx;}
-   if(den>0){gdMs=-(num/den)/360.0*1000.0;gdOk=true;}}
+  double slopeDbOct=stats.slopeDbOct,flatRms=stats.flatRms,houseRms=stats.houseRms;
+  double gdMs=0;bool gdOk=regionGroupDelayMs(phaseHz,phases,gdMs);
   auto rs=mn::TFEngine::regionStats(*fr,selHzLo,selHzHi);
   cursorLabel.setText(src+" | "+juce::String(selHzLo,0)+"-"+juce::String(selHzHi,0)
    +" Hz, "+juce::String(n)+juce::String::fromUTF8(" điểm, Mag TB ")
@@ -4138,7 +4188,7 @@ void MainComponent::computeRegionStats(){
    +juce::String(peakDb,1)+juce::String::fromUTF8("dB nhô ")+juce::String(peakDb-magAvg,1)
    +"dB, Coh>=80% "+juce::String(nCoh80)+"/"+juce::String(n)
    +" >=50% "+juce::String(nCoh50)+"/"+juce::String(n)
-   +(rs.valid&&rs.resonanceHz>0?juce::String::fromUTF8(", cộng hưởng ")+juce::String(rs.resonanceHz,0)+"Hz Q "+juce::String(rs.resonanceQ,1):juce::String())+(bwHz>0?juce::String::fromUTF8(", rộng -3dB ")+juce::String(bwHz,0)+"Hz Q "+juce::String(qVal,1):juce::String())+cmpTxt+juce::String::fromUTF8(", dốc ")+juce::String(slopeDbOct,1)+"dB/oct, RMS lệch Flat "+juce::String(flatRms,2)+"dB, trong ±3dB "+juce::String(mags.empty()?0:(int)std::round(100.0*in3/mags.size()))+"%, RMS lệch House "+juce::String(houseRms,2)+"dB trong ±3dB "+juce::String(mags.empty()?0:(int)std::round(100.0*houseIn3/mags.size()))+"%, Group Delay "+(gdOk?juce::String(gdMs,2)+"ms":juce::String::fromUTF8("chưa đủ điểm"))+(nCohF>0?juce::String::fromUTF8(", Mag lọc Coh ")+juce::String(10*std::log10(powCoh/nCohF),2)+"dB":juce::String()),
+   +(rs.valid&&rs.resonanceHz>0?juce::String::fromUTF8(", cộng hưởng ")+juce::String(rs.resonanceHz,0)+"Hz Q "+juce::String(rs.resonanceQ,1):juce::String())+(bwHz>0?juce::String::fromUTF8(", rộng -3dB ")+juce::String(bwHz,0)+"Hz Q "+juce::String(qVal,1):juce::String())+cmpTxt+juce::String::fromUTF8(", dốc ")+juce::String(slopeDbOct,1)+"dB/oct, RMS lệch Flat "+juce::String(flatRms,2)+"dB, trong ±3dB "+juce::String(stats.flatIn3Pct)+"%, RMS lệch House "+juce::String(houseRms,2)+"dB trong ±3dB "+juce::String(stats.houseIn3Pct)+"%, Group Delay "+(gdOk?juce::String(gdMs,2)+"ms":juce::String::fromUTF8("chưa đủ điểm"))+(nCohF>0?juce::String::fromUTF8(", Mag lọc Coh ")+juce::String(10*std::log10(powCoh/nCohF),2)+"dB":juce::String()),
    juce::dontSendNotification);
   repaint();
 }
@@ -4151,14 +4201,11 @@ void MainComponent::computeSpectrumRegionStats(){
  else{int i=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);auto&fr=specFrames[i];src="Live Spectrum "+tfNames[i];
   for(size_t k=0;k<fr.centerHz.size()&&k<fr.bandDb.size();++k)if(fr.centerHz[k]>=selHzLo&&fr.centerHz[k]<=selHzHi&&std::isfinite(fr.bandDb[k])){hzList.push_back(fr.centerHz[k]);mags.push_back(fr.bandDb[k]);}}
  if(mags.empty()){cursorLabel.setText(juce::String::fromUTF8("Vùng Spectrum: chưa có điểm hợp lệ"),juce::dontSendNotification);repaint();return;}
- double powSum=0,peakDb=-1e9,peakHz=0;for(size_t i=0;i<mags.size();++i){powSum+=std::pow(10.0,mags[i]/10.0);if(mags[i]>peakDb){peakDb=mags[i];peakHz=hzList[i];}}
- double avg=10*std::log10(powSum/mags.size());double var=0;int in3=0;for(double v:mags){var+=(v-avg)*(v-avg);if(std::abs(v-avg)<=3)++in3;}
- double dev=std::sqrt(var/mags.size());double slope=0;
- if(mags.size()>=2){double mx=0,my=0;for(size_t i=0;i<mags.size();++i){mx+=std::log2(hzList[i]);my+=mags[i];}mx/=mags.size();my/=mags.size();double num=0,den=0;for(size_t i=0;i<mags.size();++i){double dx=std::log2(hzList[i])-mx;num+=dx*(mags[i]-my);den+=dx*dx;}slope=den>0?num/den:0;}
- std::vector<double> tgts;double tgtMean=0;for(double hz:hzList){double tg=std::min(6.0,6.0*std::max(0.0,std::log2(200.0/hz))/3.0);tgts.push_back(tg);tgtMean+=tg;}if(!tgts.empty())tgtMean/=tgts.size();
- double houseRms=0;int houseIn3=0;double tgtShift=avg-tgtMean;for(size_t i=0;i<mags.size();++i){double d=mags[i]-(tgts[i]+tgtShift);houseRms+=d*d;if(std::abs(d)<=3)++houseIn3;}houseRms=std::sqrt(houseRms/mags.size());
- int pkIx=0;for(int i=0;i<(int)mags.size();++i)if(mags[(size_t)i]>=peakDb)pkIx=i;int loIx=pkIx,hiIx=pkIx;while(loIx>0&&mags[(size_t)loIx-1]>=peakDb-3)--loIx;while(hiIx+1<(int)mags.size()&&mags[(size_t)hiIx+1]>=peakDb-3)++hiIx;double bwHz=hiIx>loIx?hzList[(size_t)hiIx]-hzList[(size_t)loIx]:0;double qVal=bwHz>0?peakHz/bwHz:0;
- cursorLabel.setText(src+" | "+juce::String(selHzLo,0)+"-"+juce::String(selHzHi,0)+" Hz, "+juce::String((int)mags.size())+juce::String::fromUTF8(" điểm, Mag TB ")+juce::String(avg,2)+juce::String::fromUTF8("±")+juce::String(dev,2)+juce::String::fromUTF8(" dB, đỉnh ")+juce::String(peakHz,0)+"Hz "+juce::String(peakDb,1)+juce::String::fromUTF8("dB nhô ")+juce::String(peakDb-avg,1)+juce::String::fromUTF8("dB, dốc ")+juce::String(slope,1)+juce::String::fromUTF8("dB/oct, RMS lệch Flat ")+juce::String(dev,2)+juce::String::fromUTF8("dB, trong ±3dB ")+juce::String((int)std::round(100.0*in3/mags.size()))+juce::String::fromUTF8("%, RMS lệch House ")+juce::String(houseRms,2)+juce::String::fromUTF8("dB trong ±3dB ")+juce::String((int)std::round(100.0*houseIn3/mags.size()))+"%"+(bwHz>0?juce::String::fromUTF8(", cộng hưởng rộng -3dB ")+juce::String(bwHz,0)+"Hz Q "+juce::String(qVal,1):juce::String()),juce::dontSendNotification);repaint();}
+ auto stats=calcRegionStats(hzList,mags);
+ double avg=stats.magAvg,dev=stats.flatRms,slope=stats.slopeDbOct;
+ double peakDb=stats.peakDb,peakHz=stats.peakHz,houseRms=stats.houseRms;
+ double bwHz=stats.bwHz,qVal=stats.qVal;
+ cursorLabel.setText(src+" | "+juce::String(selHzLo,0)+"-"+juce::String(selHzHi,0)+" Hz, "+juce::String((int)mags.size())+juce::String::fromUTF8(" điểm, Mag TB ")+juce::String(avg,2)+juce::String::fromUTF8("±")+juce::String(dev,2)+juce::String::fromUTF8(" dB, đỉnh ")+juce::String(peakHz,0)+"Hz "+juce::String(peakDb,1)+juce::String::fromUTF8("dB nhô ")+juce::String(peakDb-avg,1)+juce::String::fromUTF8("dB, dốc ")+juce::String(slope,1)+juce::String::fromUTF8("dB/oct, RMS lệch Flat ")+juce::String(dev,2)+juce::String::fromUTF8("dB, trong ±3dB ")+juce::String(stats.flatIn3Pct)+juce::String::fromUTF8("%, RMS lệch House ")+juce::String(houseRms,2)+juce::String::fromUTF8("dB trong ±3dB ")+juce::String(stats.houseIn3Pct)+"%"+(bwHz>0?juce::String::fromUTF8(", cộng hưởng rộng -3dB ")+juce::String(bwHz,0)+"Hz Q "+juce::String(qVal,1):juce::String()),juce::dontSendNotification);repaint();}
 void MainComponent::mouseUp(const juce::MouseEvent&){lastMousePos={-10000,-10000};
  if(draggingDbScale||draggingTfMag)saveSettings();
  draggingDbScale=false;draggingTfMag=false;
@@ -4195,7 +4242,13 @@ void MainComponent::mouseDown(const juce::MouseEvent&e){lastMousePos={-10000,-10
  if(!tfView&&!e.mods.isCtrlDown()&&!e.mods.isRightButtonDown()&&rtaArea.contains(e.getPosition())&&e.x>=rtaArea.getX()+54){
    double frac=(double)(e.x-rtaArea.getX()-54)/juce::jmax(1,rtaArea.getWidth()-54);
    double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
-   selStartHz=hz;selHzLo=selHzHi=hz;draggingSel=true;repaint();return;}
+   auto hzToX=[&](double h){return rtaArea.getX()+54+(int)std::round(std::log(h/fMin)/std::log(fMax/fMin)*(rtaArea.getWidth()-54));};
+   double anchor=hz;
+   if(selHzHi>selHzLo&&selHzLo>0
+      &&regionEdgeAnchor(e.x,hzToX(selHzLo),hzToX(selHzHi),selHzLo,selHzHi,anchor))
+    selStartHz=anchor;
+   else{selStartHz=hz;selHzLo=selHzHi=hz;}
+   draggingSel=true;repaint();return;}
  if(tfView&&!e.mods.isCtrlDown()&&!e.mods.isRightButtonDown()&&!tfArea.isEmpty()){
   auto fr2=mn::ui::tfSlotAreas(tfArea,tfSlotVisible);
   juce::Rectangle<int> sl[2]={fr2.phase,fr2.mag};
@@ -4204,9 +4257,10 @@ void MainComponent::mouseDown(const juce::MouseEvent&e){lastMousePos={-10000,-10
    double hz=fMin*std::pow(fMax/fMin,juce::jlimit(0.0,1.0,frac));
    // keo mep vung v0635: gan mep cu thi giu mep doi dien
    auto hzToX=[&](double h){return sl[i].getX()+52+(int)std::round(std::log(h/fMin)/std::log(fMax/fMin)*(sl[i].getWidth()-52));};
+   double anchor=hz;
    if(selHzHi>selHzLo&&selHzLo>0
-      &&(std::abs(e.x-hzToX(selHzLo))<=7||std::abs(e.x-hzToX(selHzHi))<=7)){
-    selStartHz=std::abs(e.x-hzToX(selHzLo))<=std::abs(e.x-hzToX(selHzHi))?selHzHi:selHzLo;}
+      &&regionEdgeAnchor(e.x,hzToX(selHzLo),hzToX(selHzHi),selHzLo,selHzHi,anchor)){
+    selStartHz=anchor;}
    else{selStartHz=hz;selHzLo=selHzHi=selStartHz;}
    draggingSel=true;repaint();return;}}
  if(e.mods.isCtrlDown()&&(rtaArea.contains(e.getPosition())||tfArea.contains(e.getPosition()))){
@@ -4955,6 +5009,44 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&captureEngineGuardMsg(false,5,1,true,true).contains(
      juce::String::fromUTF8("không còn tồn tại"))
    &&captureEngineGuardMsg(true,0,1,true,true).isEmpty());}
+ {std::vector<double>hz{100,200,400,800},mg{0,3,6,9};
+  auto st=calcRegionStats(hz,mg);double lo=0,hi=0;
+  dragRegionBounds(800,100,lo,hi);
+  check("hàng 9 kéo vùng TF thống kê Mag đỉnh",
+   std::abs(st.magAvg-5.72)<0.01&&st.peakHz==800&&st.peakDb==9
+   &&lo==100&&hi==800);
+  std::vector<double>hz2{100,200,350,600},mg2{-6,0,-3,0};
+  auto st2=calcRegionStats(hz2,mg2);
+  check("hàng 10 kéo vùng Spectrum Q đỉnh bằng nhau giữ đầu tiên",
+   st2.peakHz==200&&std::abs(st2.bwHz-150)<0.01
+   &&std::abs(st2.qVal-1.33)<0.01);
+  double anchor=0;
+  check("hàng 28 kéo mép vùng 7px neo đối diện",
+   regionEdgeAnchor(107,100,300,100,800,anchor)&&anchor==800
+   &&regionEdgeAnchor(293,100,300,100,800,anchor)&&anchor==100
+   &&!regionEdgeAnchor(108,100,300,100,800,anchor)
+   &&!regionEdgeAnchor(200,100,300,100,800,anchor)
+   &&!regionEdgeAnchor(100,100,300,0,800,anchor));
+  double plo=0,phi=0;
+  check("hàng 29 Ctrl+Shift+V nhập vùng Hz",
+   parseRegionHzText("100-600",plo,phi)&&plo==100&&phi==600
+   &&parseRegionHzText("100,5-600",plo,phi)&&plo==100.5&&phi==600
+   &&!parseRegionHzText("600-100",plo,phi)
+   &&!parseRegionHzText("5-600",plo,phi)
+   &&!parseRegionHzText("abc-600",plo,phi));
+  double gd=0,gd2=0,gd3=0;
+  check("hàng 30 kéo vùng Group Delay ghép đúng Hz Phase",
+   regionGroupDelayMs({100,200,300,400},{0,-36,-72,-108},gd)
+   &&std::abs(gd-1.0)<0.01
+   &&regionGroupDelayMs({100,300,400},{0,-72,-108},gd2)
+   &&std::abs(gd2-1.0)<0.01
+   &&!regionGroupDelayMs({100,200},{0,-36},gd3));
+  check("hàng 37 Flat RMS vùng kéo",std::abs(st.flatRms-3.57)<0.01);
+  check("hàng 38 House RMS vùng kéo",std::abs(st.houseRms-4.24)<0.01);
+  check("hàng 39 phần trăm trong ±3dB vùng kéo",
+   st.flatIn3Pct==75&&st.houseIn3Pct==50);
+  check("hàng 40 slope dB/oct vùng kéo",
+   std::abs(st.slopeDbOct-3.0)<0.01);}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -5912,17 +6004,11 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
   aw->addButton(juce::String::fromUTF8("Hủy"),0,juce::KeyPress(juce::KeyPress::escapeKey));
   aw->enterModalState(true,juce::ModalCallbackFunction::create([this,aw](int r){
    if(r!=1)return;
-   auto txt=aw->getTextEditorContents("hz").trim();
-   auto parts=juce::StringArray::fromTokens(txt,"-",{});
-   auto parseNum=[](juce::String t,double&v){
-    t=t.trim().replaceCharacter(',','.');if(t.isEmpty())return false;
-    int dots=0;for(auto c:t){if(c=='.')++dots;else if(c<'0'||c>'9')return false;}
-    if(dots>1||t==".")return false;v=t.getDoubleValue();return std::isfinite(v);};
    double lo=0,hi=0;
-   bool numeric=parts.size()==2&&parseNum(parts[0],lo)&&parseNum(parts[1],hi);
-   if(!numeric||lo<10||hi>40000||hi<=lo){
+   if(!parseRegionHzText(aw->getTextEditorContents("hz"),lo,hi)){
     cursorLabel.setText(juce::String::fromUTF8("Vùng Hz không hợp lệ: nhập dạng 100-600, cần 10≤đầu<cuối≤40000"),juce::dontSendNotification);}
-   else{selHzLo=lo;selHzHi=hi;computeRegionStats();}}),false);
+   else{selHzLo=lo;selHzHi=hi;
+    if(tfView)computeRegionStats();else computeSpectrumRegionStats();}}),false);
   return true;}
  if(mods.isCtrlDown()&&code=='C'){if(selHzHi>selHzLo&&selHzLo>0){juce::SystemClipboard::copyTextToClipboard(cursorLabel.getText());return true;}copyTrace(captureIdxBox.getSelectedId()-1);return true;}
  if(code==juce::KeyPress::escapeKey){lockedCursor=false;selHzLo=selHzHi=0;repaint();return true;} // Esc xoa khoa cursor + vung chon
