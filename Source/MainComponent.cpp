@@ -378,6 +378,29 @@ static bool validBackendIdValue(const juce::var&v,int&out){
  double d=(double)v; if(!std::isfinite(d)||d!=std::floor(d)||d<1||d>4)return false;
  out=(int)d; return true;}
 static bool validBackendIdInt(int id){return id>=1&&id<=4;}
+
+// Cong liet ke thiet bi (hang 49/50/56): dang chay cam probe
+// driver (0), backend Unknown/ngoai mien khong map WinMM/ASIO (1),
+// dung + id hop le 1..4 moi liet ke (2).
+static int deviceListGate(bool running,int backendId){
+ if(running)return 0;
+ return validBackendIdInt(backendId)?2:1;}
+// Cong ra san sang (hang 58/59): backend hop le va co kenh ra.
+static bool outputPortReady(int backendId,int outputChannels){
+ return validBackendIdInt(backendId)&&outputChannels>0;}
+// Cap ASIO (hang 57): chi cap chan 0/2/4/6 du 2 kenh vao moi ap,
+// con lai ve cap 0.
+static int asioPairStartOk(bool isAsio,int pairStart,int inputChannels){
+ return isAsio&&(pairStart==0||pairStart==2||pairStart==4||pairStart==6)
+  &&pairStart+2<=inputChannels?pairStart:0;}
+// Chong hu tu chay (hang 54): nguon live khi tick Use, kenh trong
+// 0..7 va nho hon so kenh vao that; detector chi update o mode 0
+// khi engine chay + nguon live + frame hop le, con lai tick mo dau.
+static bool feedbackSrcLiveOk(int chan,bool use,int actual){
+ return chan>=0&&chan<8&&use&&actual>0&&chan<actual;}
+static int feedbackAutoAction(int mode,bool running,bool srcLive,
+                              bool frameValid){
+ return feedbackGate(mode)&&running&&srcLive&&frameValid?1:0;}
 // SPL: dt chi tinh khi frame live that; pause/demo/dung thi baseline
 // doi theo tick, khoang nghi khong cong vao Leq o tick tiep theo.
 static double splLiveDtSec(double nowMs,double&lastMs,bool live){
@@ -5736,7 +5759,41 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     &&ioInCalSet(cal20,0,-99.0)&&cal20[0]==-50.0
     &&ioInCalSet(cal20,1,999.0)&&cal20[1]==150.0
     &&ioInCalSet(cal20,2,std::numeric_limits<double>::quiet_NaN())
-    &&cal20[2]==0.0&&!ioInCalSet(cal20,8,0.0));}
+    &&cal20[2]==0.0&&!ioInCalSet(cal20,8,0.0));
+  // Hang 49/50/54/56-59: cong backend/chong hu/ASIO/output.
+  check("hàng 49 WASAPI multi callback cổng liệt kê",
+   deviceListGate(true,2)==0&&deviceListGate(true,3)==0
+   &&deviceListGate(false,2)==2&&deviceListGate(false,3)==2
+   &&deviceListGate(false,5)==1);
+  check("hàng 50 WinMM multi callback cổng liệt kê",
+   deviceListGate(true,1)==0&&deviceListGate(false,1)==2
+   &&deviceListGate(false,0)==1&&deviceListGate(false,5)==1);
+  check("hàng 54 Chống hú tự chạy cổng detector",
+   feedbackAutoAction(0,true,true,true)==1
+   &&feedbackAutoAction(1,true,true,true)==0
+   &&feedbackAutoAction(0,false,true,true)==0
+   &&feedbackAutoAction(0,true,false,true)==0
+   &&feedbackAutoAction(0,true,true,false)==0
+   &&feedbackSrcLiveOk(0,true,2)&&feedbackSrcLiveOk(7,true,8)
+   &&!feedbackSrcLiveOk(0,false,2)&&!feedbackSrcLiveOk(2,true,2)
+   &&!feedbackSrcLiveOk(0,true,0)&&!feedbackSrcLiveOk(8,true,9));
+  check("hàng 56 ASIO liệt kê thiết bị cổng probe",
+   deviceListGate(false,4)==2&&deviceListGate(true,4)==0
+   &&deviceListGate(false,5)==1);
+  check("hàng 57 ASIO mở cặp kênh deinterleave",
+   asioPairStartOk(true,2,4)==2&&asioPairStartOk(true,6,8)==6
+   &&asioPairStartOk(true,4,6)==4&&asioPairStartOk(true,0,2)==0
+   &&asioPairStartOk(true,6,4)==0&&asioPairStartOk(true,4,5)==0
+   &&asioPairStartOk(true,3,8)==0&&asioPairStartOk(false,2,4)==0);
+  check("hàng 58 WASAPI output cổng ra",
+   outputPortReady(2,2)&&outputPortReady(3,2)
+   &&!outputPortReady(2,0)&&!outputPortReady(5,2)
+   &&!outputPortReady(0,2));
+  check("hàng 59 WinMM output cổng ra",
+   outputPortReady(1,1)&&outputPortReady(1,2)
+   &&!outputPortReady(1,0)&&!outputPortReady(5,2)
+   &&!outputPortReady(0,2));
+}
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
@@ -6772,7 +6829,8 @@ bool MainComponent::keyPressed(const juce::KeyPress&k,juce::Component*origin){
 void MainComponent::refreshDevices(){
  // Dang chay thi khong liet ke lai: listAllDevices probe tung driver
  // ASIO, co the da driver dang mo (UMC). Giu danh sach hien tai den khi Dung.
- if(engine.meters().running.load())return; // dang chay cam probe ASIO
+ if(deviceListGate(engine.meters().running.load(),
+    backendBox.getSelectedId())==0)return; // dang chay cam probe ASIO
  if(engine.isOpen())engine.close(); // mo nhung da dung: dong backend cu truoc khi liet ke lai
  // Giu lua chon theo id qua lam moi/rut-cam; khong nhay sang thiet bi khac.
  juce::String prevInId,prevOutId,prevInName,prevOutName; int prevBackend=-1;
@@ -6781,7 +6839,7 @@ void MainComponent::refreshDevices(){
   if(po>=0&&po<(int)devices.size()){prevOutId=devices[(size_t)po].id;prevOutName=devices[(size_t)po].name;
    if(prevBackend<0)prevBackend=(int)devices[(size_t)po].backend;}}
  devices=engine.listAllDevices(); inputBox.clear(juce::dontSendNotification); outputBox.clear(juce::dontSendNotification);
- if(!validBackendIdInt(backendBox.getSelectedId())){
+ if(deviceListGate(false,backendBox.getSelectedId())==1){
   // Backend Unknown/ngoai mien tu load: khong liet ke/map sang WinMM/ASIO.
   inputBox.addItem(juce::String::fromUTF8("Chưa rõ đường âm thanh (Unknown)"),999);
   outputBox.addItem(juce::String::fromUTF8("Chưa rõ đường âm thanh (Unknown)"),999);
@@ -6810,7 +6868,8 @@ void MainComponent::refreshDevices(){
    }}}
  for(size_t i=0;i<devices.size();++i){auto&d=devices[i]; if(d.backend!=wanted) continue;
   if(d.inputChannels>0) inputBox.addItem(d.name+" ("+juce::String(d.inputChannels)+juce::String::fromUTF8(" vào)"),(int)i+1);
-  if(d.outputChannels>0) outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)i+1);}
+  if(outputPortReady((int)d.backend+1,d.outputChannels))
+   outputBox.addItem(d.name+" ("+juce::String(d.outputChannels)+" ra)",(int)i+1);}
  tfDeviceBox.clear(juce::dontSendNotification); tfDeviceBox.addItem(juce::String::fromUTF8("Thiết bị chung"),1); tfDeviceBox.setSelectedId(1,juce::dontSendNotification);
  auto selectId=[this,wanted](juce::ComboBox&box,const juce::String&id,bool input){
   for(size_t i=0;i<devices.size();++i)if(devices[i].id==id&&devices[i].backend==wanted
@@ -6876,7 +6935,8 @@ void MainComponent::refreshDevices(){
  if(!ioIncompleteDeclared&&!hadPrev&&!manualLost&&inputBox.getSelectedId()==0&&inputBox.getNumItems()) inputBox.setSelectedItemIndex(0,juce::dontSendNotification);
  if(!ioIncompleteDeclared&&!hadPrev&&!manualLost&&outputBox.getSelectedId()==0&&outputBox.getNumItems()) outputBox.setSelectedItemIndex(0,juce::dontSendNotification);
  int inCount=0,outCount=0;
- for(auto&d:devices)if(d.backend==wanted){if(d.inputChannels>0)++inCount;if(d.outputChannels>0)++outCount;}
+ for(auto&d:devices)if(d.backend==wanted){if(d.inputChannels>0)++inCount;
+  if(outputPortReady((int)d.backend+1,d.outputChannels))++outCount;}
  if(lostMsg.isNotEmpty()){status.setText(lostMsg,juce::dontSendNotification);
   result.setText(lostMsg,juce::dontSendNotification);}
  else if(!engine.meters().running.load())
@@ -6902,7 +6962,8 @@ juce::Result MainComponent::openSelected(){ invalidateGenPending(); // doi thiet
  // khong de engine san (deviceId cu) chan mo thiet bi trong im lang.
  for(int i=0;i<4;++i)engine.tfSettings[i].deviceId=cfg.input.id;
  cfg.inputChannelCount=juce::jlimit(1,8,cfg.input.inputChannels);
- cfg.pairStart=(cfg.input.backend==mn::BackendKind::Asio&&(persistedPairStart==0||persistedPairStart==2||persistedPairStart==4||persistedPairStart==6)&&persistedPairStart+2<=cfg.inputChannelCount)?persistedPairStart:0;
+ cfg.pairStart=asioPairStartOk(cfg.input.backend==mn::BackendKind::Asio,
+  persistedPairStart,cfg.inputChannelCount);
  cfg.sampleRate=desiredRate(rateBox);cfg.bufferFrames=desiredBuffer(bufferBox);
  auto r=engine.open(cfg);
  // Chon thiet bi chi ghi nhan khi mo thanh cong; that bai giu
@@ -7016,8 +7077,8 @@ void MainComponent::timerCallback(){
  // vao that cua thiet bi; khong quet ring/bands dong bang/khong co.
  const int fbChan=engine.tfSettings[sel].specChan;
  const int fbActual=engine.inputChannelsActual();
- const bool feedbackSrcLive=fbChan>=0&&fbChan<8&&inChanUse[fbChan]
-  &&fbActual>0&&fbChan<fbActual;
+ const bool feedbackSrcLive=feedbackSrcLiveOk(fbChan,
+  fbChan>=0&&fbChan<8&&inChanUse[fbChan],fbActual);
  if(feedbackGate(mode)&&engine.meters().running.load()&&feedbackSrcLive)
   feedbackFrame=engine.feedbackSpectrum(sel);
  if(micCorrOn)mn::applyMicCorrection(specFrames[sel],micCurve);
@@ -7090,7 +7151,8 @@ void MainComponent::timerCallback(){
   fbIn=foc.input.id;fbOut=foc.output.id;fbInB=(int)foc.input.backend;fbOutB=(int)foc.output.backend;fbSr=foc.sampleRate;fbBuf=foc.bufferFrames;fbInCh=foc.input.inputChannels;fbOutCh=foc.output.outputChannels;fbGen=engine.streamGeneration();}
  lastFeedbackRunning=feedbackRunning;lastFeedbackSrcLive=feedbackSrcLive;
  try{
-  if(feedbackGate(mode)&&feedbackRunning&&feedbackSrcLive&&feedbackFrame.valid)feedbackDetector.update(feedbackFrame,feedbackDt);
+  if(feedbackAutoAction(mode,feedbackRunning,feedbackSrcLive,
+       feedbackFrame.valid)==1)feedbackDetector.update(feedbackFrame,feedbackDt);
   else feedbackDetector.tick(feedbackDt);
  }catch(const std::exception&e){double now=juce::Time::getMillisecondCounterHiRes();if(now-lastFeedbackErrMs>5000){lastFeedbackErrMs=now;runtimeLog(juce::String("feedback scan error: ")+e.what());result.setText(juce::String::fromUTF8("Chống hú: lỗi quét, đã ghi runtime log"),juce::dontSendNotification);}}
  catch(...){double now=juce::Time::getMillisecondCounterHiRes();if(now-lastFeedbackErrMs>5000){lastFeedbackErrMs=now;runtimeLog("feedback scan unknown error");result.setText(juce::String::fromUTF8("Chống hú: lỗi quét, đã ghi runtime log"),juce::dontSendNotification);}}
