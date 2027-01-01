@@ -407,6 +407,34 @@ static bool xover3SubReady(int subIdx,int midIdx,int topIdx){
  return subIdx>=0&&subIdx!=midIdx&&subIdx!=topIdx;}
 static bool xover3FullReady(int topIdx,int subIdx,int midIdx){
  return topIdx>=0&&topIdx!=subIdx&&topIdx!=midIdx;}
+
+// Capture Suite/dropdown dung chung production va selftest
+// (hang 3/4/5/16/17/25/26). Giu nguyen mau/nhan/chu.
+static juce::Colour sessionFolderColour(){
+ return juce::Colour(0xfff2c94c);}
+static bool sessionFolderIconVisible(bool showData,bool sessionVisible,
+                                     bool treeVisible){
+ return showData&&sessionVisible&&treeVisible;}
+static juce::Colour captureIconColour(int colourIdx){
+ return mn::CaptureStore::captureColour(colourIdx);}
+static bool captureTraceVisible(const std::vector<bool>&histVisible,int idx){
+ return idx<0||idx>=(int)histVisible.size()||histVisible[(size_t)idx];}
+static bool captureHiddenXVisible(const std::vector<bool>&histVisible,int idx){
+ return !captureTraceVisible(histVisible,idx);}
+static int tfPaneTypeFromSelectedId(int pane,int selectedId){
+ return tfFrameTypeForIndex(pane,juce::jlimit(1,4,selectedId)-1);}
+static juce::String captureSearchIconText(){
+ return juce::String::fromUTF8("\u2315");}
+static bool captureSearchMatches(const juce::String&query,
+                                 const juce::String&meta){
+ auto q=query.trim().toLowerCase();
+ return q.isEmpty()||meta.toLowerCase().contains(q);}
+static juce::String defaultTabSessionLabel(){
+ return juce::String::fromUTF8("Default Tab\nSession Data");}
+static int defaultTabId(){return 1;}
+static int tabIndexFromId(int id,int tabCount,int activeTab){
+ int n=id-1;
+ return n<0||n>=tabCount||n==activeTab?-1:n;}
 // Canh bao theo loadStatus THAT cua lan nap gan nhat: partial/corrupt
 // bao ro, missing/ok xoa canh bao. Dung chung luc mo app va sau moi
 // lan luu thanh cong (nap lai file roi moi dat/xoa, khong xoa mu).
@@ -3710,8 +3738,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   TabState nt;nt.name="Tab "+juce::String((int)tabs.size()+1);tabs.push_back(nt);activeTab=(int)tabs.size()-1;
   tabBox.addItem(nt.name,(int)tabs.size());tabBox.setSelectedId((int)tabs.size(),juce::dontSendNotification);
   tfView=false;showData=true;showCtrl=true;setMode(0);resized();repaint();saveSettings();};
- tabBox.addItem("Default Tab",1);tabBox.setSelectedId(1,juce::dontSendNotification);
- tabBox.onChange=[this]{int n=tabBox.getSelectedId()-1;if(n<0||n>=(int)tabs.size()||n==activeTab)return;
+ tabBox.addItem("Default Tab",defaultTabId());tabBox.setSelectedId(defaultTabId(),juce::dontSendNotification);
+ tabBox.onChange=[this]{int n=tabIndexFromId(tabBox.getSelectedId(),(int)tabs.size(),activeTab);if(n<0)return;
   tabs[activeTab]={tabs[activeTab].name,tfView,showData,showCtrl,mode};activeTab=n;
   tfView=tabs[n].tfView;showData=tabs[n].showData;showCtrl=tabs[n].showCtrl;setMode(tabs[n].mode);resized();repaint();saveSettings();};
  searchEditor.setTextToShowWhenEmpty(juce::String::fromUTF8("Tìm capture"),juce::Colours::grey);searchEditor.setTooltip(juce::String::fromUTF8("Tìm trace trong Session Data"));
@@ -3902,8 +3930,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
    tfFrameBox[i].setTooltip(U(i==0?"Khung trên TF: Lin % / Log dB / ETC dB từ Live IR thật"
                                   :(i==1?"Khung giữa TF: Phase":"Khung dưới TF: Magnitude")));
    addAndMakeVisible(tfFrameBox[i]);}
-  tfFrameBox[1].onChange=[this]{tfFrameType[1]=tfFrameTypeForIndex(1,tfFrameBox[1].getSelectedId()-1);saveSettings();repaint();};
-  tfFrameBox[2].onChange=[this]{tfFrameType[2]=tfFrameTypeForIndex(2,tfFrameBox[2].getSelectedId()-1);saveSettings();repaint();};
+  tfFrameBox[1].onChange=[this]{tfFrameType[1]=tfPaneTypeFromSelectedId(1,tfFrameBox[1].getSelectedId());saveSettings();repaint();};
+  tfFrameBox[2].onChange=[this]{tfFrameType[2]=tfPaneTypeFromSelectedId(2,tfFrameBox[2].getSelectedId());saveSettings();repaint();};
   tfFrameBox[0].onChange=[this]{
    int sel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
    int m=juce::jlimit(0,2,tfFrameBox[0].getSelectedId()-1);
@@ -3916,7 +3944,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   ctrlReadout.setFont(juce::FontOptions("Segoe UI",24.0f,juce::Font::bold));
   ctrlReadout.setJustificationType(juce::Justification::centred);
   ctrlContent.addAndMakeVisible(ctrlReadout);
-  sessionLabel.setText(juce::String::fromUTF8("Default Tab\nSession Data"),juce::dontSendNotification);
+  sessionLabel.setText(defaultTabSessionLabel(),juce::dontSendNotification);
   sessionLabel.setFont(juce::FontOptions("Segoe UI",15.0f,juce::Font::bold));
   // Cot icon rieng 28px logic (icon 20 + le 2 + khe 6): chu bat dau
   // sau icon o moi DPI 100/125/150, sang/toi; khong dem khoang trang.
@@ -4047,7 +4075,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   stage5PopupButton.onItem=[this](int id){handleMenuId(id);};
   ctrlContent.addAndMakeVisible(stage5PopupButton);
   timerLabel.setText("00:00",juce::dontSendNotification);
-  searchIcon.setText(U("\u2315"),juce::dontSendNotification);
+  searchIcon.setText(captureSearchIconText(),juce::dontSendNotification);
   for(auto*l:{&readoutUnit,&readoutMax,&avgLabel,&genTitle,&timerLabel})
    l->setJustificationType(juce::Justification::centred);
   for(auto*c:{(juce::Component*)&pauseButton,(juce::Component*)&timerButton,
@@ -4303,7 +4331,7 @@ void MainComponent::applyPreset(int n,bool save){
  persistedLightSkin=p.light;lightSkin=forcedSkinOverride>=0?forcedSkinOverride==1:p.light;dbTop=p.dbTop;dbBottom=p.dbBottom;fMin=p.fMin;fMax=p.fMax;setMode(p.mode);applySkin();resized();repaint();
  result.setText(juce::String::fromUTF8("View Preset ")+juce::String(n+1),juce::dontSendNotification);}
 void MainComponent::rebuildTraceList(){
- auto q=searchEditor.getText().trim().toLowerCase();filteredTraces.clear();
+ auto q=searchEditor.getText();filteredTraces.clear();
  captureIdxBox.clear(juce::dontSendNotification);
  for(size_t i=0;i<capture.history.size();++i){
   // Data/selector chi hien capture dung loai cua view dang xem:
@@ -4311,7 +4339,7 @@ void MainComponent::rebuildTraceList(){
   if(capture.kindAt((int)i)!=(tfView?mn::CaptureStore::kindTF
                                     :mn::CaptureStore::kindSpectrum))continue;
   juce::String meta=i<capture.histMeta.size()?capture.histMeta[i]:juce::String();
-  if(q.isEmpty()||meta.toLowerCase().contains(q)){filteredTraces.push_back((int)i);
+  if(captureSearchMatches(q,meta)){filteredTraces.push_back((int)i);
    captureIdxBox.addItem(juce::String((int)i+1)+": "+meta.substring(0,34)
     +" ("+mn::CaptureStore::captureColourName(capture.colourAt((int)i))+")",(int)i+1);}}
  if(filteredTraces.empty()){captureIdxBox.addItem(
@@ -4334,7 +4362,7 @@ void MainComponent::rebuildTraceList(){
   traceBox.setTooltip(sel>=0&&sel<(int)capture.histMeta.size()
    ?capture.histMeta[sel]
    :juce::String::fromUTF8("Trace Capture đang chọn trên đồ thị"));}
- {juce::String tree;for(int idx:filteredTraces){bool vis=idx>=(int)capture.histVisible.size()||capture.histVisible[(size_t)idx];
+ {juce::String tree;for(int idx:filteredTraces){bool vis=captureTraceVisible(capture.histVisible,idx);
    juce::String nm=idx<(int)capture.histMeta.size()?capture.histMeta[idx].substring(0,30):juce::String(idx+1);
    juce::String ext=tfView?".trf":".srf";
    if(!nm.endsWithIgnoreCase(ext))nm+=ext;
@@ -4344,14 +4372,14 @@ void MainComponent::rebuildTraceList(){
   traceTreeLabel.setText(tree.isEmpty()?"   No Data":tree,juce::dontSendNotification);}
  searchLabel.setText(juce::String((int)filteredTraces.size())+"/"+juce::String((int)capture.history.size())+juce::String::fromUTF8(" trace"),juce::dontSendNotification);}
 void MainComponent::paintOverChildren(juce::Graphics&g){
- if(!showData||!sessionLabel.isVisible()||!traceTreeLabel.isVisible())return;
+ if(!sessionFolderIconVisible(showData,sessionLabel.isVisible(),traceTreeLabel.isVisible()))return;
  g.saveState();g.reduceClipRegion(dataArea);
  auto base=dataArea.getPosition()+sessionLabel.getPosition()-dataViewport.getViewPosition();
  // Icon canh dong 2 theo chieu cao font/nhan that, trong cot 28px
  // da chua o border trai; khong de chu S o DPI150.
  int lineH=(int)std::lround(sessionLabel.getFont().getHeight());
  int fy=base.y+juce::jmax(0,(sessionLabel.getHeight()-2*lineH)/2)+lineH+2;
- g.setColour(juce::Colour(0xfff2c94c));g.fillRect(base.x+2,fy+4,20,14);
+ g.setColour(sessionFolderColour());g.fillRect(base.x+2,fy+4,20,14);
  g.fillRect(base.x+2,fy,10,6);
  g.setColour(juce::Colours::black);g.drawRect(base.x+2,fy+4,20,14,1);
  auto tb=dataArea.getPosition()+traceTreeLabel.getPosition()-dataViewport.getViewPosition();
@@ -4360,12 +4388,12 @@ void MainComponent::paintOverChildren(juce::Graphics&g){
  for(size_t r=0;r<filteredTraces.size();++r){int idx=filteredTraces[r];
   int y=tb.y+(int)r*rowH*2+2;
   if(y>=tb.y+traceTreeLabel.getHeight())break;
-  bool vis=idx>=(int)capture.histVisible.size()||capture.histVisible[(size_t)idx];
-  g.setColour(mn::CaptureStore::captureColour(capture.colourAt(idx)));
+  bool vis=captureTraceVisible(capture.histVisible,idx);
+  g.setColour(captureIconColour(capture.colourAt(idx)));
   g.fillRect(tb.x+8,y,14,18);
   g.setColour(juce::Colours::black);g.drawRect(tb.x+8,y,14,18,1);
   g.drawLine((float)tb.x+16,(float)y,(float)tb.x+22,(float)y+6,1.0f);
-  if(!vis){g.setColour(juce::Colours::red);
+  if(captureHiddenXVisible(capture.histVisible,idx)){g.setColour(juce::Colours::red);
    g.drawLine((float)tb.x+6,(float)y,(float)tb.x+24,(float)y+18,2.5f);
    g.drawLine((float)tb.x+24,(float)y,(float)tb.x+6,(float)y+18,2.5f);}}
  g.restoreState();}
@@ -5560,6 +5588,53 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   check("hàng 95 X-over chọn Full khác Sub Mid",
    xover3FullReady(2,0,1)&&!xover3FullReady(-1,0,1)
    &&!xover3FullReady(0,0,1)&&!xover3FullReady(1,0,1));}
+
+ { // Hang 3/4/5: Capture Session Data/icon/X do.
+  check("hàng 3 Capture thư mục Session Data vàng cổng vẽ",
+   sessionFolderColour().getARGB()==0xfff2c94c
+   &&sessionFolderIconVisible(true,true,true)
+   &&!sessionFolderIconVisible(false,true,true)
+   &&!sessionFolderIconVisible(true,false,true)
+   &&!sessionFolderIconVisible(true,true,false));
+  check("hàng 4 Capture icon màu theo CaptureStore",
+   captureIconColour(0).getARGB()
+     ==mn::CaptureStore::captureColour(0).getARGB()
+   &&captureIconColour(1).getARGB()
+     ==mn::CaptureStore::captureColour(1).getARGB()
+   &&captureIconColour(0).getARGB()!=captureIconColour(1).getARGB());
+  std::vector<bool> histVis5={true,false,true};
+  check("hàng 5 Capture X đỏ ẩn hiện theo lưu trữ",
+   captureTraceVisible(histVis5,5)
+   &&!captureTraceVisible(histVis5,1)
+   &&captureHiddenXVisible(histVis5,1)
+   &&captureTraceVisible(histVis5,2)
+   &&!captureHiddenXVisible(histVis5,2));
+  // Hang 16/17: dropdown pane doi view theo id chon.
+  check("hàng 16 Dropdown Phase pane đổi view theo id",
+   tfPaneTypeFromSelectedId(1,1)==1
+   &&tfPaneTypeFromSelectedId(1,4)==2
+   &&tfPaneTypeFromSelectedId(1,2)==5
+   &&tfPaneTypeFromSelectedId(1,0)==1);
+  check("hàng 17 Dropdown Magnitude pane đổi view theo id",
+   tfPaneTypeFromSelectedId(2,1)==2
+   &&tfPaneTypeFromSelectedId(2,3)==1
+   &&tfPaneTypeFromSelectedId(2,4)==6
+   &&tfPaneTypeFromSelectedId(2,99)==6);
+  // Hang 25/26: tim kiem kinh lup va Default Tab/Session Data.
+  check("hàng 25 Capture tìm kiếm kính lúp lọc không phân biệt hoa",
+   captureSearchIconText()==juce::String::fromUTF8("\u2315")
+   &&captureSearchMatches("","Loa full 1")
+   &&captureSearchMatches("   ","Loa full 1")
+   &&captureSearchMatches("LOA","Loa full 1")
+   &&captureSearchMatches("sub","Sub 1")
+   &&!captureSearchMatches("treble","Loa full 1"));
+  check("hàng 26 Capture Default Tab Session Data id tab",
+   defaultTabSessionLabel()
+     ==juce::String::fromUTF8("Default Tab\nSession Data")
+   &&defaultTabId()==1
+   &&tabIndexFromId(1,3,1)==0&&tabIndexFromId(3,3,1)==2
+   &&tabIndexFromId(1,3,0)==-1&&tabIndexFromId(0,3,1)==-1
+   &&tabIndexFromId(9,3,1)==-1);}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
