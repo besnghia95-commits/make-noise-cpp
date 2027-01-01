@@ -6040,42 +6040,52 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     if(auto*b=dynamic_cast<juce::TextButton*>(aw.getChildComponent(i)))
      if(b->getButtonText()==text){b->triggerClick();return true;}
    return false;};
-  {mn::CaptureStore store;int result=-99;
-   juce::AlertWindow aw(juce::String::fromUTF8("Đặt tên Capture"),
+  {auto store=std::make_shared<mn::CaptureStore>();
+   auto result=std::make_shared<int>(-99);
+   auto aw=std::make_shared<juce::AlertWindow>(
+    juce::String::fromUTF8("Đặt tên Capture"),
     juce::String::fromUTF8("Tên trace:"),juce::AlertWindow::NoIcon);
-   aw.addTextEditor("capName","CI313 Luu");
-   aw.addButton(juce::String::fromUTF8("Lưu"),1,
+   aw->addTextEditor("capName","CI313 Luu");
+   aw->addButton(juce::String::fromUTF8("Lưu"),1,
     juce::KeyPress(juce::KeyPress::returnKey));
-   aw.addButton(juce::String::fromUTF8("Hủy"),0,
+   aw->addButton(juce::String::fromUTF8("Hủy"),0,
     juce::KeyPress(juce::KeyPress::escapeKey));
-   aw.enterModalState(true,juce::ModalCallbackFunction::create(
-    [&](int r){result=r;
+   aw->enterModalState(true,juce::ModalCallbackFunction::create(
+    [store,result,aw](int r){*result=r;
      if(captureNameDialogSaves(r)){mn::TFFrame fr;fr.valid=true;
       fr.centerHz={1000};fr.magDb={0};fr.phaseDeg={0};fr.coherence={90};
-      store.addToHistory(fr,aw.getTextEditorContents("capName"),
+      store->addToHistory(fr,aw->getTextEditorContents("capName"),
        mn::CaptureStore::kindTF);}}),false);
-   bool clicked=clickAlert313(aw,juce::String::fromUTF8("Lưu"));
+   bool clicked=clickAlert313(*aw,juce::String::fromUTF8("Lưu"));
+   for(int i=0;i<200&&*result==-99;++i)
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
    check("hàng 1 CI313 AlertWindow Lưu thật tăng capture",
-    clicked&&result==1&&store.history.size()==1
-    &&store.histMeta[0]=="CI313 Luu");}
-  {mn::CaptureStore store;int result=-99;
-   bool fresh=true,frozen=true;mn::TFFrame accum;accum.valid=true;
-   accum.centerHz={1000};
-   juce::AlertWindow aw(juce::String::fromUTF8("Đặt tên Capture"),
+    clicked&&*result==1&&store->history.size()==1
+    &&store->histMeta[0]=="CI313 Luu");}
+  {auto store=std::make_shared<mn::CaptureStore>();
+   auto result=std::make_shared<int>(-99);
+   auto fresh=std::make_shared<bool>(true);
+   auto frozen=std::make_shared<bool>(true);
+   auto accum=std::make_shared<mn::TFFrame>();
+   accum->valid=true;accum->centerHz={1000};
+   auto aw=std::make_shared<juce::AlertWindow>(
+    juce::String::fromUTF8("Đặt tên Capture"),
     juce::String::fromUTF8("Tên trace:"),juce::AlertWindow::NoIcon);
-   aw.addTextEditor("capName","CI313 Huy");
-   aw.addButton(juce::String::fromUTF8("Lưu"),1,
+   aw->addTextEditor("capName","CI313 Huy");
+   aw->addButton(juce::String::fromUTF8("Lưu"),1,
     juce::KeyPress(juce::KeyPress::returnKey));
-   aw.addButton(juce::String::fromUTF8("Hủy"),0,
+   aw->addButton(juce::String::fromUTF8("Hủy"),0,
     juce::KeyPress(juce::KeyPress::escapeKey));
-   aw.enterModalState(true,juce::ModalCallbackFunction::create(
-    [&](int r){result=r;
-     if(!captureNameDialogSaves(r))sweepNameCancel(fresh,accum,frozen);}),
-    false);
-   bool clicked=clickAlert313(aw,juce::String::fromUTF8("Hủy"));
+   aw->enterModalState(true,juce::ModalCallbackFunction::create(
+    [result,fresh,frozen,accum,aw](int r){*result=r;
+     if(!captureNameDialogSaves(r))
+      sweepNameCancel(*fresh,*accum,*frozen);}),false);
+   bool clicked=clickAlert313(*aw,juce::String::fromUTF8("Hủy"));
+   for(int i=0;i<200&&*result==-99;++i)
+    juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
    check("hàng 2 CI313 AlertWindow Hủy thật không lưu",
-    clicked&&result==0&&store.history.empty()
-    &&!fresh&&!frozen&&accum.centerHz.empty());}
+    clicked&&*result==0&&store->history.empty()
+    &&!*fresh&&!*frozen&&accum->centerHz.empty());}
   dir313.deleteRecursively();}
 }
 }
