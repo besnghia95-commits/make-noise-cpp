@@ -6,6 +6,7 @@
 #include "Stage8.h"
 #include "Stage9.h"
 #include <numeric>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <memory>
@@ -184,6 +185,66 @@ static juce::String autoPhaseBlockedText(double confidencePct,bool copy){
  return U("Chặn áp ảo delay tối ưu: độ tin cậy Coherence chỉ ")
   +juce::String(shown,0)
   +U("% (cần ≥35%). Delay yếu không chốt/Copy/áp ảo; đo lại gần hơn/ít ồn hơn hoặc chọn dải khác.");}
+
+// SubMap/Manage Config/Giao Thoa dung chung production va selftest
+// (hang 74/75/77/79/80/82/84). Dau phay thap phan Viet duoc doc
+// nhu dau cham; bien kep giu nguyen x/y +-30, z 0-12, delay 0-40,
+// gain -12..+6. Ngoai vung ke ca NaN duoc dem de bao, khong kep
+// im lang.
+static double subMapParseNum(const juce::String&text){
+ return text.trim().replaceCharacter(',','.').getDoubleValue();}
+static double subMapFieldClamp(double lo,double hi,double v){
+ return clampFinite(lo,hi,v);}
+static bool subMapFieldOut(double v,double lo,double hi){
+ return !std::isfinite(v)||v<lo||v>hi;}
+static bool subMapDragHit(double distancePx){
+ return std::isfinite(distancePx)&&distancePx<14.0;}
+static void subMapDragPos(double px,double py,double width,double height,
+                          double y1,double&x,double&y){
+ if(!(width>0)||!(height>0)||!std::isfinite(px)||!std::isfinite(py)
+    ||!std::isfinite(y1)){x=0;y=-12.0;return;}
+ x=juce::jlimit(-15.0,15.0,-15.0+30.0*px/width);
+ y=juce::jlimit(-12.0,y1,-12.0+(y1+12.0)*(height-py)/height);}
+// Manage Config apply: du 6 nhom object moi qua cong truoc khi
+// validate sau va dong thiet bi.
+static bool configSnapshotGroupsOk(const juce::var&snap){
+ return snap.getProperty("device",juce::var()).isObject()
+  &&snap.getProperty("engines",juce::var()).isObject()
+  &&snap.getProperty("tabs",juce::var()).isObject()
+  &&snap.getProperty("ui",juce::var()).isObject()
+  &&snap.getProperty("generator",juce::var()).isObject()
+  &&snap.getProperty("spl",juce::var()).isObject();}
+// Manage Config restore: 0 loi giu nguyen, 1 apply snapshot (ke ca
+// o cuu tu file corrupt), 2 legacy mode/TF, 3 o trong.
+static int configRestoreAction(bool restored,bool corrupt,
+                               bool snapObject,bool configValid){
+ if(!restored&&!(corrupt&&snapObject))return 0;
+ if(snapObject)return 1;
+ if(configValid)return 2;
+ return 3;}
+// Giao Thoa chon Full/Sub: 0 thieu/ngoai danh sach, 1 trung mot
+// trace, 2 du hai trace khac nhau.
+static int giaoThoaPickAction(int fullId,int subId,int count){
+ int f=autoPhaseTraceIndex(fullId,count);
+ int b=autoPhaseTraceIndex(subId,count);
+ if(f<0||b<0)return 0;
+ return f==b?1:2;}
+// RMS Giao Thoa 50-250Hz quanh trung binh co trong so; loai Hz
+// ngoai dai, tong NaN/inf va trong so khong duong/khong huu han.
+struct GiaoThoaRms50250{double rmsDb=0;int cnt=0;};
+static GiaoThoaRms50250 giaoThoaRms50250(
+    const std::vector<std::array<double,3>>&points){
+ GiaoThoaRms50250 r;double sum=0,sum2=0,wsum=0;
+ for(auto&pt:points){
+  double hz=pt[0],tot=pt[1],w=pt[2];
+  if(!std::isfinite(hz)||hz<50.0||hz>250.0
+     ||!std::isfinite(tot)||!std::isfinite(w)||w<=0)continue;
+  sum+=w*tot;sum2+=w*tot*tot;wsum+=w;++r.cnt;}
+ if(wsum>0){
+  double mean=sum/wsum;
+  r.rmsDb=std::sqrt(std::max(0.0,sum2/wsum-mean*mean));}
+ return r;}
+
 // Thong ke vung chon dung chung TF/Spectrum va selftest. Mag TB
 // theo cong suat, Flat/House RMS quanh Mag TB, slope hoi quy log2,
 // dinh bang nhau giu Hz dau tien cho ca peakHz va pkIx tinh Q.
@@ -951,7 +1012,7 @@ struct SubMapCanvas final:juce::Component{
   double x0=-15,x1=15,y0=-12,y1=cfg->audDist+cfg->audDepth+5;
   for(size_t i=0;i<cfg->subs.size();++i){
    auto pt=toPx(cfg->subs[i].x,cfg->subs[i].y,x0,x1,y0,y1);
-   if(pt.getDistanceFrom(e.position)<14)dragIdx=(int)i;}}
+   if(subMapDragHit(pt.getDistanceFrom(e.position)))dragIdx=(int)i;}}
  void mouseDrag(const juce::MouseEvent& e)override{
   if(!cfg)return;
   if(mode==2){yaw+=e.getDistanceFromDragStartX()*0.0002;
@@ -960,10 +1021,9 @@ struct SubMapCanvas final:juce::Component{
   if(mode!=0||dragIdx<0||dragIdx>=(int)cfg->subs.size())return;
   auto a=getLocalBounds().toFloat();
   double y1=cfg->audDist+cfg->audDepth+5;
-  cfg->subs[(size_t)dragIdx].x=juce::jlimit(-15.0,15.0,
-   -15.0+30.0*(e.position.x-a.getX())/a.getWidth());
-  cfg->subs[(size_t)dragIdx].y=juce::jlimit(-12.0,y1,
-   -12.0+(y1+12.0)*(a.getBottom()-e.position.y)/a.getHeight());
+  subMapDragPos(e.position.x-a.getX(),e.position.y-a.getY(),
+   a.getWidth(),a.getHeight(),y1,
+   cfg->subs[(size_t)dragIdx].x,cfg->subs[(size_t)dragIdx].y);
   cfg->layout=4;repaint();if(onDragged)onDragged();}
  void mouseWheelMove(const juce::MouseEvent&,
                      const juce::MouseWheelDetails& w)override{
@@ -976,6 +1036,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
  mn::PresetFileState* presetState=nullptr;
  std::function<bool()> deviceOkFn;
  bool hasA=false; mn::SubMapMetrics metricsA; juce::String nameA;
+ int subMapClampedFields=0;
  SubMapCanvas canvas;
  juce::ComboBox countBox,layoutBox,objectiveBox;
  juce::TextEditor spacingEd,freqEd,tempEd,audWEd,audDEd,audDistEd;
@@ -995,7 +1056,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   auto U=[](const char*s){return juce::String::fromUTF8(s);};
   mn::applySubLayout(cfg,2,juce::jlimit(2,8,initialCount),1.0);
   canvas.cfg=&cfg;addAndMakeVisible(canvas);
-  canvas.onDragged=[this]{layoutBox.setSelectedId(5,juce::dontSendNotification);refreshRows();refreshInfo();};
+  canvas.onDragged=[this]{subMapClampedFields=0;layoutBox.setSelectedId(5,juce::dontSendNotification);refreshRows();refreshInfo();};
   for(int n=2;n<=8;++n)countBox.addItem(juce::String(n)+U(" sub/chồng"),n);
   countBox.setSelectedId((int)cfg.subs.size(),juce::dontSendNotification);
   layoutBox.addItemList({U("End-Fired"),"Cardioid",U("Ngang"),U("Chồng"),U("Tự do (kéo)")},1);
@@ -1059,7 +1120,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
    for(int i=0;i<8;++i){numLabel(topHead[i],U(th[i]));
     topHead[i].setFont(juce::FontOptions("Segoe UI",12.0f,juce::Font::bold));
     topHead[i].setMinimumHorizontalScale(0.55f);addAndMakeVisible(topHead[i]);}}
-  layoutBtn.onClick=[this]{readGlobals();int lay=selId(layoutBox,1,5,1)-1;
+  layoutBtn.onClick=[this]{subMapClampedFields=0;readGlobals();int lay=selId(layoutBox,1,5,1)-1;
    mn::applySubLayout(cfg,lay,lay==4?(int)cfg.subs.size():selId(countBox,2,8,2)*(lrTgl.getToggleState()?2:1),
                       clampFinite(0.2,5.0,spacingEd.getText().getDoubleValue()));
    refreshRows();refreshInfo();resized();canvas.repaint();};
@@ -1104,7 +1165,7 @@ struct SubMapDialog final:juce::Component,juce::Timer{
     f.getParentDirectory().getFullPathName(),
     f.getFullPathName(),false,deviceOk); // loi: giu duong dan cu
    if(loadOk){
-    cfg=loaded;{int n=(int)cfg.subs.size();bool lr=n>8;lrTgl.setToggleState(lr,juce::dontSendNotification);
+    subMapClampedFields=0;cfg=loaded;{int n=(int)cfg.subs.size();bool lr=n>8;lrTgl.setToggleState(lr,juce::dontSendNotification);
      countBox.setSelectedId(lr?(n+1)/2:n,juce::dontSendNotification);}
     layoutBox.setSelectedId((cfg.subs.size()>8&&cfg.subs.size()%2==1)?5:cfg.layout+1,juce::dontSendNotification);
     refreshRows();refreshInfo();canvas.repaint();}
@@ -1137,18 +1198,22 @@ struct SubMapDialog final:juce::Component,juce::Timer{
   cfg.wallOn=wallTgl.getToggleState();
   cfg.wallDist=clampFinite(0.5,10.0,wallDistEd.getText().getDoubleValue());}
  void applyEditors(){
-  readGlobals();
+  readGlobals();subMapClampedFields=0;
+  auto field=[this](juce::TextEditor&ed,double lo,double hi){
+   double v=subMapParseNum(ed.getText());
+   if(subMapFieldOut(v,lo,hi))++subMapClampedFields;
+   return subMapFieldClamp(lo,hi,v);};
   for(size_t i=0;i<cfg.subs.size()&&i<16;++i){auto&s=cfg.subs[i];
-   s.x=clampFinite(-30.0,30.0,xEd[i].getText().getDoubleValue());
-   s.y=clampFinite(-30.0,30.0,yEd[i].getText().getDoubleValue());
-   s.z=clampFinite(0.0,12.0,zEd[i].getText().getDoubleValue());
-   s.delayMs=clampFinite(0.0,40.0,delayEd[i].getText().getDoubleValue());
-   s.gainDb=clampFinite(-12.0,6.0,gainEd[i].getText().getDoubleValue());
+   s.x=field(xEd[i],-30.0,30.0);
+   s.y=field(yEd[i],-30.0,30.0);
+   s.z=field(zEd[i],0.0,12.0);
+   s.delayMs=field(delayEd[i],0.0,40.0);
+   s.gainDb=field(gainEd[i],-12.0,6.0);
    s.polarity=polTgl[i].getToggleState()?-1:1;
    s.stack=stackTgl[i].getToggleState()?1:0;}
   for(int i=0;i<2;++i){
-   cfg.stack[i].delayMs=clampFinite(0.0,40.0,stackDelayEd[i].getText().getDoubleValue());
-   cfg.stack[i].gainDb=clampFinite(-12.0,6.0,stackGainEd[i].getText().getDoubleValue());
+   cfg.stack[i].delayMs=field(stackDelayEd[i],0.0,40.0);
+   cfg.stack[i].gainDb=field(stackGainEd[i],-12.0,6.0);
    cfg.stack[i].polarity=stackPolTgl[i].getToggleState()?-1:1;}
   metrics=mn::subAudienceMetrics(cfg);}
  void updateTotalLab(){int lay=selId(layoutBox,1,5,1)-1;int ap=lay==4?(int)cfg.subs.size():selId(countBox,2,8,2)*(lrTgl.getToggleState()?2:1);
@@ -1206,6 +1271,9 @@ struct SubMapDialog final:juce::Component,juce::Timer{
      +juce::String(metricsA.stdDb,2)+"->"+juce::String(metrics.stdDb,2)
      +juce::String::fromUTF8("dB | sau ")+juce::String(metricsA.rearDb,1)
      +"->"+juce::String(metrics.rearDb,1)+"dB\n";
+  if(subMapClampedFields>0)
+   s+=juce::String::fromUTF8("Đã kẹp ")+juce::String(subMapClampedFields)
+    +juce::String::fromUTF8(" ô ngoài vùng về khoảng hợp lệ: x/y ±30m, z 0–12m, delay 0–40ms, gain −12..+6dB.\n");
   s+=juce::String::fromUTF8(
    "Đảo=cực ngược, Stack R=phải (không tick=L). Mô hình điểm nguồn; nhập tay DSP rồi kiểm chứng TF.");
   info.setText(s,juce::dontSendNotification);
@@ -2230,6 +2298,16 @@ struct GiaoThoaDialog final:juce::Component{
   // cuc tinh/dai/vet nguoi dung dang co), khac Bo ap dung ao ve 0.
   if(!virtualApplied){restorePoint=captureState();hasRestorePoint=true;}
   applyBoxes();readCfg();
+  if(giaoThoaPickAction(fullBox.getSelectedId(),subBox.getSelectedId(),
+                        (int)traces.size())==1){
+   session=mn::AlignSessionResult{};
+   session.error=juce::String::fromUTF8(
+    "Full và Sub đang chọn trùng một trace");
+   info.setText(session.error+juce::String::fromUTF8(
+    " — chọn hai trace khác nhau cho Full/Sub rồi phân tích lại."),
+    juce::dontSendNotification);
+   graph.r=nullptr;graph.smart=nullptr;hasSmart=false;smartApplied=0;
+   graph.repaint();rememberState();return;}
   std::vector<mn::AlignPosition> all(positions,positions+4);
   session=mn::analyzeAlignSession(all,cfg);
   if(!session.valid){
@@ -2379,7 +2457,7 @@ struct GiaoThoaDialog final:juce::Component{
      double delayMs=opts.empty()?0:opts[0].delayMs;
      int speaker=opts.empty()?1:opts[0].speaker;
      bool flip=!opts.empty()&&opts[0].flip;
-     double sum=0,sum2=0,wsum=0;int cnt=0;
+     std::vector<std::array<double,3>> rmsPoints;
      bool firstSet=true;
      for(auto&rows:datasets){for(auto&r:rows){
       auto hf=mn::xoverFilterResponse(r.f,mFcTop,mTop,true);
@@ -2391,9 +2469,8 @@ struct GiaoThoaDialog final:juce::Component{
       double dph=(r.topPhase-ch.second+hf.second)-(r.subPhase-cl.second+lf.second)
        +(speaker==0?-360.0*r.f*delayMs/1000.0:360.0*r.f*delayMs/1000.0)+(flip?180.0:0.0);
       double amp2=std::max(1e-24,a1*a1+a2*a2+2.0*a1*a2*std::cos(dph*3.141592653589793/180.0));
-      double tot=10.0*std::log10(amp2);if(firstSet){graph.manHz.push_back(r.f);graph.manDb.push_back(tot);}if(r.f<50||r.f>250)continue;double w=std::max(0.02,std::min(r.topCoh,r.subCoh)/100.0);sum+=w*tot;sum2+=w*tot*tot;wsum+=w;cnt++;}firstSet=false;}
-     double mean=wsum>0?sum/wsum:0;
-     double rms=wsum>0?std::sqrt(std::max(0.0,sum2/wsum-mean*mean)):0;
+      double tot=10.0*std::log10(amp2);if(firstSet){graph.manHz.push_back(r.f);graph.manDb.push_back(tot);}double w=std::max(0.02,std::min(r.topCoh,r.subCoh)/100.0);rmsPoints.push_back({r.f,tot,w});}firstSet=false;}
+     double rms=giaoThoaRms50250(rmsPoints).rmsDb;
      mt+=juce::String::fromUTF8("\nChỉnh tay X-over mô phỏng thật: Full HPF mã ")+juce::String(mTop)
       +" Fc "+juce::String(mFcTop,0)+juce::String::fromUTF8("Hz / Sub LPF mã ")
       +juce::String(mSub)+" Fc "+juce::String(mFcSub,0)
@@ -5337,6 +5414,56 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&blockedCopy73.contains("20%")&&blockedCopy73.contains("35%")
    &&blockedCopy73.contains(juce::String::fromUTF8("Chặn Copy"))
    &&!autoPhaseApplyAllowed(true,20.0));}
+
+ { // Hang 74/75/77: SubMap nhap/drag/ngoai vung.
+  check("hàng 74 SubMap nhập vị trí dấu phẩy và kẹp biên",
+   subMapParseNum("1,5")==1.5&&subMapParseNum("-2,25")==-2.25
+   &&subMapFieldClamp(-30,30,99)==30
+   &&subMapFieldClamp(-30,30,-99)==-30
+   &&subMapFieldClamp(0,12,-1)==0&&subMapFieldClamp(0,12,99)==12
+   &&subMapFieldClamp(0,40,-5)==0
+   &&subMapFieldClamp(-12,6,99)==6);
+  double dragX=0,dragY=0;
+  subMapDragPos(150,100,300,200,25,dragX,dragY);
+  bool drag75=dragX==0&&dragY==6.5;
+  subMapDragPos(0,200,300,200,25,dragX,dragY);
+  drag75=drag75&&dragX==-15&&dragY==-12;
+  subMapDragPos(300,0,300,200,25,dragX,dragY);
+  drag75=drag75&&dragX==15&&dragY==25
+   &&subMapDragHit(13.9)&&!subMapDragHit(14.0);
+  check("hàng 75 SubMap kéo loa tâm góc bắt 14px",drag75);
+  check("hàng 77 SubMap lỗi ngoài vùng kể cả NaN",
+   subMapFieldOut(30.1,-30,30)&&!subMapFieldOut(30.0,-30,30)
+   &&subMapFieldOut(-0.1,0,12)&&subMapFieldOut(40.1,0,40)
+   &&subMapFieldOut(-12.1,-12,6)
+   &&subMapFieldOut(std::numeric_limits<double>::quiet_NaN(),-30,30)
+   &&!subMapFieldOut(6.0,-12,6));
+  // Hang 79/80: Manage Config apply/restore.
+  auto* snapObj79=new juce::DynamicObject();
+  juce::var snap79(snapObj79);
+  bool groups79=!configSnapshotGroupsOk(juce::var())
+   &&!configSnapshotGroupsOk(snap79);
+  for(auto*k:{"device","engines","tabs","ui","generator"})
+   snapObj79->setProperty(k,juce::var(new juce::DynamicObject()));
+  groups79=groups79&&!configSnapshotGroupsOk(snap79);
+  snapObj79->setProperty("spl",juce::var(new juce::DynamicObject()));
+  check("hàng 79 Manage Config apply đủ 6 nhóm",
+   groups79&&configSnapshotGroupsOk(snap79));
+  check("hàng 80 Manage Config restore lỗi cứu legacy trống",
+   configRestoreAction(false,false,false,false)==0
+   &&configRestoreAction(false,true,true,false)==1
+   &&configRestoreAction(true,false,true,false)==1
+   &&configRestoreAction(true,false,false,true)==2
+   &&configRestoreAction(true,false,false,false)==3);
+  // Hang 82/84: Giao Thoa chon trace va RMS 50-250.
+  check("hàng 82 Giao Thoa chọn Sub Full chặn trùng",
+   giaoThoaPickAction(1,3,3)==0&&giaoThoaPickAction(2,2,3)==1
+   &&giaoThoaPickAction(2,3,3)==2&&giaoThoaPickAction(2,9,3)==0);
+  auto rms84=giaoThoaRms50250({{40,100,1},{251,100,1},{100,0,1},
+   {125,2,1},{250,2,1},
+   {100,std::numeric_limits<double>::quiet_NaN(),1}});
+  check("hàng 84 Giao Thoa RMS 50 250 loại NaN ngoài dải",
+   rms84.cnt==3&&std::abs(rms84.rmsDb-0.9428090416)<1e-9);}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -5791,8 +5918,7 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
  auto ui=snap.getProperty("ui",juce::var());
  auto gen=snap.getProperty("generator",juce::var());
  auto spl=snap.getProperty("spl",juce::var());
- if(!dev.isObject()||!eng.isObject()||!tb.isObject()||!ui.isObject()
-    ||!gen.isObject()||!spl.isObject()){note=U("Snapshot thiếu nhóm dữ liệu, không nạp");return false;}
+ if(!configSnapshotGroupsOk(snap)){note=U("Snapshot thiếu nhóm dữ liệu, không nạp");return false;}
  // Validate chat truoc khi dong thiet bi: snapshot hong thi giu nguyen
  // trang thai dang chay, khong dung/doi nua voi.
  {auto root=mn::ConfigSnapshotStore::emptyRoot();
@@ -6125,11 +6251,13 @@ void MainComponent::showManageConfigurations(){
      store.file().getParentDirectory().getFullPathName(),
      store.file().getFileName());
     const bool restored=configSession.restore(store,configPath);
-    if(!restored&&!(d.corrupt&&snap.isObject())){
+    const int restoreAction=configRestoreAction(
+     restored,d.corrupt,snap.isObject(),configValid[i]);
+    if(restoreAction==0){
      result.setText(U("configs.json lỗi: ")+d.error
       +U(" — giữ nguyên cấu hình hiện tại, không nạp"),
       juce::dontSendNotification);return;}
-    if(snap.isObject()){juce::String note;
+    if(restoreAction==1){juce::String note;
      if(applyConfigSnapshot(snap,note)){
       if(!restored){configSession.current=d.root;
        configSession.path=configPath;} // o cuu: ghi nhan dang dung
@@ -6138,7 +6266,7 @@ void MainComponent::showManageConfigurations(){
       result.setText(U("Đã nạp ")+configNames[i]+U(": ")+note+(settingsOk?juce::String():U(" — không lưu được settings"))
        +(d.corrupt?U(" — ")+d.error:juce::String()),juce::dontSendNotification);}
      else result.setText(note.isNotEmpty()?note:U("Không nạp được snapshot"),juce::dontSendNotification);}
-    else if(configValid[i]){tfView=configTf[i];setMode(configMode[i]);resized();repaint();bool settingsOk=saveSettings();
+    else if(restoreAction==2){tfView=configTf[i];setMode(configMode[i]);resized();repaint();bool settingsOk=saveSettings();
      result.setText(U("Đã nạp bản cũ (chỉ mode/TF), lưu snapshot để đủ toàn bộ")+(settingsOk?juce::String():U(" — không lưu được settings")),juce::dontSendNotification);}
     else result.setText(U("Ô cấu hình trống"),juce::dontSendNotification);}});}
 static void launchSuiteConfig(juce::Component*parent,const juce::String&title,
