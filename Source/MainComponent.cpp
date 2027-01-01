@@ -373,6 +373,40 @@ static bool parsePeqStrict(const juce::String&in,double lo,double hi,double&v){
  if(dots>1||digits==0)return false;
  v=t.getDoubleValue();
  return std::isfinite(v)&&v>=lo&&v<=hi;}
+
+// Smart Sum/Auto PEQ/X-over dung chung production va selftest
+// (hang 86/89/90/92/93/94/95). Giu nguyen nguong/cong thuc/nhan.
+static int smartSumUsablePositions(const std::vector<int>&full,
+                                   const std::vector<int>&sub){
+ int n=0;size_t m=std::min(full.size(),sub.size());
+ for(size_t i=0;i<m;++i)if(full[i]&&sub[i])++n;
+ return n;}
+static int smartSumApplyAction(bool reliable,bool invert){
+ return reliable?(invert?2:1):0;}
+static int smartSumRestoreAction(bool hasRestorePoint){
+ return hasRestorePoint?1:0;}
+static int autoPeqTargetFromId(int id){
+ return id>=1&&id<=4?id-1:0;}
+// Sua tay PEQ: 0 dung, 1 Hz sai, 2 gain sai, 3 Q sai; parse strict
+// dau phay, khong kep im lang.
+static int peqManualEditCode(const juce::String&hzText,
+                             const juce::String&gainText,
+                             const juce::String&qText,
+                             double&hz,double&gain,double&q){
+ if(!parsePeqStrict(hzText,40.0,16000.0,hz))return 1;
+ if(!parsePeqStrict(gainText,-15.0,15.0,gain))return 2;
+ if(!parsePeqStrict(qText,0.4,10.0,q))return 3;
+ return 0;}
+struct PeqExportChoice{const char*name;const char*ext;};
+static PeqExportChoice peqExportChoice(bool csv){
+ return csv?PeqExportChoice{"auto-peq.csv",".csv"}
+           :PeqExportChoice{"auto-peq.txt",".txt"};}
+static int peqTargetIdAfterLoad(int currentId,bool loadedOk){
+ return loadedOk?4:currentId;}
+static bool xover3SubReady(int subIdx,int midIdx,int topIdx){
+ return subIdx>=0&&subIdx!=midIdx&&subIdx!=topIdx;}
+static bool xover3FullReady(int topIdx,int subIdx,int midIdx){
+ return topIdx>=0&&topIdx!=subIdx&&topIdx!=midIdx;}
 // Canh bao theo loadStatus THAT cua lan nap gan nhat: partial/corrupt
 // bao ro, missing/ok xoa canh bao. Dung chung luc mo app va sau moi
 // lan luu thanh cong (nap lai file roi moi dat/xoa, khong xoa mu).
@@ -648,12 +682,13 @@ struct AutoPeqDialog final:juce::Component{
      juce::String err;
      if(mn::parseCurveCsv(f.loadFileAsString(),safe->targetCurve,err)){
       safe->targetCurveName=f.getFileName();
-      safe->targetBox.setSelectedId(4,juce::dontSendNotification);
+      safe->targetBox.setSelectedId(peqTargetIdAfterLoad(safe->targetBox.getSelectedId(),true),juce::dontSendNotification);
       safe->info.setText(juce::String::fromUTF8("Đã nạp Target CSV ")
        +safe->targetCurveName+" ("+juce::String((int)safe->targetCurve.size())
        +juce::String::fromUTF8(" điểm). Bấm Tính Auto PEQ."),
        juce::dontSendNotification);safe->resized();}
-     else{safe->info.setText(juce::String::fromUTF8("Target CSV lỗi: ")+err,
+     else{safe->targetBox.setSelectedId(peqTargetIdAfterLoad(safe->targetBox.getSelectedId(),false),juce::dontSendNotification);
+      safe->info.setText(juce::String::fromUTF8("Target CSV lỗi: ")+err,
       juce::dontSendNotification);safe->resized();}});};
   targetBox.setSelectedId(1,juce::dontSendNotification);addAndMakeVisible(targetBox);
   for(int i=1;i<=8;++i)maxPointsBox.addItem(U("Tối đa ")+juce::String(i)+U(" điểm PEQ"),i);
@@ -703,7 +738,7 @@ struct AutoPeqDialog final:juce::Component{
      +chosen[i].name+juce::String::fromUTF8(" — đổi tên một trace hoặc bỏ tick một trong hai rồi tính lại");
     refresh();graph.repaint();return;}
   int maxPoints=selId(maxPointsBox,1,8,8);
-  targetType=selId(targetBox,1,4,1)-1;
+  targetType=autoPeqTargetFromId(selId(targetBox,1,4,1));
   if(targetType==2){ // House tuy bien: parse strict nhu PEQ (M2),
    // sai mot o thi khong tinh, xoa result cu de khong xuat ban cu,
    // bao dung o/khoang, khong kep im lang, chu/rong khong thanh 0/25.
@@ -793,7 +828,7 @@ struct AutoPeqDialog final:juce::Component{
    info.setText(result.error.isNotEmpty()?result.error
     :juce::String::fromUTF8("Chưa tính Auto PEQ: bấm Tính Auto PEQ trước"),
     juce::dontSendNotification);return false;}
-  if(selId(targetBox,1,4,1)-1!=targetType){ // doi target sau tinh: stale
+  if(autoPeqTargetFromId(selId(targetBox,1,4,1))!=targetType){ // doi target sau tinh: stale
    info.setText(juce::String::fromUTF8(
     "Target đã đổi sau lần tính: bấm Tính Auto PEQ lại trước khi áp dụng/xuất"),
     juce::dontSendNotification);return false;}
@@ -830,9 +865,11 @@ struct AutoPeqDialog final:juce::Component{
      +juce::String::fromUTF8(" nhập sai hoặc ngoài khoảng ")
      +juce::String::fromUTF8(range)
      +juce::String::fromUTF8(", chưa áp dụng điểm nào"),juce::dontSendNotification);};
-   if(!parsePeqStrict(hzEd[i].getText(),40.0,16000.0,p.hz)){bad("Hz","40-16000 Hz");return false;}
-   if(!parsePeqStrict(gainEd[i].getText(),-15.0,15.0,p.gainDb)){bad("gain","-15..+15 dB");return false;}
-   if(!parsePeqStrict(qEd[i].getText(),0.4,10.0,p.q)){bad("Q","0,4-10");return false;}}
+   int editCode=peqManualEditCode(hzEd[i].getText(),gainEd[i].getText(),
+                                  qEd[i].getText(),p.hz,p.gainDb,p.q);
+   if(editCode==1){bad("Hz","40-16000 Hz");return false;}
+   if(editCode==2){bad("gain","-15..+15 dB");return false;}
+   if(editCode==3){bad("Q","0,4-10");return false;}}
   juce::String perr;
   if(!mn::peqPointsValid(pts,&perr)){
    info.setText(perr+juce::String::fromUTF8(", chưa áp dụng điểm nào"),
@@ -850,7 +887,8 @@ struct AutoPeqDialog final:juce::Component{
   if(!applyEdits())return; // sua sai/invalid: khong xuat ban cu
   auto txt=csv?mn::peqExportCsv(result):mn::peqExportText(result);
   juce::SystemClipboard::copyTextToClipboard(txt);
-  launchSaveText(exportChooser,csv?"auto-peq.csv":"auto-peq.txt",csv?".csv":".txt",txt,info,juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP."));
+  auto choice=peqExportChoice(csv);
+  launchSaveText(exportChooser,choice.name,choice.ext,txt,info,juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP."));
  }
  void resized()override{
   // Chan keo nho duoi muc hop ly (M4); man hinh/DPI ep nho hon thi
@@ -1816,7 +1854,7 @@ struct GiaoThoaDialog final:juce::Component{
   clearVirtualBtn.onClick=[this]{smartApplied=0;virtualApplied=false;hasRestorePoint=false;setVirtual(0.0,false,true);};
   restoreBtn.onClick=[this]{
    auto U=[](const char*t){return juce::String::fromUTF8(t);};
-   if(!hasRestorePoint){
+   if(smartSumRestoreAction(hasRestorePoint)==0){
     info.setText(U("Restore: chưa có điểm khôi phục. Bấm Phân tích hoặc Áp delay tối ưu trước; Bỏ áp dụng ảo là về 0/không đảo."),
       juce::dontSendNotification);return;}
    pushUndo();applyState(restorePoint);
@@ -2125,7 +2163,11 @@ struct GiaoThoaDialog final:juce::Component{
   smart=mn::analyzeSmartSum(all,cfg,delaySlider.getValue(),
                             invertTgl.getToggleState());
   hasSmart=true; // da phan tich ke ca khi A/B bi chan, de the/bao cao noi ro
-  if(!mn::smartSumReliable(smart))smartApplied=0;
+  std::vector<int> fullFlags,subFlags;
+  for(auto&pos:all){fullFlags.push_back(pos.hasFull?1:0);
+   subFlags.push_back(pos.hasSub?1:0);}
+  if(smartSumUsablePositions(fullFlags,subFlags)==0
+     ||!mn::smartSumReliable(smart))smartApplied=0;
   graph.smart=smart.valid&&!smart.gridHz.empty()?&smart:nullptr;
   if(announce){
    auto U=[](const char*t){return juce::String::fromUTF8(t);};
@@ -2161,7 +2203,7 @@ struct GiaoThoaDialog final:juce::Component{
  void applySmart(bool invert){
   auto U=[](const char*t){return juce::String::fromUTF8(t);};
   if(!hasSmart)runSmartSum(false);
-  if(!mn::smartSumReliable(smart)){
+  if(smartSumApplyAction(mn::smartSumReliable(smart),invert)==0){
    info.setText(U("Chặn áp ảo Smart Sum, không có phương án A/B: ")
      +(smart.error.isNotEmpty()?smart.error+U(" "):juce::String())
      +U("Coherence trung bình ")
@@ -2172,7 +2214,7 @@ struct GiaoThoaDialog final:juce::Component{
   if(!virtualApplied){restorePoint=captureState();hasRestorePoint=true;}
   virtualApplied=true;
   auto& c=invert?smart.invertSub:smart.keepPolarity;
-  smartApplied=invert?2:1;
+  smartApplied=smartSumApplyAction(true,invert);
   committedDelayMs=c.addedDelaySubMs;committedInvert=c.invertSub;
   hasCommitted=true;
   setVirtual(c.addedDelaySubMs,c.invertSub,true);
@@ -2350,7 +2392,11 @@ struct GiaoThoaDialog final:juce::Component{
     if(!tSub||!tMid||!tTop){
      t=juce::String::fromUTF8("X-over 3-way: chọn đủ 3 trace Sub/Mid/Treble ở 3 ô.");
      last3Text=t;return t;}
-    if(tSub==tMid||tSub==tTop||tMid==tTop){
+    int subIdx3=autoPhaseTraceIndex(sub3Box.getSelectedId(),(int)traces.size());
+    int midIdx3=autoPhaseTraceIndex(mid3Box.getSelectedId(),(int)traces.size());
+    int topIdx3=autoPhaseTraceIndex(top3Box.getSelectedId(),(int)traces.size());
+    if(!xover3SubReady(subIdx3,midIdx3,topIdx3)
+       ||!xover3FullReady(topIdx3,subIdx3,midIdx3)){
      t=juce::String::fromUTF8("X-over 3-way: 3 vai phải là 3 trace khác nhau, đang chọn trùng.");
      last3Text=t;return t;}
     {
@@ -2406,6 +2452,13 @@ struct GiaoThoaDialog final:juce::Component{
  }
  void runXover(){
   applyBoxes();readCfg();
+  if(giaoThoaPickAction(fullBox.getSelectedId(),subBox.getSelectedId(),
+                        (int)traces.size())==1){
+   info.setText(juce::String::fromUTF8(
+    "Full và Sub đang chọn trùng một trace")
+    +juce::String::fromUTF8(
+    " — chọn hai trace khác nhau cho Full/Sub rồi phân tích lại."),
+    juce::dontSendNotification);return;}
   xover=mn::autoCrossover(positions[curPos],cfg);
   hasXover=xover.valid;
   if(!xover.valid){info.setText(xover.error,juce::dontSendNotification);return;}
@@ -5464,6 +5517,49 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    {100,std::numeric_limits<double>::quiet_NaN(),1}});
   check("hàng 84 Giao Thoa RMS 50 250 loại NaN ngoài dải",
    rms84.cnt==3&&std::abs(rms84.rmsDb-0.9428090416)<1e-9);}
+
+ { // Hang 86/89: Smart Sum chon trace va Apply/Restore.
+  check("hàng 86 Smart Sum chọn trace vị trí dùng được",
+   smartSumUsablePositions({1,1,0,1},{1,0,1,1})==2
+   &&smartSumUsablePositions({},{1,1})==0
+   &&smartSumUsablePositions({1,1,0,1},{1,1,0,1})==3);
+  check("hàng 89 Smart Sum Apply Restore cổng tin cậy",
+   smartSumApplyAction(false,false)==0
+   &&smartSumApplyAction(false,true)==0
+   &&smartSumApplyAction(true,false)==1
+   &&smartSumApplyAction(true,true)==2
+   &&smartSumRestoreAction(false)==0
+   &&smartSumRestoreAction(true)==1);
+  // Hang 90/92/93: Auto PEQ target/sua tay/luu-nap.
+  check("hàng 90 Auto PEQ chọn target theo id",
+   autoPeqTargetFromId(1)==0&&autoPeqTargetFromId(2)==1
+   &&autoPeqTargetFromId(3)==2&&autoPeqTargetFromId(4)==3
+   &&autoPeqTargetFromId(0)==0&&autoPeqTargetFromId(99)==0);
+  double peqHz=0,peqGain=0,peqQ=0;
+  check("hàng 92 Auto PEQ áp tay parse strict dấu phẩy",
+   peqManualEditCode("100,5","-3,25","1,5",peqHz,peqGain,peqQ)==0
+   &&peqHz==100.5&&peqGain==-3.25&&peqQ==1.5
+   &&peqManualEditCode("39","0","1",peqHz,peqGain,peqQ)==1
+   &&peqManualEditCode("100","15,1","1",peqHz,peqGain,peqQ)==2
+   &&peqManualEditCode("100","0","0,39",peqHz,peqGain,peqQ)==3
+   &&peqManualEditCode("100","0","10",peqHz,peqGain,peqQ)==0
+   &&peqManualEditCode("abc","0","1",peqHz,peqGain,peqQ)==1);
+  auto peqCsv93=peqExportChoice(true);
+  auto peqTxt93=peqExportChoice(false);
+  check("hàng 93 Auto PEQ lưu nạp export và target CSV",
+   juce::String(peqCsv93.name)=="auto-peq.csv"
+   &&juce::String(peqCsv93.ext)==".csv"
+   &&juce::String(peqTxt93.name)=="auto-peq.txt"
+   &&juce::String(peqTxt93.ext)==".txt"
+   &&peqTargetIdAfterLoad(1,true)==4
+   &&peqTargetIdAfterLoad(2,false)==2);
+  // Hang 94/95: X-over chon Sub/Full khac vai con lai.
+  check("hàng 94 X-over chọn Sub khác Mid Treble",
+   xover3SubReady(0,1,2)&&!xover3SubReady(-1,1,2)
+   &&!xover3SubReady(1,1,2)&&!xover3SubReady(2,1,2));
+  check("hàng 95 X-over chọn Full khác Sub Mid",
+   xover3FullReady(2,0,1)&&!xover3FullReady(-1,0,1)
+   &&!xover3FullReady(0,0,1)&&!xover3FullReady(1,0,1));}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
