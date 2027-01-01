@@ -5865,6 +5865,89 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   check("hàng 144 Selftest/Preflight summary chưa có",
    selftestSummaryAction(1)==1&&selftestSummaryAction(0)==0
    &&selftestSummaryAction(2)==0);
+
+ { // CI312: assert that qua CaptureStore/computeLiveIr/merge/atomic.
+  const int n312=480000;std::vector<float>ref312(n312),mea312(n312,0.0f);
+  unsigned seed312=22222;
+  for(int i=0;i<n312;++i){seed312=seed312*1664525u+1013904223u;
+   ref312[i]=(float)(((seed312>>9)&0x7fffff)/4194304.0-1.0);}
+  for(int i=240;i<n312;++i)mea312[i]=0.5f*ref312[i-240];
+  auto chk312=sweepDeconvChecked(mea312,ref312,48000);
+  auto dir312=juce::File::getSpecialLocation(juce::File::tempDirectory)
+   .getChildFile("mn-ci312");dir312.createDirectory();
+  auto szs312=dir312.getChildFile("session.szs");
+  mn::CaptureStore store312;juce::String err312;
+  bool add312=chk312.valid&&store312.addToHistory(chk312.frame,
+   "[TF] CI312 MAU",mn::CaptureStore::kindTF,-1,chk312.peakMs,
+   "2027-01-01 00:00:00");
+  bool save312=add312&&store312.saveSessionSzsAtomic(szs312,&err312);
+  mn::CaptureStore loaded312;
+  bool load312=save312&&loaded312.loadSessionSzsFile(szs312,&err312);
+  double mag312=1e9;
+  if(load312&&loaded312.history.size()==1)
+   for(size_t i=0;i<loaded312.history[0].centerHz.size();++i)
+    if(std::abs(std::log2(loaded312.history[0].centerHz[i]/1000.0))<0.02)
+     mag312=loaded312.history[0].magDb[i];
+  check("hàng 31 CI312 Sweep CaptureStore lưu nạp SZS",
+   load312&&loaded312.history.size()==1
+   &&loaded312.kindAt(0)==mn::CaptureStore::kindTF
+   &&std::abs(mag312+6.02)<1.5
+   &&loaded312.histDelayMs.size()==1
+   &&std::abs(loaded312.histDelayMs[0]-5.0)<0.5);
+  auto ir312=mn::computeLiveIr(
+   mn::synthTransfer({{5.0,0.5}},48000,8192),
+   std::vector<double>(4097,0.95),48000,8192);
+  double peak312=0;for(double v:ir312.samples)
+   peak312=juce::jmax(peak312,std::abs(v));
+  check("hàng 32 CI312 LiveIR đỉnh 5ms cực tính dương",
+   ir312.valid&&std::abs(ir312.peakMs-5.0)<0.3
+   &&ir312.polarity==1&&std::abs(peak312-1.0)<0.05
+   &&std::abs(ir312.peakMs-chk312.peakMs)<0.5);
+  mn::CaptureStore store33b;
+  bool add33b=store33b.addToHistory(chk312.frame,"[TF] CI312 view",
+   mn::CaptureStore::kindTF,-1,chk312.peakMs,"2027-01-01 00:00:00");
+  check("hàng 33 CI312 Spectrum vẫn Capture TF stale không thêm",
+   sweepFinishAction(true,false,true,true)==3
+   &&sweepFinishAction(true,true,true,true)==1
+   &&add33b&&store33b.history.size()==1
+   &&store33b.kindAt(0)==mn::CaptureStore::kindTF);
+  bool fresh34b=true,frozen34b=true;mn::TFFrame accum34b=chk312.frame;
+  sweepNameCancel(fresh34b,accum34b,frozen34b);
+  bool add34b=store33b.addToHistory(chk312.frame,"[TF] CI312 sau huy",
+   mn::CaptureStore::kindTF,-1,chk312.peakMs,"2027-01-01 00:00:01");
+  check("hàng 34 CI312 Hủy xóa sạch lượt sau thêm đúng một",
+   !fresh34b&&!frozen34b&&accum34b.centerHz.empty()
+   &&add34b&&store33b.history.size()==2);
+  mn::TFFrame acc12;acc12.valid=true;
+  acc12.centerHz={100,200,400};acc12.magDb={0,0,0};
+  acc12.phaseDeg={0,0,0};acc12.coherence={50,50,50};
+  int locked12=sweepEngineLock(-1,1);bool live12=true;
+  for(int tick=0;tick<5;++tick){
+   mn::TFFrame swept12=acc12;swept12.magDb={(double)tick,
+    (double)tick+1,(double)tick+2};
+   live12=live12&&sweepLiveOk(7,7,4,4,true,true,1,1,8193,8193);
+   locked12=sweepEngineLock(locked12,tick<2?1:2);
+   acc12=mn::mergeSweepCapture(acc12,swept12);}
+  check("hàng 12 CI312 accum 5 tick khóa engine stale chặn",
+   live12&&locked12==1&&acc12.magDb[0]==4&&acc12.magDb[2]==6
+   &&!sweepLiveOk(7,8,4,4,true,true,1,1,8193,8193));
+  check("hàng 13 CI312 cổng xrun Main frames lớn",
+   sweepLiveOk(7,7,4,4,true,true,1,1,8193,8193)
+   &&!sweepLiveOk(7,7,4,4,true,true,1,1,8194,8193)
+   &&!sweepLiveOk(0,0,4,4,true,true,1,1,8193,8193));
+  bool atomic312=true;
+  for(auto*name:{"settings.txt","preset.txt","report.txt"}){
+   auto f=dir312.getChildFile(name);
+   atomic312=atomic312&&writeAtomicText(f,"mot")
+    &&writeAtomicText(f,"hai")&&f.loadFileAsString()=="hai"
+    &&!dir312.getChildFile(juce::String(name)+".tmp").existsAsFile()
+    &&!dir312.getChildFile(juce::String(name)+".old").existsAsFile();}
+  mn::CaptureStore loaded142;
+  atomic312=atomic312&&store312.saveSessionSzsAtomic(szs312,&err312)
+   &&loaded142.loadSessionSzsFile(szs312,&err312)
+   &&loaded142.history.size()==1;
+  check("hàng 142 CI312 atomic settings preset report session",atomic312);
+  dir312.deleteRecursively();}
 }
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
