@@ -5948,6 +5948,135 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&loaded142.history.size()==1;
   check("hàng 142 CI312 atomic settings preset report session",atomic312);
   dir312.deleteRecursively();}
+
+ { // CI313: IoConfigDialog/AlertWindow that + store/identity.
+  auto makeIo313=[]{
+   IoState st;mn::DeviceInfo d;d.backend=mn::BackendKind::Asio;
+   d.id="ci313-sample";d.name="CI313 MAU";d.inputChannels=8;
+   d.outputChannels=2;d.sampleRates={48000};st.devices={d};
+   st.backendId=4;st.inIdx=0;st.outIdx=0;st.inTicked=true;
+   st.outTicked=true;return st;};
+  auto dir313=juce::File::getSpecialLocation(juce::File::tempDirectory)
+   .getChildFile("mn-ci313");dir313.createDirectory();
+  {IoConfigDialog dlg(makeIo313());IoState applied=dlg.st;
+   dlg.onApply=[&](const IoState&s){applied=s;};bool ok=true;
+   for(int i=0;i<8;++i){dlg.inChan.ticks[(size_t)i]=0;dlg.inChan.onTick(i);
+    ok=ok&&!applied.inUse[i]&&!dlg.st.inUse[i];
+    dlg.inChan.ticks[(size_t)i]=1;dlg.inChan.onTick(i);
+    ok=ok&&applied.inUse[i]&&dlg.st.inUse[i];}
+   auto obj=new juce::DynamicObject();
+   for(int i=0;i<8;++i)obj->setProperty("inChanUse"+juce::String(i),
+    applied.inUse[i]);
+   auto f=dir313.getChildFile("io.json");
+   bool saved=writeAtomicText(f,juce::JSON::toString(juce::var(obj)));
+   auto parsed=juce::JSON::parse(f.loadFileAsString());
+   IoState loaded=makeIo313();
+   for(int i=0;i<8;++i)loaded.inUse[i]=(bool)parsed.getProperty(
+    "inChanUse"+juce::String(i),false);
+   IoConfigDialog dlg2(loaded);
+   for(int i=0;i<8;++i)ok=ok&&dlg2.inChan.ticks[(size_t)i]==1;
+   check("hàng 18 CI313 I-O dialog tick In1-8 lưu nạp",ok&&saved);}
+  {IoConfigDialog dlg(makeIo313());IoState applied=dlg.st;
+   dlg.onApply=[&](const IoState&s){applied=s;};bool ok=true;
+   for(int i=0;i<8;++i){dlg.inChan.onEdit(i,3,"Mic "+juce::String(i+1));
+    ok=ok&&applied.inChanName[i]=="Mic "+juce::String(i+1);}
+   dlg.inChan.onEdit(0,3,juce::String(std::string(65,'x')));
+   ok=ok&&applied.inChanName[0]=="Mic 1";
+   dlg.inChan.onEdit(0,3,juce::String(std::string(64,'y')));
+   ok=ok&&applied.inChanName[0].length()==64;
+   auto obj=new juce::DynamicObject();
+   for(int i=0;i<8;++i)obj->setProperty("inChanName"+juce::String(i),
+    applied.inChanName[i]);
+   auto f=dir313.getChildFile("names.json");
+   bool saved=writeAtomicText(f,juce::JSON::toString(juce::var(obj)));
+   auto parsed=juce::JSON::parse(f.loadFileAsString());
+   for(int i=0;i<8;++i)ok=ok&&parsed.getProperty(
+    "inChanName"+juce::String(i),"").toString()==applied.inChanName[i];
+   check("hàng 19 CI313 I-O dialog name In1-8 lưu nạp",ok&&saved);}
+  {IoConfigDialog dlg(makeIo313());IoState applied=dlg.st;
+   dlg.onApply=[&](const IoState&s){applied=s;};bool ok=true;
+   for(int i=0;i<8;++i){dlg.inChan.onEdit(i,4,juce::String(i-3));
+    ok=ok&&applied.cal[i]==(double)i-3.0;}
+   dlg.inChan.onEdit(0,4,"-99");ok=ok&&applied.cal[0]==-50.0;
+   dlg.inChan.onEdit(1,4,"999");ok=ok&&applied.cal[1]==150.0;
+   auto obj=new juce::DynamicObject();
+   for(int i=0;i<8;++i)obj->setProperty("calOffsetCh"+juce::String(i),
+    applied.cal[i]);
+   auto f=dir313.getChildFile("cal.json");
+   bool saved=writeAtomicText(f,juce::JSON::toString(juce::var(obj)));
+   auto parsed=juce::JSON::parse(f.loadFileAsString());
+   for(int i=0;i<8;++i)ok=ok&&(double)parsed.getProperty(
+    "calOffsetCh"+juce::String(i),0.0)==applied.cal[i];
+   check("hàng 20 CI313 I-O dialog cal In1-8 lưu nạp",ok&&saved);}
+  {mn::TFFrame fa;fa.valid=true;fa.centerHz={100,1000};
+   fa.magDb={0,-3};fa.phaseDeg={0,10};fa.coherence={90,80};
+   mn::TFFrame fb=fa;fb.magDb={-6,-9};
+   mn::CaptureStore store;juce::String err;
+   bool ok=store.addToHistory(fa,"A",mn::CaptureStore::kindTF)
+    &&store.addToHistory(fb,"B",mn::CaptureStore::kindTF)
+    &&store.addToHistory(fa,"A",mn::CaptureStore::kindTF);
+   auto f=dir313.getChildFile("identity.szs");
+   ok=ok&&store.saveSessionSzsAtomic(f,&err);
+   mn::CaptureStore loaded;ok=ok&&loaded.loadSessionSzsFile(f,&err)
+    &&loaded.history.size()==3;
+   std::vector<std::uint64_t> ids;
+   for(size_t i=0;i<loaded.history.size();++i){
+    mn::AlignTrace tr;tr.name=loaded.histMeta[i];tr.frame=loaded.history[i];
+    ids.push_back(GiaoThoaDialog::traceIdentity(tr));}
+   ok=ok&&ids.size()==3&&ids[0]==ids[2]&&ids[0]!=ids[1]
+    &&traceOrdinalOf(ids,2)==1&&traceReloadIndex(ids,ids[0],1)==2
+    &&traceReloadIndex(ids,0,0)==-1;
+   std::vector<std::uint64_t> after={ids[1],ids[2]};
+   ok=ok&&traceReloadIndex(after,ids[0],1)==1;
+   check("hàng 11 CI313 trace identity reload store thật",ok);}
+  check("hàng 14 CI313 Generator crest pending bỏ cảnh báo",
+   !mn::genNeedsWarningCrest(-48.0,0,12.0,0.0)
+   &&mn::genNeedsWarningCrest(-6.0,0,12.0,0.0)
+   &&genWarnDropAction(true,-48.0,-48.0,true)==1
+   &&genWarnDropAction(true,-30.0,-48.0,false)==2
+   &&genWarnDropAction(true,0.0,-48.0,true)==0);
+  auto clickAlert313=[](juce::AlertWindow&aw,const juce::String&text){
+   for(int i=0;i<aw.getNumChildComponents();++i)
+    if(auto*b=dynamic_cast<juce::TextButton*>(aw.getChildComponent(i)))
+     if(b->getButtonText()==text){b->triggerClick();return true;}
+   return false;};
+  {mn::CaptureStore store;int result=-99;
+   juce::AlertWindow aw(juce::String::fromUTF8("Đặt tên Capture"),
+    juce::String::fromUTF8("Tên trace:"),juce::AlertWindow::NoIcon);
+   aw.addTextEditor("capName","CI313 Luu");
+   aw.addButton(juce::String::fromUTF8("Lưu"),1,
+    juce::KeyPress(juce::KeyPress::returnKey));
+   aw.addButton(juce::String::fromUTF8("Hủy"),0,
+    juce::KeyPress(juce::KeyPress::escapeKey));
+   aw.enterModalState(true,juce::ModalCallbackFunction::create(
+    [&](int r){result=r;
+     if(captureNameDialogSaves(r)){mn::TFFrame fr;fr.valid=true;
+      fr.centerHz={1000};fr.magDb={0};fr.phaseDeg={0};fr.coherence={90};
+      store.addToHistory(fr,aw.getTextEditorContents("capName"),
+       mn::CaptureStore::kindTF);}}),false);
+   bool clicked=clickAlert313(aw,juce::String::fromUTF8("Lưu"));
+   check("hàng 1 CI313 AlertWindow Lưu thật tăng capture",
+    clicked&&result==1&&store.history.size()==1
+    &&store.histMeta[0]=="CI313 Luu");}
+  {mn::CaptureStore store;int result=-99;
+   bool fresh=true,frozen=true;mn::TFFrame accum;accum.valid=true;
+   accum.centerHz={1000};
+   juce::AlertWindow aw(juce::String::fromUTF8("Đặt tên Capture"),
+    juce::String::fromUTF8("Tên trace:"),juce::AlertWindow::NoIcon);
+   aw.addTextEditor("capName","CI313 Huy");
+   aw.addButton(juce::String::fromUTF8("Lưu"),1,
+    juce::KeyPress(juce::KeyPress::returnKey));
+   aw.addButton(juce::String::fromUTF8("Hủy"),0,
+    juce::KeyPress(juce::KeyPress::escapeKey));
+   aw.enterModalState(true,juce::ModalCallbackFunction::create(
+    [&](int r){result=r;
+     if(!captureNameDialogSaves(r))sweepNameCancel(fresh,accum,frozen);}),
+    false);
+   bool clicked=clickAlert313(aw,juce::String::fromUTF8("Hủy"));
+   check("hàng 2 CI313 AlertWindow Hủy thật không lưu",
+    clicked&&result==0&&store.history.empty()
+    &&!fresh&&!frozen&&accum.centerHz.empty());}
+  dir313.deleteRecursively();}
 }
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
