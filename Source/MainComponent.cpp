@@ -127,6 +127,63 @@ static juce::String xover3ResultText(
 // khong co dong "3way #" nen bi chan.
 static bool xover3CopyAllowed(const juce::String&text){
  return text.contains("3way #");}
+
+// Dropdown khung TF dung chung production va selftest (hang 46/47).
+// Khung giua (pane 1): Phase/RTA/Spectrograph/Magnitude type
+// 1/5/6/2. Khung duoi (pane 2): Magnitude/RTA/Phase/Spectrograph
+// type 2/5/1/6. Nap type sai ve mac dinh Phase (giua) hoac
+// Magnitude (duoi), khong kep sang muc khac.
+static int tfFrameTypeForIndex(int pane,int idx){
+ static const int mid[4]={1,5,6,2};
+ static const int bot[4]={2,5,1,6};
+ idx=juce::jlimit(0,3,idx);
+ return pane==1?mid[idx]:bot[idx];}
+static int tfFrameIndexForType(int pane,int type){
+ for(int i=0;i<4;++i)if(tfFrameTypeForIndex(pane,i)==type)return i;
+ return 3;}
+static int tfFrameTypeLoaded(int pane,int raw){
+ if(raw==1||raw==2||raw==5||raw==6)return raw;
+ return pane==1?1:2;}
+static juce::String tfFrameLabel(int type){
+ if(type==1)return "Phase";
+ if(type==2)return "Magnitude";
+ if(type==5)return "RTA";
+ if(type==6)return "Spectrograph";
+ return {};}
+static juce::String tfFrameOrderLabel(int pane,int idx){
+ return tfFrameLabel(tfFrameTypeForIndex(pane,idx));}
+// Peak hold RTA (hang 60): chi len khi mau huu han cao hon, mau
+// NaN/inf khong pha dinh dang giu. Thanh vang ve o GraphPaint.
+static double peakHoldNext(double current,double sample){
+ if(!std::isfinite(sample))return current;
+ if(!std::isfinite(current))return sample;
+ return juce::jmax(current,sample);}
+// Phase wrap/step (hang 63): mien (-180,180], -180 va 540 deu ve
+// 180; buoc qua bien 170 -> -170 la +20 do, nguoc lai -20 do.
+static double phaseWrapDeg(double deg){
+ if(!std::isfinite(deg))return deg;
+ double y=std::fmod(deg+180.0,360.0);
+ if(y<=0)y+=360.0;
+ return y-180.0;}
+static double phaseStepDeg(double from,double to){
+ return phaseWrapDeg(to-from);}
+// Auto Phase chon trace (hang 70): id 1 la chua chon, id>=2 map
+// id-2 trong danh sach trace; ngoai danh sach tra -1.
+static int autoPhaseTraceIndex(int id,int count){
+ return id>=2&&id-2<count?id-2:-1;}
+// Cong ap/Copy delay Auto Phase (hang 72/73): chi khi session hop
+// le va do tin cay Coherence huu han >=35%.
+static bool autoPhaseApplyAllowed(bool valid,double confidencePct){
+ return valid&&std::isfinite(confidencePct)&&confidencePct>=35.0;}
+static juce::String autoPhaseBlockedText(double confidencePct,bool copy){
+ auto U=[](const char*t){return juce::String::fromUTF8(t);};
+ double shown=std::isfinite(confidencePct)?confidencePct:0.0;
+ if(copy)return U("Chặn Copy delay tối ưu: độ tin cậy Coherence chỉ ")
+  +juce::String(shown,0)
+  +U("% (cần ≥35%). Đo lại gần hơn/ít ồn hơn hoặc chọn dải khác, chưa nhập DSP từ dữ liệu yếu.");
+ return U("Chặn áp ảo delay tối ưu: độ tin cậy Coherence chỉ ")
+  +juce::String(shown,0)
+  +U("% (cần ≥35%). Delay yếu không chốt/Copy/áp ảo; đo lại gần hơn/ít ồn hơn hoặc chọn dải khác.");}
 // Thong ke vung chon dung chung TF/Spectrum va selftest. Mag TB
 // theo cong suat, Flat/House RMS quanh Mag TB, slope hoi quy log2,
 // dinh bang nhau giu Hz dau tien cho ca peakHz va pkIx tinh Q.
@@ -178,8 +235,7 @@ static bool regionGroupDelayMs(const std::vector<double>&hzList,
  const size_t n=juce::jmin(hzList.size(),phases.size());
  if(n<3)return false;
  std::vector<double>unw(n);unw[0]=phases[0];
- for(size_t i=1;i<n;++i){double dp=phases[i]-phases[i-1];
-  while(dp>180)dp-=360;while(dp<=-180)dp+=360;unw[i]=unw[i-1]+dp;}
+ for(size_t i=1;i<n;++i)unw[i]=unw[i-1]+phaseStepDeg(phases[i-1],phases[i]);
  double mx=0,my=0;
  for(size_t i=0;i<n;++i){mx+=hzList[i];my+=unw[i];}
  mx/=(double)n;my/=(double)n;double num=0,den=0;
@@ -1670,10 +1726,9 @@ struct GiaoThoaDialog final:juce::Component{
   manSubEd.onTextChange=[this]{if(manTgl.getToggleState())runXover();};
   applyOptBtn.onClick=[this]{
    auto U=[](const char*t){return juce::String::fromUTF8(t);};
-   if(!session.valid||session.consensus.confidencePct<35.0){
-    info.setText(U("Chặn áp ảo delay tối ưu: độ tin cậy Coherence chỉ ")
-      +juce::String(session.valid?session.consensus.confidencePct:0.0,0)
-      +U("% (cần ≥35%). Delay yếu không chốt/Copy/áp ảo; đo lại gần hơn/ít ồn hơn hoặc chọn dải khác."),
+   if(!autoPhaseApplyAllowed(session.valid,session.consensus.confidencePct)){
+    info.setText(autoPhaseBlockedText(
+      session.valid?session.consensus.confidencePct:0.0,false),
       juce::dontSendNotification);return;}
    // Restore point = trang thai truoc khi ap toi uu (phan biet voi
    // Bo ap dung ao = ve 0/khong dao, giu nguyen dai/vet da chon).
@@ -1709,10 +1764,8 @@ struct GiaoThoaDialog final:juce::Component{
     info.setText(U("Chưa có delay tối ưu đã chốt để copy. Bấm Phân tích trước."),
       juce::dontSendNotification);return;}
    auto& c=session.consensus;
-   if(c.confidencePct<35.0){
-    info.setText(U("Chặn Copy delay tối ưu: độ tin cậy Coherence chỉ ")
-      +juce::String(c.confidencePct,0)
-      +U("% (cần ≥35%). Đo lại gần hơn/ít ồn hơn hoặc chọn dải khác, chưa nhập DSP từ dữ liệu yếu."),
+   if(!autoPhaseApplyAllowed(true,c.confidencePct)){
+    info.setText(autoPhaseBlockedText(c.confidencePct,true),
       juce::dontSendNotification);return;}
    juce::String txt=U("Delay tối ưu ")+c.speakerToDelay+" "
      +juce::String(c.delayMs,2)+" ms = "
@@ -1928,8 +1981,9 @@ struct GiaoThoaDialog final:juce::Component{
   // Hai phan tach ro: TOI UU CHUNG (khop Copy/kiem chung, ke ca
   // nhieu vi tri mic) va XEM TRUOC slider o vi tri dang xem.
   const auto& o=session.valid?session.consensus:r;
-  copyDelayBtn.setEnabled(session.valid&&hasCommitted&&o.confidencePct>=35.0);
-  applyOptBtn.setEnabled(session.valid&&o.confidencePct>=35.0);
+  copyDelayBtn.setEnabled(hasCommitted
+   &&autoPhaseApplyAllowed(session.valid,o.confidencePct));
+  applyOptBtn.setEnabled(autoPhaseApplyAllowed(session.valid,o.confidencePct));
   cardLab.setText(U("Tối ưu chung: Delay ")+o.speakerToDelay+" "+juce::String(o.delayMs,2)
    +" ms = "+juce::String(o.delayMetres,3)+" m | "
    +(o.invertSub?U("Đảo cực vết 2"):U("Giữ cực tính"))
@@ -2162,8 +2216,8 @@ struct GiaoThoaDialog final:juce::Component{
  void applyBoxes(){
   auto& p=positions[curPos];
   auto pick=[&](juce::ComboBox& b,mn::AlignTrace& t,bool& has){
-   int id=b.getSelectedId();
-   if(id>=2&&id-2<(int)traces.size()){t=traces[(size_t)(id-2)];has=true;}};
+   int idx=autoPhaseTraceIndex(b.getSelectedId(),(int)traces.size());
+   if(idx>=0){t=traces[(size_t)idx];has=true;}};
   pick(fullBox,p.full,p.hasFull);
   pick(subBox,p.sub,p.hasSub);
   pick(totalBox,p.total,p.hasTotal);}
@@ -2211,7 +2265,8 @@ struct GiaoThoaDialog final:juce::Component{
     reloadTraceSelectors();
     const mn::AlignTrace *tSub=nullptr,*tMid=nullptr,*tTop=nullptr;
     auto pick=[this](juce::ComboBox&b)->const mn::AlignTrace*{
-     int id=b.getSelectedId();return id>=2&&id-2<(int)traces.size()?&traces[(size_t)id-2]:nullptr;};
+     int idx=autoPhaseTraceIndex(b.getSelectedId(),(int)traces.size());
+     return idx>=0?&traces[(size_t)idx]:nullptr;};
     tSub=pick(sub3Box);tMid=pick(mid3Box);tTop=pick(top3Box);
     juce::String t;
     if(!tSub||!tMid||!tTop){
@@ -3016,8 +3071,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   tfColorBox.setSelectedId(tfColors[i]+1,juce::dontSendNotification);
   tfFrameType[0]=st.tfTopMode==0?0:(st.tfTopMode==1?3:4);
   tfFrameBox[0].setSelectedId(juce::jlimit(0,2,st.tfTopMode)+1,juce::dontSendNotification);
-  tfFrameBox[1].setSelectedId(tfFrameType[1]==1?1:(tfFrameType[1]==5?2:(tfFrameType[1]==6?3:4)),juce::dontSendNotification);
-  tfFrameBox[2].setSelectedId(tfFrameType[2]==2?1:(tfFrameType[2]==5?2:(tfFrameType[2]==1?3:4)),juce::dontSendNotification);
+  tfFrameBox[1].setSelectedId(tfFrameIndexForType(1,tfFrameType[1])+1,juce::dontSendNotification);
+  tfFrameBox[2].setSelectedId(tfFrameIndexForType(2,tfFrameType[2])+1,juce::dontSendNotification);
   splMeter.calOffset=calOffsetCh[splChannel()];
   calOffsetEditor.setText(juce::String(splMeter.calOffset,1),juce::dontSendNotification);
   tfLabel.setText(juce::StringArray{"TF1 xanh","TF2 cam",juce::String::fromUTF8("TF3 hồng"),juce::String::fromUTF8("TF4 trắng")}[i]+" Mea"+juce::String(st.meaCh+1)+"/Ref"+juce::String(st.refCh+1)+juce::String::fromUTF8(" Trễ ")+juce::String(st.delayMs,1)+"ms Avg"+juce::String(st.avgDepth)+(st.enabled?juce::String::fromUTF8(" bật"):juce::String::fromUTF8(" tắt")),juce::dontSendNotification);};
@@ -3708,15 +3763,17 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   // Nguyen 2026-12-28: hop khung tren TF chi Lin/Log/ETC; Phase giua
   // va Magnitude duoi giu nguyen, khong doi cho lam mat chuan Suite.
   tfFrameBox[0].addItemList({"Lin","Log","ETC"},1);
-  tfFrameBox[1].addItemList({"Phase","RTA","Spectrograph","Magnitude"},1);
-  tfFrameBox[2].addItemList({"Magnitude","RTA","Phase","Spectrograph"},1);
+  tfFrameBox[1].addItemList({tfFrameOrderLabel(1,0),tfFrameOrderLabel(1,1),
+   tfFrameOrderLabel(1,2),tfFrameOrderLabel(1,3)},1);
+  tfFrameBox[2].addItemList({tfFrameOrderLabel(2,0),tfFrameOrderLabel(2,1),
+   tfFrameOrderLabel(2,2),tfFrameOrderLabel(2,3)},1);
   for(int i=0;i<3;++i){
    tfFrameBox[i].setSelectedId(1,juce::dontSendNotification);
    tfFrameBox[i].setTooltip(U(i==0?"Khung trên TF: Lin % / Log dB / ETC dB từ Live IR thật"
                                   :(i==1?"Khung giữa TF: Phase":"Khung dưới TF: Magnitude")));
    addAndMakeVisible(tfFrameBox[i]);}
-  tfFrameBox[1].onChange=[this]{int t[]={1,5,6,2};tfFrameType[1]=t[juce::jlimit(0,3,tfFrameBox[1].getSelectedId()-1)];saveSettings();repaint();};
-  tfFrameBox[2].onChange=[this]{int t[]={2,5,1,6};tfFrameType[2]=t[juce::jlimit(0,3,tfFrameBox[2].getSelectedId()-1)];saveSettings();repaint();};
+  tfFrameBox[1].onChange=[this]{tfFrameType[1]=tfFrameTypeForIndex(1,tfFrameBox[1].getSelectedId()-1);saveSettings();repaint();};
+  tfFrameBox[2].onChange=[this]{tfFrameType[2]=tfFrameTypeForIndex(2,tfFrameBox[2].getSelectedId()-1);saveSettings();repaint();};
   tfFrameBox[0].onChange=[this]{
    int sel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
    int m=juce::jlimit(0,2,tfFrameBox[0].getSelectedId()-1);
@@ -5222,6 +5279,64 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&!xover3CopyAllowed(xover3ResultText({}))
    &&!xover3CopyAllowed(juce::String::fromUTF8(
         "Chưa đủ dữ liệu 3-way.")));}
+
+ { // Hang 46/47: thu tu dropdown hai khung va luu/nap nhan/type.
+  bool order46=tfFrameOrderLabel(1,0)=="Phase"
+   &&tfFrameOrderLabel(1,1)=="RTA"
+   &&tfFrameOrderLabel(1,2)=="Spectrograph"
+   &&tfFrameOrderLabel(1,3)=="Magnitude"
+   &&tfFrameOrderLabel(2,0)=="Magnitude"
+   &&tfFrameOrderLabel(2,1)=="RTA"
+   &&tfFrameOrderLabel(2,2)=="Phase"
+   &&tfFrameOrderLabel(2,3)=="Spectrograph";
+  check("hàng 46 thứ tự dropdown Phase Magnitude hai khung",order46);
+  bool round47=true;
+  for(int pane=1;pane<=2;++pane)for(int idx=0;idx<4;++idx){
+   int type=tfFrameTypeForIndex(pane,idx);
+   int loaded=tfFrameTypeLoaded(pane,type);
+   round47=round47&&loaded==type
+    &&tfFrameIndexForType(pane,loaded)==idx
+    &&tfFrameLabel(loaded)==tfFrameOrderLabel(pane,idx);}
+  check("hàng 47 lưu nạp nhãn dropdown type sai về mặc định",
+   round47&&tfFrameTypeLoaded(1,99)==1
+   &&tfFrameLabel(tfFrameTypeLoaded(1,99))=="Phase"
+   &&tfFrameTypeLoaded(2,0)==2
+   &&tfFrameLabel(tfFrameTypeLoaded(2,0))=="Magnitude");
+  // Hang 60: peak hold chi len, NaN khong pha dinh.
+  double pk60=peakHoldNext(-60.0,-20.0);
+  pk60=peakHoldNext(pk60,-35.0);
+  bool hold60=pk60==-20.0;
+  pk60=peakHoldNext(pk60,-10.0);
+  hold60=hold60&&pk60==-10.0
+   &&peakHoldNext(pk60,std::numeric_limits<double>::quiet_NaN())==-10.0;
+  check("hàng 60 Peak giữ đỉnh RTA NaN không phá",hold60);
+  // Hang 63: Phase wrap/step qua bien +-180.
+  check("hàng 63 TF Phase nhảy wrap qua biên",
+   phaseStepDeg(170.0,-170.0)==20.0
+   &&phaseStepDeg(-170.0,170.0)==-20.0
+   &&phaseWrapDeg(-180.0)==180.0
+   &&phaseWrapDeg(540.0)==180.0);
+  // Hang 70: chon trace Auto Phase id>=2 map id-2.
+  check("hàng 70 Auto Phase chọn trace theo id",
+   autoPhaseTraceIndex(1,3)==-1&&autoPhaseTraceIndex(2,3)==0
+   &&autoPhaseTraceIndex(4,3)==2&&autoPhaseTraceIndex(5,3)==-1
+   &&autoPhaseTraceIndex(2,0)==-1);
+  // Hang 72/73: cong ap delay >=35% va thong bao coherence thap.
+  check("hàng 72 Auto Phase áp delay cổng tin cậy 35",
+   !autoPhaseApplyAllowed(true,34.9)
+   &&autoPhaseApplyAllowed(true,35.0)
+   &&autoPhaseApplyAllowed(true,90.0)
+   &&!autoPhaseApplyAllowed(false,90.0)
+   &&!autoPhaseApplyAllowed(true,
+        std::numeric_limits<double>::quiet_NaN()));
+  auto blockedApply73=autoPhaseBlockedText(20.0,false);
+  auto blockedCopy73=autoPhaseBlockedText(20.0,true);
+  check("hàng 73 Auto Phase coherence thấp chặn áp Copy",
+   blockedApply73.contains("20%")&&blockedApply73.contains("35%")
+   &&blockedApply73.contains(juce::String::fromUTF8("Chặn áp ảo"))
+   &&blockedCopy73.contains("20%")&&blockedCopy73.contains("35%")
+   &&blockedCopy73.contains(juce::String::fromUTF8("Chặn Copy"))
+   &&!autoPhaseApplyAllowed(true,20.0));}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -5798,11 +5913,11 @@ bool MainComponent::applyConfigSnapshot(const juce::var& snap,juce::String& note
   int m=juce::jlimit(0,2,engine.tfSettings[sel].tfTopMode);
   tfFrameType[0]=m==0?0:(m==1?3:4);
   {int t1=(int)ui.getProperty("tfFrameType1",1),t2=(int)ui.getProperty("tfFrameType2",2);
-   tfFrameType[1]=(t1==1||t1==2||t1==5||t1==6)?t1:1;
-   tfFrameType[2]=(t2==1||t2==2||t2==5||t2==6)?t2:2;}
+   tfFrameType[1]=tfFrameTypeLoaded(1,t1);
+   tfFrameType[2]=tfFrameTypeLoaded(2,t2);}
   tfFrameBox[0].setSelectedId(m+1,juce::dontSendNotification);
-  tfFrameBox[1].setSelectedId(tfFrameType[1]==1?1:(tfFrameType[1]==5?2:(tfFrameType[1]==6?3:4)),juce::dontSendNotification);
-  tfFrameBox[2].setSelectedId(tfFrameType[2]==2?1:(tfFrameType[2]==5?2:(tfFrameType[2]==1?3:4)),juce::dontSendNotification);}
+  tfFrameBox[1].setSelectedId(tfFrameIndexForType(1,tfFrameType[1])+1,juce::dontSendNotification);
+  tfFrameBox[2].setSelectedId(tfFrameIndexForType(2,tfFrameType[2])+1,juce::dontSendNotification);}
  for(int i=0;i<3;++i)
   tfSlotVisible[i]=(bool)ui.getProperty("tfSlotVisible"+juce::String(i),true);
  // Generator: khoi phuc loai/tan so/muc/mask nhung LUON tat phat.
@@ -6693,7 +6808,7 @@ void MainComponent::timerCallback(){
    +juce::String(finiteMag[1])+"/"+juce::String(finitePhase[1])+"/"+juce::String(finiteCoh[1])+" | "
    +juce::String(finiteMag[2])+"/"+juce::String(finitePhase[2])+"/"+juce::String(finiteCoh[2]),juce::dontSendNotification);
   updateButtons();}
- if(lastFrame.valid)readoutPeakMax=juce::jmax(readoutPeakMax,lastFrame.peakDbfs);
+ if(lastFrame.valid)readoutPeakMax=peakHoldNext(readoutPeakMax,lastFrame.peakDbfs);
  {const bool liveNow=engine.meters().running.load();
   juce::String t=!liveNow?juce::String::fromUTF8("-- dBFS\nchưa chạy đo")
    :(!tfView&&mode==0)?(lastFrame.valid?juce::String(lastFrame.peakDbfs,1):juce::String("0.0"))
@@ -7382,11 +7497,11 @@ void MainComponent::loadSettings(bool appStart){ loadingSettings=true;
  {int m=juce::jlimit(0,2,engine.tfSettings[0].tfTopMode);
   tfFrameType[0]=m==0?0:(m==1?3:4);
   {int t1=(int)v.getProperty("tfFrameType1",1),t2=(int)v.getProperty("tfFrameType2",2);
-   tfFrameType[1]=(t1==1||t1==2||t1==5||t1==6)?t1:1;
-   tfFrameType[2]=(t2==1||t2==2||t2==5||t2==6)?t2:2;}
+   tfFrameType[1]=tfFrameTypeLoaded(1,t1);
+   tfFrameType[2]=tfFrameTypeLoaded(2,t2);}
   tfFrameBox[0].setSelectedId(m+1,juce::dontSendNotification);
-  tfFrameBox[1].setSelectedId(tfFrameType[1]==1?1:(tfFrameType[1]==5?2:(tfFrameType[1]==6?3:4)),juce::dontSendNotification);
-  tfFrameBox[2].setSelectedId(tfFrameType[2]==2?1:(tfFrameType[2]==5?2:(tfFrameType[2]==1?3:4)),juce::dontSendNotification);}
+  tfFrameBox[1].setSelectedId(tfFrameIndexForType(1,tfFrameType[1])+1,juce::dontSendNotification);
+  tfFrameBox[2].setSelectedId(tfFrameIndexForType(2,tfFrameType[2])+1,juce::dontSendNotification);}
  {int tc=juce::jlimit(1,9,(int)v.getProperty("uiTabCount",1));
   tabs.clear();
   for(int i=0;i<tc;++i){juce::String s(i);TabState ts;
