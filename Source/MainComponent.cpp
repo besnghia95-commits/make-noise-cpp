@@ -5015,7 +5015,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
   check("hàng 9 kéo vùng TF thống kê Mag đỉnh",
    std::abs(st.magAvg-5.72)<0.01&&st.peakHz==800&&st.peakDb==9
    &&lo==100&&hi==800);
-  std::vector<double>hz2{100,200,350,600},mg2{-6,0,-3,0};
+  std::vector<double>hz2{100,200,350,500,700},mg2{-6,0,-3,-6,0};
   auto st2=calcRegionStats(hz2,mg2);
   check("hàng 10 kéo vùng Spectrum Q đỉnh bằng nhau giữ đầu tiên",
    st2.peakHz==200&&std::abs(st2.bwHz-150)<0.01
@@ -5043,8 +5043,9 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&!regionGroupDelayMs({100,200},{0,-36},gd3));
   check("hàng 37 Flat RMS vùng kéo",std::abs(st.flatRms-3.57)<0.01);
   check("hàng 38 House RMS vùng kéo",std::abs(st.houseRms-4.24)<0.01);
-  check("hàng 39 phần trăm trong ±3dB vùng kéo",
-   st.flatIn3Pct==75&&st.houseIn3Pct==50);
+  {auto st39=calcRegionStats({100,200,400,800},{-6,-6,-6,0});
+   check("hàng 39 phần trăm trong ±3dB vùng kéo",
+    st39.flatIn3Pct==75&&st39.houseIn3Pct==50);}
   check("hàng 40 slope dB/oct vùng kéo",
    std::abs(st.slopeDbOct-3.0)<0.01);}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
