@@ -100,6 +100,51 @@ static int sweepFinishAction(bool done,bool stale,bool recordValid,
 // luot sau khong ghep du lieu cu.
 static void sweepNameCancel(bool&fresh,mn::TFFrame&accum,bool&frozen){
  fresh=false;accum=mn::TFFrame{};frozen=false;}
+
+// Trace identity ordinal/reload (hang 11): ordinal dem ban trung
+// hash truoc idx; reload chon dung ordinal, ordinal vuot so ban
+// trung (ban truoc bi xoa) thi chon ban cung hash cuoi, hash 0/la
+// tra -1.
+static int traceOrdinalOf(const std::vector<std::uint64_t>&ids,int idx){
+ if(idx<0||idx>=(int)ids.size())return -1;
+ int ord=0;for(int i=0;i<idx;++i)if(ids[(size_t)i]==ids[(size_t)idx])++ord;
+ return ord;}
+static int traceReloadIndex(const std::vector<std::uint64_t>&ids,
+                            std::uint64_t hash,int ordinal){
+ if(hash==0)return -1;
+ int last=-1;
+ for(size_t i=0;i<ids.size();++i)if(ids[i]==hash){
+  last=(int)i;
+  if(traceOrdinalOf(ids,(int)i)==ordinal)return (int)i;}
+ return last;}
+// Sweep accum tung tick (hang 12/13): luot chi song khi dung
+// generation/loai/view/mode va timestamp xrun khong doi; engine da
+// khoa giu nguyen, chua khoa kep lua chon 0..3.
+static bool sweepLiveOk(int runGen,int generation,int genType,
+                        int sweepGenType,bool tfView,bool sweepViewTf,
+                        int mode,int sweepMode,long long xruns,
+                        long long xrunBase){
+ return runGen!=0&&runGen==generation&&genType==sweepGenType
+  &&tfView==sweepViewTf&&mode==sweepMode&&xruns==xrunBase;}
+static int sweepEngineLock(int locked,int selected){
+ return juce::jlimit(0,3,locked>=0?locked:selected);}
+// Bo canh bao Generator (hang 14): 1 pending o muc giu an toan
+// (lech <=0,01 dB), 2 giam xuong vung khong can canh bao, 0 giu
+// pending/hop canh bao.
+static int genWarnDropAction(bool pending,double wantLv,double curLv,
+                             bool needsWarning){
+ if(!pending)return 0;
+ if(std::abs(wantLv-curLv)<=0.01)return 1;
+ if(!needsWarning)return 2;
+ return 0;}
+// I-O In1-8 (hang 18/19/20): tick/name/cal dung chung production
+// va selftest; name toi da 64 ky tu, cal kep -50..150, NaN ve 0.
+static bool ioInTickSet(bool*use,int r,bool tick){
+ if(r<0||r>=8)return false;use[r]=tick;return true;}
+static bool ioInNameSet(juce::String*names,int r,const juce::String&name){
+ if(r<0||r>=8||name.length()>64)return false;names[r]=name;return true;}
+static bool ioInCalSet(double*cal,int r,double value){
+ if(r<0||r>=8)return false;cal[r]=clampFinite(-50.0,150.0,value);return true;}
 // X-over 3-way: chi tinh khi du hang va moi so huu han; NaN/thieu
 // du lieu bi chan truoc xoverOptimize3.
 static bool xover3RowsValid(const std::vector<mn::Xover3Row>&rows){
@@ -1709,18 +1754,23 @@ struct GiaoThoaDialog final:juce::Component{
   mixVec(tr.frame.centerHz);mixVec(tr.frame.magDb);mixVec(tr.frame.phaseDeg);mixVec(tr.frame.coherence);return h?h:1;}
  void reloadTraceSelectors(){
   juce::ComboBox* boxes[3]={&sub3Box,&mid3Box,&top3Box};
+  std::vector<std::uint64_t> ids;ids.reserve(traces.size());
+  for(auto&tr:traces)ids.push_back(traceIdentity(tr));
   for(int k=0;k<3;++k){auto*b=boxes[k];b->clear(juce::dontSendNotification);
-   b->addItem(juce::String::fromUTF8("(chọn trace)"),1);int selId=1;
-   std::vector<std::pair<std::uint64_t,int>> seen;int lastSameHashId=1;
-   for(size_t i=0;i<traces.size();++i){b->addItem(traces[i].name+" #"+juce::String((int)i+1),(int)i+2);
-    std::uint64_t id=traceIdentity(traces[i]);int ord=0;bool found=false;
-    for(auto&pr:seen)if(pr.first==id){ord=pr.second++;found=true;break;}
-    if(!found)seen.push_back({id,1});
-    if(selectedTraceIds[k]!=0&&id==selectedTraceIds[k]){lastSameHashId=(int)i+2;
-     if(ord==selectedTraceOrdinals[k]&&selId==1)selId=(int)i+2;}}
-   if(selId==1&&lastSameHashId>1)selId=lastSameHashId; // ban trung truoc bi xoa: chon ban cung hash cuoi
-   b->setSelectedId(selId,juce::dontSendNotification);
-   b->onChange=[this,k,b]{int sel=b->getSelectedId();if(sel>=2&&sel-2<(int)traces.size()){selectedTraceIds[k]=traceIdentity(traces[(size_t)sel-2]);int ord=0;for(int i=0;i<sel-2;++i)if(traceIdentity(traces[(size_t)i])==selectedTraceIds[k])++ord;selectedTraceOrdinals[k]=ord;}else{selectedTraceIds[k]=0;selectedTraceOrdinals[k]=-1;}};}}
+   b->addItem(juce::String::fromUTF8("(chọn trace)"),1);
+   for(size_t i=0;i<traces.size();++i)
+    b->addItem(traces[i].name+" #"+juce::String((int)i+1),(int)i+2);
+   int reloadIdx=traceReloadIndex(ids,selectedTraceIds[k],
+                                  selectedTraceOrdinals[k]);
+   b->setSelectedId(reloadIdx>=0?reloadIdx+2:1,
+                    juce::dontSendNotification);
+   b->onChange=[this,k,b]{int sel=b->getSelectedId();
+    if(sel>=2&&sel-2<(int)traces.size()){
+     std::vector<std::uint64_t> cur;cur.reserve(traces.size());
+     for(auto&tr:traces)cur.push_back(traceIdentity(tr));
+     selectedTraceIds[k]=cur[(size_t)sel-2];
+     selectedTraceOrdinals[k]=traceOrdinalOf(cur,sel-2);}
+    else{selectedTraceIds[k]=0;selectedTraceOrdinals[k]=-1;}};}}
  GiaoThoaDialog(std::vector<mn::AlignTrace> t,
                 std::function<mn::TFFrame()> live,
                 std::function<std::vector<mn::FeedbackMark>()> marks,
@@ -2953,13 +3003,15 @@ struct IoConfigDialog final:juce::Component,juce::Timer{
    if(unknownBackend)note.setText(U("Thiết bị chưa rõ đường âm thanh (Unknown) — giữ đường đang chọn, không mở được bằng thiết bị này"),juce::dontSendNotification);};
   inDev.onEdit=[this](int,int c,juce::String t){if(c==2){st.friendlyIn=t;apply();rebuild();}};
   outDev.onEdit=[this](int,int c,juce::String t){if(c==2){st.friendlyOut=t;apply();rebuild();}};
-  inChan.onTick=[this](int r){if(r>=0&&r<8){st.inUse[r]=inChan.ticks[(size_t)r]!=0;apply();}
+  inChan.onTick=[this](int r){
+   if(r>=0&&r<8&&ioInTickSet(st.inUse,r,inChan.ticks[(size_t)r]!=0))apply();
    else rebuild();};
   outChan.onTick=[this](int r){if(r>=0&&r<2){st.outUse[r]=outChan.ticks[(size_t)r]!=0;apply();}
    else rebuild();};
   inChan.onEdit=[this](int r,int c,juce::String t){
    if(r<0||r>=8){rebuild();return;}
-   if(c==3&&t.length()<=64)st.inChanName[r]=t;else if(c==4)st.cal[r]=clampFinite(-50.0,150.0,t.getDoubleValue());
+   if(c==3)ioInNameSet(st.inChanName,r,t);
+   else if(c==4)ioInCalSet(st.cal,r,t.getDoubleValue());
    else if(c==5){if(onMicCorrToggle)onMicCorrToggle();st.micCorrOn=!st.micCorrOn;}
    apply();rebuild();};
   outChan.onEdit=[this](int r,int c,juce::String t){
@@ -3320,7 +3372,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   // Dang cho canh bao ma chi doi tan so/loai (o muc dang hien muc
   // giu an toan): cap nhat pending moi nhat, khong huy pending, tieng
   // giu nguyen tran hold. Giam muc xuong vung an toan that thi huy.
-  if(genWarnPending&&std::abs(wantLv-curLv)<=0.01){
+  if(genWarnDropAction(genWarnPending,wantLv,curLv,true)==1){
    // Chi doi loai/tan so o muc an toan dang giu: huy pending nguy
    // hiem cu (0), khong giu 0 cho hop cu ap lai sau. Loai moi neu
    // Vuong se qua canh bao rieng o duoi voi muc an toan hien tai.
@@ -3330,7 +3382,8 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
     engine.setGenerator(wantType,f,curLv,true);
     genBox.setSelectedId(wantType+1,juce::dontSendNotification);
     showGen(curLv,wantType); return curLv;}}
-  if(genWarnPending&&!mn::genNeedsWarningCrest(wantLv,wantType,wantCrest,trimDb)){
+  if(genWarnDropAction(genWarnPending,wantLv,curLv,
+       mn::genNeedsWarningCrest(wantLv,wantType,wantCrest,trimDb))==2){
    ++genPlaySeq;genWarnPending=false;genPendingLevel=wantLv;genPendingType=-1;}
   genConfirmedOutDb=-1e9;genConfirmedSquareOutDb=-1e9;
   engine.setGenerator(wantType,f,wantLv);
@@ -5634,7 +5687,57 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&defaultTabId()==1
    &&tabIndexFromId(1,3,1)==0&&tabIndexFromId(3,3,1)==2
    &&tabIndexFromId(1,3,0)==-1&&tabIndexFromId(0,3,1)==-1
-   &&tabIndexFromId(9,3,1)==-1);}
+   &&tabIndexFromId(9,3,1)==-1);
+  // Hang 11-14/18-20: identity/Sweep/Generator/I-O In1-8.
+  {std::vector<std::uint64_t> ids11={7,9,7,7,9};
+   check("hàng 11 Trace identity ordinal reload",
+    traceOrdinalOf(ids11,0)==0&&traceOrdinalOf(ids11,2)==1
+    &&traceOrdinalOf(ids11,3)==2&&traceOrdinalOf(ids11,4)==1
+    &&traceReloadIndex(ids11,7,1)==2
+    &&traceReloadIndex(ids11,7,5)==3
+    &&traceReloadIndex(ids11,9,0)==1
+    &&traceReloadIndex(ids11,0,0)==-1
+    &&traceReloadIndex(ids11,123,0)==-1);}
+  check("hàng 12 Sweep accum từng tick khóa engine",
+   sweepLiveOk(5,5,4,4,true,true,1,1,8193,8193)
+   &&!sweepLiveOk(5,6,4,4,true,true,1,1,8193,8193)
+   &&!sweepLiveOk(5,5,6,4,true,true,1,1,8193,8193)
+   &&sweepEngineLock(2,0)==2&&sweepEngineLock(-1,9)==3
+   &&sweepEngineLock(-1,-2)==0);
+  check("hàng 13 Timestamp xrun cổng Sweep frames lớn",
+   sweepLiveOk(5,5,4,4,true,true,1,1,8193,8193)
+   &&!sweepLiveOk(5,5,4,4,true,true,1,1,8194,8193)
+   &&!sweepLiveOk(0,0,4,4,true,true,1,1,8193,8193));
+  check("hàng 14 Generator bỏ cảnh báo dB",
+   genWarnDropAction(true,-48.0,-48.0,true)==1
+   &&genWarnDropAction(true,-47.995,-48.0,true)==1
+   &&genWarnDropAction(true,-30.0,-20.0,false)==2
+   &&genWarnDropAction(true,0.0,-48.0,true)==0
+   &&genWarnDropAction(false,-48.0,-48.0,false)==0);
+  {bool use18[8]={true,true,true,true,true,true,true,true};bool ok18=true;
+   for(int i=0;i<8;++i)ok18=ok18&&ioInTickSet(use18,i,false)&&!use18[i]
+    &&ioInTickSet(use18,i,true)&&use18[i];
+   check("hàng 18 I-O tick In1-8",ok18&&!ioInTickSet(use18,8,true)
+    &&!ioInTickSet(use18,-1,true));}
+  {juce::String names19[8];bool ok19=true;
+   for(int i=0;i<8;++i)ok19=ok19
+    &&ioInNameSet(names19,i,"In"+juce::String(i+1))
+    &&names19[i]=="In"+juce::String(i+1);
+   juce::String long65=juce::String(std::string(65,'x'));
+   juce::String exact64=juce::String(std::string(64,'y'));
+   check("hàng 19 I-O name In1-8",ok19
+    &&!ioInNameSet(names19,0,long65)&&names19[0]=="In1"
+    &&ioInNameSet(names19,0,exact64)&&names19[0].length()==64
+    &&!ioInNameSet(names19,8,"x"));}
+  {double cal20[8]={0,0,0,0,0,0,0,0};bool ok20=true;
+   for(int i=0;i<8;++i)ok20=ok20&&ioInCalSet(cal20,i,(double)i-3.0)
+    &&cal20[i]==(double)i-3.0;
+   check("hàng 20 I-O cal In1-8",ok20
+    &&ioInCalSet(cal20,0,-99.0)&&cal20[0]==-50.0
+    &&ioInCalSet(cal20,1,999.0)&&cal20[1]==150.0
+    &&ioInCalSet(cal20,2,std::numeric_limits<double>::quiet_NaN())
+    &&cal20[2]==0.0&&!ioInCalSet(cal20,8,0.0));}
+}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -7062,12 +7165,12 @@ void MainComponent::timerCallback(){
   // Luot chi song khi dung generation + loai + view + mode va khong
   // gian doan (timestamp xrun doi). Sai bat ky dieu kien nao: huy
   // luot, khong cong don tiep, ket qua finish sau do la stale.
-  const bool sweepLive=sweepRunGen!=0&&sweepRunGen==sweepGeneration
-   &&gt==sweepGenType&&tfView==sweepViewTf&&mode==sweepMode
-   &&engine.timestampXruns()==sweepXrunBase;
+  const bool sweepLive=sweepLiveOk(sweepRunGen,sweepGeneration,gt,
+   sweepGenType,tfView,sweepViewTf,mode,sweepMode,
+   engine.timestampXruns(),sweepXrunBase);
   if(sweepRunGen!=0&&!sweepLive)cancelSweepRun(false);
   if(sweeping&&sweepLive&&!sweepAccumActive){sweepAccum=mn::TFFrame{};sweepAccumActive=true;
-   sweepEngine=sweepEngine>=0?sweepEngine:juce::jlimit(0,3,tfSelBox.getSelectedId()-1);}
+   sweepEngine=sweepEngineLock(sweepEngine,tfSelBox.getSelectedId()-1);}
   if(sweeping&&sweepLive&&sweepEngine>=0&&lastTFs[sweepEngine].valid)
    sweepAccum=mn::mergeSweepCapture(sweepAccum,lastTFs[sweepEngine]);
   if(!sweeping&&!sweepDone&&(engine.sweepRecording()||sweepAccumActive||sweepEngine>=0))cancelSweepRun(false);}
