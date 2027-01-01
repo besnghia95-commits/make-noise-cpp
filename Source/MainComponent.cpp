@@ -289,6 +289,10 @@ static GiaoThoaRms50250 giaoThoaRms50250(
   double mean=sum/wsum;
   r.rmsDb=std::sqrt(std::max(0.0,sum2/wsum-mean*mean));}
  return r;}
+// RMS mo phong chinh tay (hang 100) dung chung cong thuc 50-250.
+static GiaoThoaRms50250 xoverManualSimRms(
+    const std::vector<std::array<double,3>>&points){
+ return giaoThoaRms50250(points);}
 
 // Thong ke vung chon dung chung TF/Spectrum va selftest. Mag TB
 // theo cong suat, Flat/House RMS quanh Mag TB, slope hoi quy log2,
@@ -520,7 +524,32 @@ static juce::String gainBeforeFeedbackText(double before,double after,bool&ok){o
 static juce::File appDataFile(const char* n){auto d=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Make Noise");d.createDirectory();return d.getChildFile(n);}
 static juce::File appDataOrLegacy(const char* n){auto f=appDataFile(n);return f.existsAsFile()?f:juce::File::getCurrentWorkingDirectory().getChildFile(n);}
 static void runtimeLog(const juce::String&msg){auto f=appDataFile("runtime.log");if(f.getSize()>1048576){auto old=f.getSiblingFile("runtime.old.log");old.deleteFile();f.moveFileTo(old);}f.appendText(juce::Time::getCurrentTime().toISO8601(true)+" "+msg+"\n");}
-static bool writeAtomicText(const juce::File& f,const juce::String& txt){auto tmp=f.getSiblingFile(f.getFileName()+".tmp");auto old=f.getSiblingFile(f.getFileName()+".old");try{if(!tmp.replaceWithText(txt)){tmp.deleteFile();return false;}old.deleteFile();if(f.existsAsFile()&&!f.moveFileTo(old)){tmp.deleteFile();return false;}if(!tmp.moveFileTo(f)){if(old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}old.deleteFile();return true;}catch(...){if(!f.existsAsFile()&&old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}}
+
+// X-over chinh tay (hang 99): tick tat=0, ma/Fc sai=1, hop le=2.
+// Ma LR 12/24/48, Butterworth 112/118/124/148, Bessel 212/218/224;
+// Fc 20..500Hz ca Full lan Sub.
+static int xoverManualAction(bool tick,int codeTop,double fcTop,
+                             int codeSub,double fcSub){
+ if(!tick)return 0;
+ auto validCode=[](int c){return c==12||c==24||c==48||c==112
+  ||c==118||c==124||c==148||c==212||c==218||c==224;};
+ return validCode(codeTop)&&validCode(codeSub)
+  &&std::isfinite(fcTop)&&fcTop>=20&&fcTop<=500
+  &&std::isfinite(fcSub)&&fcSub>=20&&fcSub<=500?2:1;}
+// Help (hang 132/133): chi huong dan nhanh tieng Viet co that (0);
+// Help en (1) va ngon ngu khac CHUA LAM (1), khong dung gia.
+static juce::String helpQuickGuideViText(){
+ return juce::String::fromUTF8("Hướng dẫn nhanh: Config>I-O chọn thiết bị, +Engine tạo đo, Chạy, Generator Pink -48dB, Capture chụp trace, chuột phải trace để Info/Rename/Average/Recapture/Color/Save/Copy/Delete.");}
+static int helpGuideAction(int lang){return lang==0?0:1;}
+// Luu atomic (hang 142): ten file tam/old dung chung writeAtomicText.
+static juce::String atomicTmpName(const juce::String&name){
+ return name+".tmp";}
+static juce::String atomicOldName(const juce::String&name){
+ return name+".old";}
+// Selftest summary trong app (hang 144): chi golden summary co
+// that (1); Selftest/Preflight summary day du CHUA CO (0).
+static int selftestSummaryAction(int kind){return kind==1?1:0;}
+static bool writeAtomicText(const juce::File& f,const juce::String& txt){auto tmp=f.getSiblingFile(atomicTmpName(f.getFileName()));auto old=f.getSiblingFile(atomicOldName(f.getFileName()));try{if(!tmp.replaceWithText(txt)){tmp.deleteFile();return false;}old.deleteFile();if(f.existsAsFile()&&!f.moveFileTo(old)){tmp.deleteFile();return false;}if(!tmp.moveFileTo(f)){if(old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}old.deleteFile();return true;}catch(...){if(!f.existsAsFile()&&old.existsAsFile())old.moveFileTo(f);tmp.deleteFile();return false;}}
 
 
 // --- Nap them trace .trf/.srf/CSV (CaptureStore vong E) ---
@@ -2597,15 +2626,15 @@ struct GiaoThoaDialog final:juce::Component{
     for(auto&r:rows)if(r.f>=40&&r.f<=250)o.push_back(r);
     if(o.size()>=8)datasetsOpt.push_back(std::move(o));}
    auto opts=mn::xoverOptimize(datasetsOpt,curTop,curFcTop,curSub,curFcSub);
-   if(!manTgl.getToggleState()){graph.manHz.clear();graph.manDb.clear();graph.repaint();}
+   if(xoverManualAction(manTgl.getToggleState(),0,0,0,0)==0){
+    graph.manHz.clear();graph.manDb.clear();graph.repaint();}
    if(manTgl.getToggleState()){
     int mTop=0,mSub=0;double mFcTop=0,mFcSub=0;
     parseDsp(manTopEd.getText(),mTop,mFcTop);
     parseDsp(manSubEd.getText(),mSub,mFcSub);
     juce::String mt=info.getText();
-    auto validCode=[](int c){return c==12||c==24||c==48||c==112||c==118||c==124||c==148||c==212||c==218||c==224;};
     graph.manHz.clear();graph.manDb.clear();
-    if(!validCode(mTop)||!validCode(mSub)||mFcTop<20||mFcTop>500||mFcSub<20||mFcSub>500){
+    if(xoverManualAction(true,mTop,mFcTop,mSub,mFcSub)!=2){
      mt+=juce::String::fromUTF8("\nChỉnh tay X-over: ô mã,Fc chưa hợp lệ (mã LR 12/24/48, Butterworth 112/118/124/148, Bessel 212/218/224; Fc 20–500Hz), chưa mô phỏng.");
     }else{
      double delayMs=opts.empty()?0:opts[0].delayMs;
@@ -2624,7 +2653,7 @@ struct GiaoThoaDialog final:juce::Component{
        +(speaker==0?-360.0*r.f*delayMs/1000.0:360.0*r.f*delayMs/1000.0)+(flip?180.0:0.0);
       double amp2=std::max(1e-24,a1*a1+a2*a2+2.0*a1*a2*std::cos(dph*3.141592653589793/180.0));
       double tot=10.0*std::log10(amp2);if(firstSet){graph.manHz.push_back(r.f);graph.manDb.push_back(tot);}double w=std::max(0.02,std::min(r.topCoh,r.subCoh)/100.0);rmsPoints.push_back({r.f,tot,w});}firstSet=false;}
-     double rms=giaoThoaRms50250(rmsPoints).rmsDb;
+     double rms=xoverManualSimRms(rmsPoints).rmsDb;
      mt+=juce::String::fromUTF8("\nChỉnh tay X-over mô phỏng thật: Full HPF mã ")+juce::String(mTop)
       +" Fc "+juce::String(mFcTop,0)+juce::String::fromUTF8("Hz / Sub LPF mã ")
       +juce::String(mSub)+" Fc "+juce::String(mFcSub,0)
@@ -3711,7 +3740,7 @@ MainComponent::MainComponent(int skinOverride,juce::String view)
   if(!started){analyzing=false;
    result.setText(juce::String::fromUTF8("Phân tích: chưa khởi động được thread phân tích"),juce::dontSendNotification);
    updateButtons();} };
- goldenButton.onClick=[this]{ if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang chạy golden..."),juce::dontSendNotification); updateButtons();
+ goldenButton.onClick=[this]{ if(selftestSummaryAction(1)!=1)return; if(analyzing.exchange(true)) return; result.setText(juce::String::fromUTF8("Đang chạy golden..."),juce::dontSendNotification); updateButtons();
   // Golden dung analyzer/engine cuc bo ngay trong thread, khong
   // capture this/engine; ket qua marshal ve UI qua SafePointer.
   juce::Component::SafePointer<MainComponent> safe(this);
@@ -5216,7 +5245,7 @@ void MainComponent::handleMenuId(int id){
    case 324:showSpectroFrame=!showSpectroFrame;tfView=false;resized();repaint();saveSettings();break;
    case 325:showArchived=!showArchived;rebuildTraceList();saveSettings();break;
    case 326:showGraphSettings();break;
-   case 327:result.setText(juce::String::fromUTF8("Hướng dẫn nhanh: Config>I-O chọn thiết bị, +Engine tạo đo, Chạy, Generator Pink -48dB, Capture chụp trace, chuột phải trace để Info/Rename/Average/Recapture/Color/Save/Copy/Delete."),juce::dontSendNotification);break;
+   case 327:if(helpGuideAction(0)==0)result.setText(helpQuickGuideViText(),juce::dontSendNotification);break;
    case 22:juce::JUCEApplication::getInstance()->quit();break;
    case 30:showTab=!showTab;resized();repaint();break;
    case 31:showCommand=!showCommand;resized();repaint();break;
@@ -5793,6 +5822,49 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    outputPortReady(1,1)&&outputPortReady(1,2)
    &&!outputPortReady(1,0)&&!outputPortReady(5,2)
    &&!outputPortReady(0,2));
+
+  check("hàng 99 X-over chỉnh tay tick",
+   xoverManualAction(false,24,100,48,80)==0
+   &&xoverManualAction(true,24,100,48,80)==2
+   &&xoverManualAction(true,112,20,212,500)==2
+   &&xoverManualAction(true,13,100,48,80)==1
+   &&xoverManualAction(true,24,19,48,80)==1
+   &&xoverManualAction(true,24,100,48,501)==1);
+  {auto flat=xoverManualSimRms({{50,0,1},{100,0,1},{250,0,1}});
+   auto sim=xoverManualSimRms({{50,-3,1},{250,3,1},{40,9,1}});
+   check("hàng 100 X-over RMS mô phỏng",
+    flat.cnt==3&&std::abs(flat.rmsDb)<1e-9
+    &&sim.cnt==2&&std::abs(sim.rmsDb-3.0)<1e-9);}
+  check("hàng 132 P2 Help vi",
+   helpGuideAction(0)==0
+   &&helpQuickGuideViText().contains(juce::String::fromUTF8("Hướng dẫn nhanh"))
+   &&helpQuickGuideViText().contains("Generator Pink -48dB")
+   &&helpQuickGuideViText().contains("Capture"));
+  check("hàng 133 P2 Help en chưa làm",
+   helpGuideAction(1)==1&&helpGuideAction(2)==1);
+  {auto dir=juce::File::getSpecialLocation(
+     juce::File::tempDirectory).getChildFile("mn-ci311-atomic");
+   dir.createDirectory();auto f=dir.getChildFile("t.txt");
+   bool ok=atomicTmpName("t.txt")=="t.txt.tmp"
+    &&atomicOldName("t.txt")=="t.txt.old"
+    &&writeAtomicText(f,"mot")&&writeAtomicText(f,"hai")
+    &&f.loadFileAsString()=="hai"
+    &&!dir.getChildFile("t.txt.tmp").existsAsFile()
+    &&!dir.getChildFile("t.txt.old").existsAsFile();
+   f.deleteFile();dir.deleteFile();
+   check("hàng 142 Lưu atomic settings/session/preset/report",ok);}
+  {bool ok=false;auto t=gainBeforeFeedbackText(20,27,ok);
+   bool ok2=false;auto t2=gainBeforeFeedbackText(20,22.9,ok2);
+   bool ok3=true;gainBeforeFeedbackText(20,
+    std::numeric_limits<double>::quiet_NaN(),ok3);
+   check("hàng 143 Gain Before Feedback",
+    ok&&t.contains("7.0")
+    &&t.contains(juce::String::fromUTF8("đạt tốt"))
+    &&t.contains("24.0")&&ok2
+    &&t2.contains(juce::String::fromUTF8("chưa đạt"))&&!ok3);}
+  check("hàng 144 Selftest/Preflight summary chưa có",
+   selftestSummaryAction(1)==1&&selftestSummaryAction(0)==0
+   &&selftestSummaryAction(2)==0);
 }
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
