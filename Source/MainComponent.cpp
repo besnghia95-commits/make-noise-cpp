@@ -50,6 +50,83 @@ static juce::String captureEngineGuardMsg(bool tf,int i,int count,
   ?"Chưa chụp TF: chưa chạy đo hoặc chưa có TF hợp lệ — mở thiết bị, Chạy, phát Pink trước"
   :"Chưa chụp Spectrum: chưa chạy đo hoặc chưa có sóng RTA hợp lệ — mở thiết bị, bấm Chạy trước");
  return {};}
+// Sweep/X-over dung chung production va selftest (hang 31-36).
+// Wrapper giai chap: chan du lieu vao xau truoc khi goi sweepDeconv
+// (ham goc con tra valid khi Mea/Ref chua NaN/inf), kiem ket qua
+// huu han/cung do dai sau khi goi. coherencePct cua ham goc la ti
+// so dieu hoa gia, khong dung: Capture ghi Coherence NaN (chua do).
+struct SweepChecked{
+ bool valid=false;mn::TFFrame frame;double peakMs=0;juce::String error;};
+static SweepChecked sweepDeconvChecked(const std::vector<float>&mea,
+                                       const std::vector<float>&ref,
+                                       double sampleRate){
+ SweepChecked r;
+ auto bad=[&](const char*m){r.error=juce::String::fromUTF8(m);return r;};
+ if(mea.empty()||ref.empty())return bad("bản ghi Mea/Ref rỗng");
+ if(mea.size()!=ref.size())return bad("Mea/Ref lệch độ dài");
+ if(!std::isfinite(sampleRate)||sampleRate<8000||sampleRate>384000)
+  return bad("sampleRate ngoài 8000..384000");
+ if(mea.size()>1048576)return bad("bản ghi vượt giới hạn FFT 1048576 mẫu");
+ for(size_t i=0;i<mea.size();++i)
+  if(!std::isfinite(mea[i])||!std::isfinite(ref[i]))
+   return bad("Mea/Ref chứa mẫu NaN/inf");
+ auto d=mn::sweepDeconv(mea,ref,(int)std::llround(sampleRate));
+ if(!d.valid)return bad("giải chập Sweep không hợp lệ");
+ const size_t n=d.centerHz.size();
+ if(n==0||d.magDb.size()!=n||d.phaseDeg.size()!=n
+    ||!std::isfinite(d.peakMs))
+  return bad("kết quả giải chập thiếu/lệch mảng");
+ for(size_t i=0;i<n;++i)
+  if(!std::isfinite(d.centerHz[i])||d.centerHz[i]<=0
+     ||!std::isfinite(d.magDb[i])||!std::isfinite(d.phaseDeg[i]))
+   return bad("kết quả giải chập chứa số không hữu hạn");
+ r.frame.centerHz=d.centerHz;r.frame.magDb=d.magDb;
+ r.frame.phaseDeg=d.phaseDeg;
+ r.frame.coherence.assign(n,std::numeric_limits<double>::quiet_NaN());
+ r.frame.delayMs=d.peakMs;r.frame.valid=true;
+ r.peakMs=d.peakMs;r.valid=true;return r;}
+// Ket thuc Sweep: 0 chua xong, 1 stale (doi view/loai/Stop/xrun
+// giua luot) bo ket qua cu, 2 ban ghi/giai chap loi khong Capture
+// gia, 3 Capture TF truc tiep engine da khoa bat ke view hien tai
+// la TF hay Spectrum.
+static int sweepFinishAction(bool done,bool stale,bool recordValid,
+                             bool deconvValid){
+ if(!done)return 0;
+ if(stale)return 1;
+ if(!recordValid||!deconvValid)return 2;
+ return 3;}
+// Huy dat ten Capture Sweep: xoa fresh/accum/frozen, khong luu,
+// luot sau khong ghep du lieu cu.
+static void sweepNameCancel(bool&fresh,mn::TFFrame&accum,bool&frozen){
+ fresh=false;accum=mn::TFFrame{};frozen=false;}
+// X-over 3-way: chi tinh khi du hang va moi so huu han; NaN/thieu
+// du lieu bi chan truoc xoverOptimize3.
+static bool xover3RowsValid(const std::vector<mn::Xover3Row>&rows){
+ if(rows.size()<10)return false;
+ for(auto&r:rows){
+  const double v[10]={r.f,r.subM,r.subP,r.subC,r.midM,r.midP,r.midC,
+                      r.topM,r.topP,r.topC};
+  for(double x:v)if(!std::isfinite(x))return false;
+  if(r.f<=0)return false;}
+ return true;}
+static juce::String xover3ResultText(
+    const std::vector<mn::Xover3Option>&opts3){
+ juce::String t=juce::String::fromUTF8(
+  "X-over 3-way v0636 (Sub/Mid/Treble, loa trần cùng vị trí mic):");
+ int r3=1;
+ for(auto&o:opts3)t+="\n3way #"+juce::String(r3++)
+  +" Fc thấp "+juce::String(o.fcLow,0)+"Hz LR"+juce::String(o.codeLow)
+  +" Fc cao "+juce::String(o.fcHigh,0)+"Hz LR"+juce::String(o.codeHigh)
+  +" delay Mid "+juce::String(o.delayMidMs,2)+"ms"
+  +(o.flipMid?juce::String::fromUTF8(" đảo"):"")
+  +" Treble "+juce::String(o.delayTopMs,2)+"ms"
+  +(o.flipTop?juce::String::fromUTF8(" đảo"):"")
+  +" RMS "+juce::String(o.rmsDb,2)+"dB";
+ return t;}
+// Chi Copy khi co ket qua 3-way that; text loi/thieu du lieu
+// khong co dong "3way #" nen bi chan.
+static bool xover3CopyAllowed(const juce::String&text){
+ return text.contains("3way #");}
 // Thong ke vung chon dung chung TF/Spectrum va selftest. Mag TB
 // theo cong suat, Flat/House RMS quanh Mag TB, slope hoi quy log2,
 // dinh bang nhau giu Hz dau tien cho ca peakHz va pkIx tinh Q.
@@ -1520,7 +1597,7 @@ struct GiaoThoaDialog final:juce::Component{
   reloadTraceSelectors(); // mo dialog: nap selector theo identity da chon
   addAndMakeVisible(xover3Btn);addAndMakeVisible(copy3Btn);
   xover3Btn.onClick=[this]{info.setText(runXover3(),juce::dontSendNotification);};
-  copy3Btn.onClick=[this]{if(last3Text.isNotEmpty())juce::SystemClipboard::copyTextToClipboard(last3Text);};
+  copy3Btn.onClick=[this]{if(xover3CopyAllowed(last3Text))juce::SystemClipboard::copyTextToClipboard(last3Text);};
   applyOptBtn.setButtonText(U("Áp delay tối ưu xem trước"));
   saveBtn.setButtonText(U("Lưu preset"));
   loadBtn.setButtonText(U("Nạp preset"));
@@ -2167,15 +2244,9 @@ struct GiaoThoaDialog final:juce::Component{
       double sM,sP,sC,mM,mP,mC,tM,tP,tC;
       if(!interp(S,hz,sM,sP,sC)||!interp(M,hz,mM,mP,mC)||!interp(T,hz,tM,tP,tC))continue;
       rows3.push_back({hz,sM,sP,sC,mM,mP,mC,tM,tP,tC});}
-     auto opts3=mn::xoverOptimize3(rows3);
-     t+=juce::String::fromUTF8("X-over 3-way v0636 (Sub/Mid/Treble, loa trần cùng vị trí mic):");
-     int r3=1;
-     for(auto&o:opts3)t+="\n3way #"+juce::String(r3++)
-      +" Fc thấp "+juce::String(o.fcLow,0)+"Hz LR"+juce::String(o.codeLow)
-      +" Fc cao "+juce::String(o.fcHigh,0)+"Hz LR"+juce::String(o.codeHigh)
-      +" delay Mid "+juce::String(o.delayMidMs,2)+"ms"+(o.flipMid?juce::String::fromUTF8(" đảo"):"")
-      +" Treble "+juce::String(o.delayTopMs,2)+"ms"+(o.flipTop?juce::String::fromUTF8(" đảo"):"")
-      +" RMS "+juce::String(o.rmsDb,2)+"dB";
+     auto opts3=xover3RowsValid(rows3)?mn::xoverOptimize3(rows3)
+      :std::vector<mn::Xover3Option>{};
+     t=xover3ResultText(opts3);
      if(!opts3.empty()&&!manTgl.getToggleState()){
       auto&o=opts3[0];graph.manHz.clear();graph.manDb.clear();
       for(auto&r:rows3){
@@ -4424,11 +4495,13 @@ bool MainComponent::captureTfEngine(int i,juce::String&msg,const juce::String&na
  auto fail=[this]{sweepCaptureFresh=false;return false;};
  const int fi=juce::jlimit(0,3,i);
  const auto&srcTf=(useFrozen&&fi<(int)frozenTf.size())?frozenTf[fi]:lastTFs[fi];
+ const bool sweepFrameOk=sweepCaptureFresh&&sweepAccum.valid
+  &&!sweepAccum.centerHz.empty();
  const juce::String guard=captureEngineGuardMsg(true,i,tfEngineCount,
-  engine.meters().running.load(),
-  i>=0&&i<4&&srcTf.valid&&!srcTf.centerHz.empty());
+  engine.meters().running.load()||sweepFrameOk,
+  i>=0&&i<4&&(sweepFrameOk||(srcTf.valid&&!srcTf.centerHz.empty())));
  if(guard.isNotEmpty()){msg=guard;return fail();}
- capture.current=sweepCaptureFresh?mn::mergeSweepCapture(sweepAccum,srcTf):srcTf;
+ capture.current=sweepFrameOk?sweepAccum:srcTf;
  capture.perEngine[i]=capture.current;capture.hasCapture=true;sweepCaptureFresh=false;
  auto&st=engine.tfSettings[i];
  double cohSum=0;int cohCnt=0;
@@ -4475,7 +4548,7 @@ void MainComponent::captureSweepTf(int lockedEngine){
  aw->addButton(juce::String::fromUTF8("Hủy"),0,juce::KeyPress(juce::KeyPress::escapeKey));
  if(auto*ed=aw->getTextEditor("capName"))ed->selectAll();
  aw->enterModalState(true,juce::ModalCallbackFunction::create([this,lockedEngine,aw](int r){
-  if(!captureNameDialogSaves(r)){useFrozen=false;sweepCaptureFresh=false;
+  if(!captureNameDialogSaves(r)){sweepNameCancel(sweepCaptureFresh,sweepAccum,useFrozen);
    result.setText(juce::String::fromUTF8("Đã hủy Capture Sweep TF — không lưu trace nào"),juce::dontSendNotification);return;}
   juce::String msg;bool ok=captureTfEngine(lockedEngine,msg,aw->getTextEditorContents("capName").trim());
   if(!ok)sweepCaptureFresh=false;
@@ -5048,6 +5121,107 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     st39.flatIn3Pct==75&&st39.houseIn3Pct==50);}
   check("hàng 40 slope dB/oct vùng kéo",
    std::abs(st.slopeDbOct-3.0)<0.01);}
+ { // Hang 31: giai chap Sweep qua wrapper dung chung production.
+  const int n31=480000;std::vector<float>ref31(n31),mea31(n31,0.0f);
+  unsigned seed31=22222;
+  for(int i=0;i<n31;++i){seed31=seed31*1664525u+1013904223u;
+   ref31[i]=(float)(((seed31>>9)&0x7fffff)/4194304.0-1.0);}
+  for(int i=240;i<n31;++i)mea31[i]=0.5f*ref31[i-240];
+  auto chk31=sweepDeconvChecked(mea31,ref31,48000);
+  double mag1k=1e9;
+  if(chk31.valid)for(size_t i=0;i<chk31.frame.centerHz.size();++i)
+   if(std::abs(std::log2(chk31.frame.centerHz[i]/1000.0))<0.02)
+    mag1k=chk31.frame.magDb[i];
+  bool cohNan=chk31.valid;
+  if(chk31.valid)for(double c:chk31.frame.coherence)
+   cohNan=cohNan&&std::isnan(c);
+  auto meaNan=mea31;meaNan[100]=std::numeric_limits<float>::quiet_NaN();
+  auto meaInf=mea31;meaInf[100]=std::numeric_limits<float>::infinity();
+  check("hàng 31 Sweep giải chập FFT đỉnh 5ms -6dB chặn NaN/inf",
+   chk31.valid&&std::abs(chk31.peakMs-5.0)<0.5
+   &&std::abs(mag1k+6.02)<1.5&&cohNan
+   &&chk31.frame.centerHz.front()<=25
+   &&chk31.frame.centerHz.back()>=16000
+   &&!sweepDeconvChecked({},{},48000).valid
+   &&!sweepDeconvChecked(mea31,{1.0f},48000).valid
+   &&!sweepDeconvChecked(mea31,ref31,100).valid
+   &&!sweepDeconvChecked(meaNan,ref31,48000).valid
+   &&!sweepDeconvChecked(meaInf,ref31,48000).valid);
+  // Hang 32: dinh IR, hai dinh bang nhau giu dinh som, H rong.
+  auto ir32=mn::computeLiveIr(
+   mn::synthTransfer({{5.28,1.0}},48000,8192),
+   std::vector<double>(4097,0.95),48000,8192);
+  auto ir32b=mn::computeLiveIr(
+   mn::synthTransfer({{4.0,1.0},{10.0,1.0}},48000,8192),
+   std::vector<double>(4097,0.95),48000,8192);
+  auto ir32c=mn::computeLiveIr({},{},48000,8192);
+  check("hàng 32 Sweep đỉnh IR hai đỉnh bằng nhau giữ sớm",
+   ir32.valid&&std::abs(ir32.peakMs-5.28)<0.3
+   &&ir32b.valid&&std::abs(ir32b.peakMs-4.0)<0.3
+   &&!ir32c.valid);
+  // Hang 33: xong o TF/Spectrum deu Capture TF; doi view giua
+  // luot stale huy; merge giu diem swept huu han; luu that 1.
+  mn::TFFrame acc33;acc33.valid=true;
+  acc33.centerHz={100,200,400};acc33.magDb={0,
+   std::numeric_limits<double>::quiet_NaN(),-3};
+  acc33.phaseDeg={0,0,0};acc33.coherence={50,50,50};
+  mn::TFFrame swept33=acc33;swept33.magDb={1,2,
+   std::numeric_limits<double>::quiet_NaN()};
+  auto merged33=mn::mergeSweepCapture(acc33,swept33);
+  mn::CaptureStore store33;
+  const bool added33=store33.addToHistory(chk31.frame,"sweep",
+   mn::CaptureStore::kindTF);
+  check("hàng 33 Sweep Capture TF bất kể view stale hủy",
+   sweepFinishAction(true,false,true,true)==3
+   &&sweepFinishAction(true,true,true,true)==1
+   &&sweepFinishAction(true,false,false,true)==2
+   &&sweepFinishAction(true,false,true,false)==2
+   &&sweepFinishAction(false,false,true,true)==0
+   &&merged33.magDb[0]==1&&merged33.magDb[1]==2
+   &&merged33.magDb[2]==-3&&added33
+   &&store33.history.size()==1);
+  // Hang 34: Huy dat ten xoa fresh/accum/frozen, khong tang.
+  bool fresh34=true,frozen34=true;mn::TFFrame accum34=chk31.frame;
+  const size_t hist34=store33.history.size();
+  sweepNameCancel(fresh34,accum34,frozen34);
+  check("hàng 34 Sweep Hủy đặt tên xóa fresh accum frozen",
+   !fresh34&&!frozen34&&accum34.centerHz.empty()
+   &&store33.history.size()==hist34);
+  // Hang 35: X-over 3-way phang, Fc/slope/RMS, LR24 tai Fc,
+  // NaN/thieu hang bi chan.
+  std::vector<mn::Xover3Row>rows35;
+  for(int i=0;i<241;++i){double f=40.0*std::pow(400.0,i/240.0);
+   rows35.push_back({f,0,0,100,0,0,100,0,0,100});}
+  auto opts35=xover3RowsValid(rows35)?mn::xoverOptimize3(rows35)
+   :std::vector<mn::Xover3Option>{};
+  bool opt35=!opts35.empty()&&opts35.size()<=5;
+  for(auto&o:opts35)opt35=opt35&&o.fcLow>=60&&o.fcLow<=160
+   &&o.fcHigh>=1000&&o.fcHigh<=4000
+   &&(o.codeLow==12||o.codeLow==24||o.codeLow==48)
+   &&(o.codeHigh==12||o.codeHigh==24||o.codeHigh==48)
+   &&std::isfinite(o.rmsDb);
+  auto lrFc=mn::xoverFilterResponse(100,100,24,false);
+  auto lr4=mn::xoverFilterResponse(400,100,24,false);
+  auto lrQ=mn::xoverFilterResponse(25,100,24,true);
+  auto rowsNan=rows35;
+  rowsNan[3].midM=std::numeric_limits<double>::quiet_NaN();
+  check("hàng 35 X-over 3-way Fc slope RMS chặn NaN",
+   opt35&&std::abs(lrFc.first+6.02)<0.1
+   &&std::abs(lr4.first+48.2)<0.5
+   &&std::abs(lrQ.first+48.2)<0.5
+   &&!xover3RowsValid(rowsNan)
+   &&!xover3RowsValid({rows35[0],rows35[1],rows35[2],
+                       rows35[3],rows35[4]}));
+  // Hang 36: Copy du 3 dai/so that, chi khi ket qua hop le.
+  auto text36=xover3ResultText(opts35);
+  check("hàng 36 X-over 3-way Copy đủ 3 dải chỉ khi hợp lệ",
+   text36.contains("Sub")&&text36.contains("Mid")
+   &&text36.contains("Treble")&&text36.contains("Fc")
+   &&text36.contains("LR")&&text36.contains("delay")
+   &&text36.contains("RMS")&&xover3CopyAllowed(text36)
+   &&!xover3CopyAllowed(xover3ResultText({}))
+   &&!xover3CopyAllowed(juce::String::fromUTF8(
+        "Chưa đủ dữ liệu 3-way.")));}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
@@ -6495,14 +6669,23 @@ void MainComponent::timerCallback(){
   int sweepSel=juce::jlimit(0,3,tfSelBox.getSelectedId()-1);
   (void)sweepSel; sweepAccumActive=false; // dung accum cong don tung tick, khong gan lai frame cuoi
   lastSweepRecord=engine.stopSweepRecord();auto& sweepRec=lastSweepRecord;
-  if(!sweepRec.valid){sweepCaptureFresh=false;result.setText(juce::String::fromUTF8("Quét xong nhưng ghi Mea/Ref lỗi: ")+sweepRec.error+juce::String::fromUTF8(" — giữ Magnitude cũ, không Capture"),juce::dontSendNotification);}
-  else{sweepCaptureFresh=true;captureSweepTf(sweepEngine);}sweepEngine=-1;sweepRunGen=0;sweepGenType=-1;
+  SweepChecked sweepChk;
+  if(sweepRec.valid)
+   sweepChk=sweepDeconvChecked(sweepRec.mea,sweepRec.ref,sweepRec.sampleRate);
+  const int sweepAct=sweepFinishAction(true,false,sweepRec.valid,sweepChk.valid);
+  if(sweepAct!=3){sweepCaptureFresh=false;sweepAccum=mn::TFFrame{};
+   result.setText(juce::String::fromUTF8("Quét xong nhưng ")
+    +(sweepRec.valid?juce::String::fromUTF8("giải chập Sweep lỗi: ")+sweepChk.error
+                     :juce::String::fromUTF8("ghi Mea/Ref lỗi: ")+sweepRec.error)
+    +juce::String::fromUTF8(" — giữ Magnitude cũ, không Capture"),juce::dontSendNotification);}
+  else{sweepAccum=sweepChk.frame;sweepCaptureFresh=true;
+   captureSweepTf(sweepEngine);}sweepEngine=-1;sweepRunGen=0;sweepGenType=-1;
   int finiteMag[3]={0,0,0},finitePhase[3]={0,0,0},finiteCoh[3]={0,0,0};
   for(size_t k=0;k<sweepAccum.centerHz.size();++k){int band=sweepAccum.centerHz[k]<200?0:(sweepAccum.centerHz[k]<2000?1:2);
    if(k<sweepAccum.magDb.size()&&std::isfinite(sweepAccum.magDb[k]))++finiteMag[band];
    if(k<sweepAccum.phaseDeg.size()&&std::isfinite(sweepAccum.phaseDeg[k]))++finitePhase[band];
    if(k<sweepAccum.coherence.size()&&std::isfinite(sweepAccum.coherence[k]))++finiteCoh[band];}
-  if(sweepRec.valid)result.setText(juce::String::fromUTF8("Sweep one-shot xong: đã giữ Magnitude và tự Capture TF, ")
+  if(sweepAct==3)result.setText(juce::String::fromUTF8("Sweep one-shot xong: giải chập Mea/Ref, đỉnh IR ")+juce::String(sweepChk.peakMs,2)+juce::String::fromUTF8("ms, Coherence chưa đo (NaN), tự Capture TF, ")
    +juce::String((int)sweepAccum.centerHz.size())+juce::String::fromUTF8(" điểm, ")
    +(sweepAccum.centerHz.empty()?juce::String():juce::String(sweepAccum.centerHz.front(),0)+"-"+juce::String(sweepAccum.centerHz.back(),0)+" Hz")
    +juce::String::fromUTF8(", Mag/Phase/Coh hữu hạn thấp/trung/cao ")
