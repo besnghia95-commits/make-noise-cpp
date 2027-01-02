@@ -6399,6 +6399,145 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    labels315&&midLoaded315.getText()=="Phase"
    &&botLoaded315.getText()=="Magnitude");
   dir315.deleteRecursively();}
+ { // CI316: dropdown/Capture Suite/kinh lup/Default Tab that.
+  auto dir316=juce::File::getSpecialLocation(
+   juce::File::tempDirectory).getChildFile("mn-ci316");
+  dir316.deleteRecursively();dir316.createDirectory();
+  juce::ComboBox phase316,mag316;
+  phase316.addItemList({tfFrameOrderLabel(1,0),tfFrameOrderLabel(1,1),
+   tfFrameOrderLabel(1,2),tfFrameOrderLabel(1,3)},1);
+  mag316.addItemList({tfFrameOrderLabel(2,0),tfFrameOrderLabel(2,1),
+   tfFrameOrderLabel(2,2),tfFrameOrderLabel(2,3)},1);
+  int phaseType316=0,magType316=0;
+  phase316.onChange=[&]{phaseType316=tfPaneTypeFromSelectedId(
+   1,phase316.getSelectedId());};
+  mag316.onChange=[&]{magType316=tfPaneTypeFromSelectedId(
+   2,mag316.getSelectedId());};
+  bool ok16=true;const int seq16[5]={1,4,2,3,1};
+  const int types16[5]={1,2,5,6,1};
+  for(int i=0;i<5;++i){
+   phase316.setSelectedId(seq16[i],juce::dontSendNotification);
+   if(phase316.onChange)phase316.onChange();
+   ok16=ok16&&phaseType316==types16[i]
+    &&phase316.getText()==tfFrameLabel(types16[i]);}
+  check("hàng 16 CI316 ComboBox Phase chọn vòng nhãn",ok16);
+  bool ok17=true;const int seq17[5]={1,3,4,2,1};
+  const int types17[5]={2,1,6,5,2};
+  for(int i=0;i<5;++i){
+   mag316.setSelectedId(seq17[i],juce::dontSendNotification);
+   if(mag316.onChange)mag316.onChange();
+   ok17=ok17&&magType316==types17[i]
+    &&mag316.getText()==tfFrameLabel(types17[i]);}
+  check("hàng 17 CI316 ComboBox Magnitude chọn vòng nhãn",ok17);
+  mn::CaptureStore store316;mn::TFFrame fr316;fr316.valid=true;
+  fr316.centerHz={100,1000};fr316.magDb={0,0};
+  fr316.phaseDeg={0,0};fr316.coherence={0.9,0.9};
+  bool added316=store316.addToHistory(fr316,"[TF] Loa full 1",
+    mn::CaptureStore::kindTF)
+   &&store316.addToHistory(fr316,"[TF] Sub 1",
+    mn::CaptureStore::kindTF)
+   &&store316.history.size()==2;
+  auto draw316=[&](bool showData){
+   juce::Image img(juce::Image::ARGB,80,80,true);
+   juce::Graphics g(img);g.fillAll(juce::Colours::black);
+   if(sessionFolderIconVisible(showData,true,true)){
+    g.setColour(sessionFolderColour());g.fillRect(2,4,20,14);
+    g.fillRect(2,0,10,6);
+    g.setColour(juce::Colours::black);g.drawRect(2,4,20,14,1);}
+   for(int r=0;r<2;++r){int y=24+r*28;
+    g.setColour(captureIconColour(store316.colourAt(r)));
+    g.fillRect(8,y,14,18);
+    g.setColour(juce::Colours::black);g.drawRect(8,y,14,18,1);
+    g.drawLine(16.0f,(float)y,22.0f,(float)y+6,1.0f);
+    if(captureHiddenXVisible(store316.histVisible,r)){
+     g.setColour(juce::Colours::red);
+     g.drawLine(6.0f,(float)y,24.0f,(float)y+18,2.5f);
+     g.drawLine(24.0f,(float)y,6.0f,(float)y+18,2.5f);}}
+   return img;};
+  auto count316=[](const juce::Image&img,juce::Colour c,
+                   int x0,int y0,int x1,int y1){
+   int n=0;for(int y=y0;y<y1;++y)for(int x=x0;x<x1;++x)
+    if(img.getPixelAt(x,y).getARGB()==c.getARGB())++n;return n;};
+  auto img316=draw316(true);auto imgOff316=draw316(false);
+  int yellow316=count316(img316,sessionFolderColour(),0,0,30,22);
+  check("hàng 3 CI316 thư mục vàng offscreen cổng hiện ẩn",
+   added316&&img316.getPixelAt(12,11).getARGB()
+     ==sessionFolderColour().getARGB()
+   &&yellow316>=200&&yellow316<=340
+   &&count316(imgOff316,sessionFolderColour(),0,0,30,22)==0
+   &&!sessionFolderIconVisible(true,false,true)
+   &&!sessionFolderIconVisible(true,true,false));
+  bool ok4=added316
+   &&store316.colourAt(0)!=store316.colourAt(1);
+  for(int r=0;r<2;++r){int y=24+r*28;
+   auto c=mn::CaptureStore::captureColour(store316.colourAt(r));
+   ok4=ok4&&img316.getPixelAt(12,y+12).getARGB()==c.getARGB()
+    &&count316(img316,c,8,y,22,y+18)>100;}
+  check("hàng 4 CI316 icon màu từng hàng offscreen",ok4);
+  int redBefore316=count316(img316,juce::Colours::red,0,52,30,70);
+  bool toggled316=store316.toggleVisible(1)
+   &&store316.histVisible.size()>1&&!store316.histVisible[1];
+  auto imgHidden316=draw316(true);
+  int redHidden316=count316(imgHidden316,juce::Colours::red,0,52,30,70);
+  bool restored316=store316.toggleVisible(1)
+   &&store316.histVisible[1];
+  auto imgRestored316=draw316(true);
+  int redRestored316=count316(imgRestored316,juce::Colours::red,
+   0,52,30,70);
+  check("hàng 5 CI316 X đỏ ẩn hiện lại toggleVisible thật",
+   added316&&toggled316&&redHidden316>redBefore316+10
+   &&restored316&&redRestored316==redBefore316);
+  juce::TextEditor search316;juce::Label icon316;
+  icon316.setText(captureSearchIconText(),juce::dontSendNotification);
+  std::vector<int> filtered316;
+  search316.onTextChange=[&]{filtered316.clear();
+   for(size_t i=0;i<store316.history.size();++i){
+    if(store316.kindAt((int)i)!=mn::CaptureStore::kindTF)continue;
+    juce::String meta=i<store316.histMeta.size()
+     ?store316.histMeta[i]:juce::String();
+    if(captureSearchMatches(search316.getText(),meta))
+     filtered316.push_back((int)i);}};
+  auto query316=[&](const char*q){
+   search316.setText(q,juce::dontSendNotification);
+   if(search316.onTextChange)search316.onTextChange();
+   return filtered316;};
+  check("hàng 25 CI316 kính lúp TextEditor lọc trace thật",
+   added316&&icon316.getText()==captureSearchIconText()
+   &&query316("LOA")==std::vector<int>{0}
+   &&query316("sub")==std::vector<int>{1}
+   &&query316("")==std::vector<int>({0,1})
+   &&query316("treble").empty());
+  juce::ComboBox tab316;tab316.addItem("Default Tab",defaultTabId());
+  tab316.addItem("Tab 2",2);tab316.addItem("Tab 3",3);
+  int active316=0;
+  tab316.onChange=[&]{int n=tabIndexFromId(tab316.getSelectedId(),
+    3,active316);if(n>=0)active316=n;};
+  auto selectTab316=[&](int id){
+   tab316.setSelectedId(id,juce::dontSendNotification);
+   if(tab316.onChange)tab316.onChange();return active316;};
+  bool tabSeq316=selectTab316(3)==2&&selectTab316(3)==2
+   &&selectTab316(1)==0&&selectTab316(2)==1;
+  auto obj316=new juce::DynamicObject();
+  obj316->setProperty("activeTab",active316);
+  auto json316=dir316.getChildFile("tab.json");
+  bool saved316=writeAtomicText(json316,
+   juce::JSON::toString(juce::var(obj316)));
+  auto parsed316=juce::JSON::parse(json316.loadFileAsString());
+  int loadedTab316=(int)parsed316.getProperty("activeTab",0);
+  juce::ComboBox tabLoaded316;
+  tabLoaded316.addItem("Default Tab",defaultTabId());
+  tabLoaded316.addItem("Tab 2",2);tabLoaded316.addItem("Tab 3",3);
+  tabLoaded316.setSelectedId(loadedTab316+1,
+   juce::dontSendNotification);
+  juce::Label session316;
+  session316.setText(defaultTabSessionLabel(),
+   juce::dontSendNotification);
+  check("hàng 26 CI316 Default Tab đổi lưu nạp Session Data",
+   tabSeq316&&saved316&&loadedTab316==1
+   &&tabLoaded316.getText()=="Tab 2"
+   &&session316.getText()
+     ==juce::String::fromUTF8("Default Tab\nSession Data"));
+  dir316.deleteRecursively();}
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
