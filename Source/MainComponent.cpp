@@ -6277,6 +6277,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
      "Vùng Hz không hợp lệ: nhập dạng 100-600, cần 10≤đầu<cuối≤40000"));}
 }
 }
+}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
