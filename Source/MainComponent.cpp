@@ -978,8 +978,8 @@ static PeqDlgLayout peqDlgLayout(int W,int H,int nTog,int infoDesired){
 static bool validateBoostCut322(
     const std::vector<mn::PeqPoint>&pts,
     const std::vector<mn::PeqTraceInput>&traces,
-    juce::String&error){
- error.clear();
+    juce::String&error,juce::String&warnings){
+ error.clear();warnings.clear();
  for(size_t i=0;i<pts.size();++i){auto&p=pts[i];if(!p.enabled)continue;
   if(!std::isfinite(p.hz)||p.hz<40||p.hz>16000
      ||!std::isfinite(p.gainDb)||p.gainDb<-12.0||p.gainDb>3.0
@@ -991,6 +991,25 @@ static bool validateBoostCut322(
    if(pts[j].enabled&&std::abs(pts[j].hz-p.hz)<1e-9){
     error=juce::String::fromUTF8("Hai băng trùng tâm Hz, chưa áp dụng/xuất");
     return false;}}
+ for(size_t i=0;i<pts.size();++i){auto&p=pts[i];if(!p.enabled)continue;
+  if(p.gainDb==0.0){
+   if(warnings.isNotEmpty())warnings+="\n";
+   warnings+=juce::String::fromUTF8("Cảnh báo PEQ")
+    +juce::String((int)i+1)
+    +juce::String::fromUTF8(" bật nhưng gain 0 dB: băng không có tác dụng, tắt hoặc sửa gain");}
+  if(p.gainDb<-9.0){
+   if(warnings.isNotEmpty())warnings+="\n";
+   warnings+=juce::String::fromUTF8("Cảnh báo cut sâu PEQ")
+    +juce::String((int)i+1)+" "+juce::String(p.gainDb,1)
+    +juce::String::fromUTF8(" dB (sâu hơn -9 dB): kiểm predicted sau EQ trước khi nhập DSP");}
+  for(size_t j=i+1;j<pts.size();++j){
+   if(!pts[j].enabled)continue;
+   double oct=std::abs(std::log2(pts[j].hz/p.hz));
+   if(oct>1e-9&&oct<1.0/12.0){
+    if(warnings.isNotEmpty())warnings+="\n";
+    warnings+=juce::String::fromUTF8("Cảnh báo hai tâm PEQ")
+     +juce::String((int)i+1)+"/PEQ"+juce::String((int)j+1)
+     +juce::String::fromUTF8(" cách nhau dưới 1/12 octave: đáp ứng chồng lấn, kiểm predicted sau EQ");}}}
  for(int i=0;i<=240;++i){
   double hz=40.0*std::pow(400.0,i/240.0);
   double tot=mn::peqTotalResponseDb(hz,pts);
@@ -999,49 +1018,105 @@ static bool validateBoostCut322(
     +juce::String(hz,0)+juce::String::fromUTF8(" Hz, chưa áp dụng/xuất");
    return false;}}
  for(size_t i=0;i<pts.size();++i){auto&p=pts[i];
-  if(!p.enabled||p.gainDb<=0||traces.empty())continue;
+  if(!p.enabled||p.gainDb<=0)continue;
   double cohSum=0;int cohN=0;double magMin=1e9,magMax=-1e9;
-  double covLo=1e18,covHi=0;
+  std::vector<double> covHz;
   for(auto&t:traces){auto&f=t.frame;
    for(size_t k=0;k<f.centerHz.size()&&k<f.coherence.size()
         &&k<f.magDb.size();++k){
-    if(f.coherence[k]>=0.5&&std::isfinite(f.magDb[k])){
-     covLo=std::min(covLo,f.centerHz[k]);
-     covHi=std::max(covHi,f.centerHz[k]);}
-    if(std::abs(std::log2(f.centerHz[k]/p.hz))<=1.0/12.0
-       &&std::isfinite(f.coherence[k])){
-     cohSum+=f.coherence[k];++cohN;}}
+    if(!std::isfinite(f.centerHz[k])||f.centerHz[k]<=0
+       ||!std::isfinite(f.magDb[k])
+       ||!std::isfinite(f.coherence[k])
+       ||f.coherence[k]<0||f.coherence[k]>1)continue;
+    if(f.coherence[k]>=0.5)covHz.push_back(f.centerHz[k]);
+    if(std::abs(std::log2(f.centerHz[k]/p.hz))<=1.0/12.0){
+     cohSum+=f.coherence[k];++cohN;}}}
    double mag=0,coh=0,ref=0;
    if(interpFrame321(f,p.hz,mag,coh)&&anchorDb321(f,ref)){
     magMin=std::min(magMin,mag-ref);
     magMax=std::max(magMax,mag-ref);}}
   double cohAvg=cohN?cohSum/cohN:0;
   double cap=3.0;juce::String why;
-  if(cohAvg<0.5){cap=0;why=juce::String::fromUTF8("coherence dưới 50%");}
+  if(cohAvg<0.5){cap=0;why=cohN?juce::String::fromUTF8("coherence dưới 50%")
+   :juce::String::fromUTF8("không có dữ liệu coherence");}
   else if(cohAvg<0.7){cap=1.5;why=juce::String::fromUTF8("coherence 50-70%");}
   if(magMin<-9.0||(magMax-magMin)>6.0){
    cap=std::min(cap,1.0);
    why=juce::String::fromUTF8("null/dispersion — không boost đầy");}
-  if(covHi>0&&(p.hz<covLo*std::pow(2.0,1.0/12.0)
-     ||p.hz>covHi/std::pow(2.0,1.0/12.0))){
-   cap=0;why=juce::String::fromUTF8("mép coverage");}
+  {std::sort(covHz.begin(),covHz.end());
+   bool inCov=false;double lo=0,prev=0;
+   for(size_t k=0;k<=covHz.size();++k){
+    bool brk=k==covHz.size()
+     ||(k>0&&std::log2(covHz[k]/prev)>0.09);
+    if(k==0&&!covHz.empty())lo=covHz[0];
+    if(brk&&k>0){
+     if(p.hz>=lo*std::pow(2.0,1.0/12.0)
+        &&p.hz<=prev/std::pow(2.0,1.0/12.0))inCov=true;
+     if(k<covHz.size())lo=covHz[k];}
+    if(k<covHz.size())prev=covHz[k];}
+   if(!inCov){cap=0;
+    why=juce::String::fromUTF8("mép/khoảng trống coverage");}}
   if(p.gainDb>cap+1e-9){
    error=juce::String::fromUTF8("PEQ")+juce::String((int)i+1)
     +juce::String::fromUTF8(" boost vượt trần an toàn (")+why
     +juce::String::fromUTF8(", tối đa +")+juce::String(cap,1)
     +juce::String::fromUTF8(" dB), chưa áp dụng/xuất");
    return false;}}
+ for(size_t i=0;i<pts.size();++i){auto&p=pts[i];
+  if(!p.enabled||p.gainDb>=0||traces.empty())continue;
+  double cohSum=0;int cohN=0,excess=0;
+  for(auto&t:traces){auto&f=t.frame;
+   for(size_t k=0;k<f.centerHz.size()&&k<f.coherence.size()
+        &&k<f.magDb.size();++k){
+    if(!std::isfinite(f.centerHz[k])||f.centerHz[k]<=0
+       ||!std::isfinite(f.magDb[k])
+       ||!std::isfinite(f.coherence[k])
+       ||f.coherence[k]<0||f.coherence[k]>1)continue;
+    if(std::abs(std::log2(f.centerHz[k]/p.hz))<=1.0/12.0){
+     cohSum+=f.coherence[k];++cohN;}}
+   double mag=0,coh=0,ref=0;
+   if(interpFrame321(f,p.hz,mag,coh)
+      &&(anchorDb321(f,ref)?mag-ref:mag)>1.0)++excess;}
+  double cohAvg=cohN?cohSum/cohN:0;
+  if(cohAvg<0.5){
+   if(p.q>1.0||excess<2){
+    error=juce::String::fromUTF8("PEQ")+juce::String((int)i+1)
+     +juce::String::fromUTF8(" cut tại coherence thấp chỉ được Q rộng (Q<=1) khi ít nhất 2 vị trí cùng thừa mức, chưa áp dụng/xuất");
+    return false;}
+   if(warnings.isNotEmpty())warnings+="\n";
+   warnings+=juce::String::fromUTF8("Cảnh báo PEQ")
+    +juce::String((int)i+1)
+    +juce::String::fromUTF8(" cut coherence thấp, Q rộng, nhiều vị trí cùng thừa mức: đo lại sau khi nhập");}}
  return true;}
+static juce::String predictedDipWarning322(const mn::PeqResult&r){
+ double worst=0,worstHz=0;
+ size_t n=std::min(r.gridHz.size(),
+  std::min(r.beforeDb.size(),
+   std::min(r.afterDb.size(),r.targetDb.size())));
+ for(size_t i=0;i<n;++i){
+  if(i<r.validBand.size()&&!r.validBand[i])continue;
+  if(!std::isfinite(r.gridHz[i])||!std::isfinite(r.beforeDb[i])
+     ||!std::isfinite(r.afterDb[i])||!std::isfinite(r.targetDb[i]))
+   continue;
+  double devB=r.beforeDb[i]-r.targetDb[i];
+  double devA=r.afterDb[i]-r.targetDb[i];
+  if(devA<-2.0&&devB>-2.0&&devA<devB-1.0&&devA<worst){
+   worst=devA;worstHz=r.gridHz[i];}}
+ if(worstHz<=0)return {};
+ return juce::String::fromUTF8("Cảnh báo predicted tạo lõm mới ")
+  +juce::String(worst,1)+juce::String::fromUTF8(" dB so target tại ")
+  +juce::String(worstHz,0)
+  +juce::String::fromUTF8(" Hz ở vùng kề bên: cân nhắc refit/loại băng, đo lại sau khi nhập");}
 
 struct AutoPeqDialog final:juce::Component{
  std::vector<mn::PeqTraceInput> all;
- std::vector<mn::PeqTraceInput> chosen;
+ std::vector<mn::PeqTraceInput> chosen,validatorTraces322;
  mn::PeqResult result; int targetType=0;
  // Giai doan 9: House tuy bien + Target CSV
  juce::TextEditor houseDbEd,houseCornerEd;
  juce::Label houseDbLab,houseCornerLab,pointHead[4];
  juce::TextButton loadTargetButton,savePresetButton;
- TargetPreset321 targetPreset321;juce::String multiSummary321;
+ TargetPreset321 targetPreset321;juce::String multiSummary321,lastWarn322;
  mn::Curve targetCurve; juce::String targetCurveName;
  std::shared_ptr<juce::FileChooser> targetChooser; std::shared_ptr<juce::FileChooser> exportChooser;
  std::function<double(double)> customFn;
@@ -1177,7 +1252,7 @@ struct AutoPeqDialog final:juce::Component{
   {auto fs=fitDialogSize(1100,700);setSize(fs.x,fs.y);}
  }
  void run(){
-  chosen.clear();
+  chosen.clear();validatorTraces322.clear();lastWarn322.clear();
   for(size_t i=0;i<all.size()&&i<8;++i)
    if(traceToggles[i].getToggleState())chosen.push_back(all[i]);
   if(chosen.empty()){result={};multiSummary321.clear();
@@ -1198,6 +1273,11 @@ struct AutoPeqDialog final:juce::Component{
     result={};result.error=multiSummary321;
     info.setText(result.error,juce::dontSendNotification);
     resized();return;}
+   for(auto&it:mp){
+    if(it.weight==0||it.label.trim().isEmpty())continue;
+    bool dup=false;
+    for(auto&c:validatorTraces322)if(c.name==it.label)dup=true;
+    if(!dup)validatorTraces322.push_back({it.label,it.frame});}
    auto mr=combineMultiPos321(mp);
    multiSummary321=mr.valid
     ?juce::String::fromUTF8("\nNhiều vị trí: dùng ")
@@ -1271,8 +1351,23 @@ struct AutoPeqDialog final:juce::Component{
    customFn=[curve](double hz){return mn::curveDbAt(curve,hz);};
    result=mn::runAutoPeqCustom(chosen,customFn,"Target CSV "+targetCurveName,maxPoints);}
   else result=mn::runAutoPeq(chosen,targetType,maxPoints);
+  if(result.valid){ // solver qua cung validator boost/cut (CI322)
+   juce::String verr,vwarn;
+   auto&vt=validatorTraces322.empty()?chosen:validatorTraces322;
+   if(!validateBoostCut322(result.points,vt,verr,vwarn)){
+    result.valid=false;
+    result.error=juce::String::fromUTF8(
+     "Kết quả solver bị validator boost/cut chặn: ")+verr;}
+   else{lastWarn322=vwarn;
+    auto dip=predictedDipWarning322(result);
+    if(dip.isNotEmpty()){
+     if(lastWarn322.isNotEmpty())lastWarn322+="\n";
+     lastWarn322+=dip;}}}
   refresh(); // invalid cung refresh: hien error, metrics trong
   graph.repaint();
+  if(result.valid&&lastWarn322.isNotEmpty()){
+   info.setText(info.getText()+"\n"+lastWarn322,
+    juce::dontSendNotification);resized();}
  }
  void refresh(){
   for(int i=0;i<8;++i){
@@ -1353,6 +1448,7 @@ struct AutoPeqDialog final:juce::Component{
      "House tùy biến đã đổi sau lần tính: bấm Tính Auto PEQ lại trước khi áp dụng/xuất"),
      juce::dontSendNotification);return false;}}
   if(result.points.empty()){ // valid 0 diem (trace phang): xuat duoc (M1)
+   lastWarn322.clear();
    info.setText(juce::String::fromUTF8(
     "Kết quả hợp lệ với 0 điểm PEQ: không cần sửa điểm, xuất text/CSV được"),
     juce::dontSendNotification);return true;}
@@ -1376,14 +1472,24 @@ struct AutoPeqDialog final:juce::Component{
   if(!mn::peqPointsValid(pts,&perr)){
    info.setText(perr+juce::String::fromUTF8(", chưa áp dụng điểm nào"),
     juce::dontSendNotification);return false;}
-  juce::String verr;
-  if(!validateBoostCut322(pts,chosen,verr)){
+  juce::String verr,vwarn;
+  if(!validateBoostCut322(pts,
+      validatorTraces322.empty()?chosen:validatorTraces322,
+      verr,vwarn)){
    info.setText(verr,juce::dontSendNotification);return false;}
+  lastWarn322=vwarn;
   result.points=pts;
   if(targetType>=2&&customFn)
    mn::recomputePeqPredictionCustom(result,chosen,customFn);
   else mn::recomputePeqPrediction(result,chosen,targetType);
+  {auto dip=predictedDipWarning322(result);
+   if(dip.isNotEmpty()){
+    if(lastWarn322.isNotEmpty())lastWarn322+="\n";
+    lastWarn322+=dip;}}
   refresh();graph.repaint();
+  if(lastWarn322.isNotEmpty()){
+   info.setText(info.getText()+"\n"+lastWarn322,
+    juce::dontSendNotification);resized();}
   return result.valid;
  }
  void exportFile(bool csv){
@@ -1393,7 +1499,9 @@ struct AutoPeqDialog final:juce::Component{
   auto txt=csv?mn::peqExportCsv(result):mn::peqExportText(result);
   juce::SystemClipboard::copyTextToClipboard(txt);
   auto choice=peqExportChoice(csv);
-  launchSaveText(exportChooser,choice.name,choice.ext,txt,info,juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP."));
+  launchSaveText(exportChooser,choice.name,choice.ext,txt,info,
+   juce::String::fromUTF8(" và sao chép. Chỉ nhập tay DSP.")
+   +(lastWarn322.isEmpty()?juce::String():"\n"+lastWarn322));
  }
  void resized()override{
   // Chan keo nho duoi muc hop ly (M4); man hinh/DPI ep nho hon thi
@@ -7466,27 +7574,109 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&mr321.coveragePoints>=40&&mr321.worstLabel.isNotEmpty()
    &&!mr321.excluded.isEmpty());
   { // CI322 hang 115/116 validator boost/cut [DU LIEU MAU]
-   std::vector<mn::PeqTraceInput> tr322;
-   for(auto&it:eq321)tr322.push_back({it.label,it.frame});
-   juce::String e322;
+   auto flat322=synth321(0);
+   std::vector<mn::PeqTraceInput> tr322{
+    {juce::String::fromUTF8("phẳng [DỮ LIỆU MẪU]"),flat322}};
+   juce::String e322,w322;
    bool boostOk=validateBoostCut322(
-     {{250,3.0,2.0,true}},tr322,e322)
-    &&!validateBoostCut322({{250,3.5,2.0,true}},tr322,e322)
+     {{250,3.0,2.0,true}},tr322,e322,w322)
+    &&!validateBoostCut322({{250,3.5,2.0,true}},tr322,e322,w322)
     &&!validateBoostCut322(
-      {{250,3.0,0.4,true},{260,3.0,0.4,true}},tr322,e322);
+      {{250,3.0,0.4,true},{260,3.0,0.4,true}},tr322,e322,w322);
    auto lowCoh=tr322;
    for(auto&t:lowCoh)
     for(auto&c:t.frame.coherence)c=0.3;
    boostOk=boostOk
-    &&!validateBoostCut322({{250,1.0,2.0,true}},lowCoh,e322);
+    &&!validateBoostCut322({{250,1.0,2.0,true}},lowCoh,e322,w322)
+    &&!validateBoostCut322({{250,3.0,2.0,true}},{},e322,w322)
+    &&validateBoostCut322({{250,-3.0,2.0,true}},{},e322,w322);
+   auto midCoh=tr322;
+   for(auto&t:midCoh)
+    for(auto&c:t.frame.coherence)c=0.6;
+   boostOk=boostOk
+    &&validateBoostCut322({{250,1.5,2.0,true}},midCoh,e322,w322)
+    &&!validateBoostCut322({{250,2.0,2.0,true}},midCoh,e322,w322);
+   std::vector<mn::PeqTraceInput> null322{
+    {juce::String::fromUTF8("null [DỮ LIỆU MẪU]"),synth321(-12)}};
+   boostOk=boostOk
+    &&validateBoostCut322({{250,1.0,2.0,true}},null322,e322,w322)
+    &&!validateBoostCut322({{250,2.0,2.0,true}},null322,e322,w322);
+   std::vector<mn::PeqTraceInput> disp322{
+    {juce::String::fromUTF8("disp1 [DỮ LIỆU MẪU]"),synth321(6)},
+    {juce::String::fromUTF8("disp2 [DỮ LIỆU MẪU]"),synth321(-3)}};
+   boostOk=boostOk
+    &&validateBoostCut322({{250,1.0,2.0,true}},disp322,e322,w322)
+    &&!validateBoostCut322({{250,2.0,2.0,true}},disp322,e322,w322);
+   auto edge322=tr322;
+   for(auto&t:edge322)
+    for(size_t k=0;k<t.frame.centerHz.size();++k)
+     if(t.frame.centerHz[k]<200.0)t.frame.coherence[k]=0.0;
+   boostOk=boostOk
+    &&!validateBoostCut322({{210,1.0,2.0,true}},edge322,e322,w322)
+    &&validateBoostCut322({{250,1.0,2.0,true}},edge322,e322,w322);
+   auto gap322=tr322;
+   for(auto&t:gap322)
+    for(size_t k=0;k<t.frame.centerHz.size();++k)
+     if(t.frame.centerHz[k]>=240.0&&t.frame.centerHz[k]<=260.0)
+      t.frame.magDb[k]=std::numeric_limits<double>::quiet_NaN();
+   boostOk=boostOk
+    &&!validateBoostCut322({{250,1.0,2.0,true}},gap322,e322,w322)
+    &&validateBoostCut322({{500,1.0,2.0,true}},gap322,e322,w322)
+    &&validateBoostCut322({{250,0.0,2.0,true}},tr322,e322,w322)
+    &&w322.contains("gain 0");
+   {AutoPeqDialog dlg322(disp322);
+    dlg322.runButton.onClick();
+    bool solverGate=!dlg322.result.valid
+     ||validateBoostCut322(dlg322.result.points,
+        dlg322.validatorTraces322,e322,w322);
+    bool uiDisp=false;
+    if(dlg322.result.valid&&!dlg322.result.points.empty()){
+     dlg322.pointEnable[0].setToggleState(
+      true,juce::dontSendNotification);
+     dlg322.hzEd[0].setText("250",juce::dontSendNotification);
+     dlg322.gainEd[0].setText("2",juce::dontSendNotification);
+     dlg322.qEd[0].setText("2",juce::dontSendNotification);
+     dlg322.applyButton.onClick();
+     uiDisp=dlg322.info.getText().contains("null/dispersion");}
+    boostOk=boostOk&&solverGate&&uiDisp
+     &&dlg322.validatorTraces322.size()==2;}
    check("hàng 115 CI322 trần boost coherence tổng",boostOk);
    bool cutOk=validateBoostCut322(
-     {{250,-9.0,2.0,true}},tr322,e322)
-    &&!validateBoostCut322({{250,-12.5,2.0,true}},tr322,e322)
+     {{250,-9.0,2.0,true}},tr322,e322,w322)&&w322.isEmpty()
+    &&!validateBoostCut322({{250,-12.5,2.0,true}},tr322,e322,w322)
     &&!validateBoostCut322(
-      {{250,-9.0,0.4,true},{260,-9.0,0.4,true}},tr322,e322)
+      {{250,-9.0,0.4,true},{260,-9.0,0.4,true}},tr322,e322,w322)
     &&!validateBoostCut322(
-      {{250,-6.0,2.0,true},{250,-6.0,2.0,true}},tr322,e322);
+      {{250,-6.0,2.0,true},{250,-6.0,2.0,true}},tr322,e322,w322);
+   cutOk=cutOk
+    &&validateBoostCut322({{250,-10.0,2.0,true}},tr322,e322,w322)
+    &&w322.contains(juce::String::fromUTF8("cut sâu"))
+    &&validateBoostCut322(
+      {{250,-3.0,2.0,true},{260,-3.0,2.0,true}},tr322,e322,w322)
+    &&w322.contains("1/12");
+   std::vector<mn::PeqTraceInput> lowCut322{
+    {juce::String::fromUTF8("cut1 [DỮ LIỆU MẪU]"),synth321(6)},
+    {juce::String::fromUTF8("cut2 [DỮ LIỆU MẪU]"),synth321(6)}};
+   for(auto&t:lowCut322)
+    for(auto&c:t.frame.coherence)c=0.3;
+   cutOk=cutOk
+    &&!validateBoostCut322({{250,-3.0,2.0,true}},lowCut322,e322,w322)
+    &&validateBoostCut322({{250,-3.0,0.7,true}},lowCut322,e322,w322)
+    &&w322.contains(juce::String::fromUTF8("coherence thấp"))
+    &&!validateBoostCut322({{250,-3.0,0.7,true}},
+        {lowCut322[0]},e322,w322);
+   {mn::PeqResult dip322;dip322.valid=true;
+    dip322.gridHz={200,250,320};dip322.beforeDb={0,0,0};
+    dip322.afterDb={-3,0,-2.5};dip322.targetDb={0,0,0};
+    dip322.validBand={true,true,true};
+    cutOk=cutOk&&predictedDipWarning322(dip322).contains(
+      juce::String::fromUTF8("lõm mới"));
+    dip322.afterDb={-1,0,-1};
+    cutOk=cutOk&&predictedDipWarning322(dip322).isEmpty();}
+   {AutoPeqDialog dlg0(tr322);
+    dlg0.result={};dlg0.result.valid=true;
+    dlg0.lastWarn322="canh bao cu";
+    cutOk=cutOk&&dlg0.applyEdits()&&dlg0.lastWarn322.isEmpty();}
    check("hàng 116 CI322 trần cut chồng lấn tổng",cutOk);}
   dir321.deleteRecursively();}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
