@@ -6840,8 +6840,9 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    auto csvFile=dir319.getChildFile("auto-peq.csv");
    bool exported=writeAtomicText(txtFile,txt)
     &&writeAtomicText(csvFile,csv)
-    &&txtFile.loadFileAsString()==txt
-    &&csvFile.loadFileAsString()==csv&&csv.contains("250");
+    &&txtFile.loadFileAsString().replace("\r\n","\n")==txt
+    &&csvFile.loadFileAsString().replace("\r\n","\n")==csv
+    &&csv.contains("250");
    mn::Curve curve;juce::String err;
    bool loaded=mn::parseCurveCsv(
      "100,3\n1000,0\n10000,0\n",curve,err);
