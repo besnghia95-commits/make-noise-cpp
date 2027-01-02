@@ -6584,7 +6584,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
      if(x>=14&&x<=26)++jumpPixels;
      if(x>=34&&x<=46)++normalPixels;}}
    check("hàng 63 CI317 Phase wrap CaptureStore offscreen",added&&store.history.size()==1
-    &&store.history[0].phaseDeg==fr.phaseDeg
+    &&store.history[0].phaseDeg==std::vector<double>({170,-170,-150,180,180})
     &&std::abs(phaseStepDeg(170.0,-170.0)-20.0)<1e-9
     &&std::abs(phaseStepDeg(-170.0,-150.0)-20.0)<1e-9
     &&jumpPixels==0&&normalPixels>0);}
