@@ -804,8 +804,8 @@ static bool anchorDb321(const mn::TFFrame&f,double&anchor){
   if(hz<891.0||hz>1122.0)continue;
   if(!std::isfinite(f.magDb[i])||!std::isfinite(f.coherence[i])
      ||f.coherence[i]<0.5||f.coherence[i]>1)continue;
-  sum+=f.magDb[i];++n;}
- if(n<3)return false;anchor=sum/n;return true;}
+  sum+=std::pow(10.0,f.magDb[i]/10.0);++n;}
+ if(n<3)return false;anchor=10.0*std::log10(sum/n);return true;}
 static MultiPosResult321 combineMultiPos321(
     const std::vector<MultiPos321>&in){
  MultiPosResult321 r;std::vector<MultiPos321> used;
@@ -829,18 +829,18 @@ static MultiPosResult321 combineMultiPos321(
  for(auto&u:used){wsum+=u.weight;wmax=juce::jmax(wmax,u.weight);}
  r.maxWeightSharePct=100.0*wmax/wsum;
  r.warnDominant=r.maxWeightSharePct>70.0;
- std::vector<double> disp;
+ std::vector<double> disp,effW(used.size(),0.0);
  r.combined.valid=true;
  for(int i=0;i<=240;++i){
   double hz=40.0*std::pow(400.0,i/240.0);
   double sw=0,sp=0,sm=0,sc=0;std::vector<double> mags,ws;
-  for(auto&u:used){double mag=0,coh=0;
+  for(size_t ui=0;ui<used.size();++ui){auto&u=used[ui];double mag=0,coh=0;
    if(!interpFrame321(u.frame,hz,mag,coh))continue;
    if(coh<0.5)continue;double ref=0;
    if(!anchorDb321(u.frame,ref))continue;
    mag-=ref;double w=u.weight*coh;if(w<=0)continue;
    sw+=w;sp+=w*std::pow(10.0,mag/10.0);sm+=w*mag;sc+=w*coh;
-   mags.push_back(mag);ws.push_back(w);}
+   mags.push_back(mag);ws.push_back(w);effW[ui]+=w;}
   if(mags.size()<2||sw<=0)continue;
   double mean=sm/sw,var=0;
   for(size_t k=0;k<mags.size();++k)
@@ -854,6 +854,10 @@ static MultiPosResult321 combineMultiPos321(
   r.error=juce::String::fromUTF8(
    "Coverage chung dưới 40 điểm lưới");return r;}
  r.coveragePoints=(int)r.combined.centerHz.size();
+ {double totalEff=0,maxEff=0;
+  for(double e:effW){totalEff+=e;maxEff=std::max(maxEff,e);}
+  r.maxWeightSharePct=totalEff>0?100.0*maxEff/totalEff:0;
+  r.warnDominant=r.maxWeightSharePct>70.0;}
  for(auto&u:used){double sum=0;int n=0;
   for(size_t i=0;i<r.combined.centerHz.size();++i){
    double mag=0,coh=0,ref=0;
