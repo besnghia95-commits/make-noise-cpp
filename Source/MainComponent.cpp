@@ -822,9 +822,15 @@ static MultiPosResult321 combineMultiPos321(
   if(dup||it.repeat){++r.repeatCount;
    r.excluded.add(it.label+" (repeat)");continue;}
   used.push_back(it);}
+ {std::vector<MultiPos321> anchored;
+  for(auto&u:used){double a=0;
+   if(anchorDb321(u.frame,a))anchored.push_back(u);
+   else{r.excluded.add(u.label+" (thieu anchor 1 kHz)");
+    ++r.excludedCount;}}
+  used=anchored;}
  r.usedPositions=(int)used.size();
  if(used.size()<2){r.error=juce::String::fromUTF8(
-   "Cần tối thiểu 2 vị trí khác nhau");return r;}
+   "Cần tối thiểu 2 vị trí khác nhau có anchor 1 kHz");return r;}
  double wsum=0,wmax=0;
  for(auto&u:used){wsum+=u.weight;wmax=juce::jmax(wmax,u.weight);}
  r.maxWeightSharePct=100.0*wmax/wsum;
