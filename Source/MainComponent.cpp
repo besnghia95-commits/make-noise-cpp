@@ -6113,6 +6113,168 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     clicked&&*result==0&&store->history.empty()
     &&!*fresh&&!*frozen&&accum->centerHz.empty());}
   dir313.deleteRecursively();}
+
+ { // CI314: Capture key/guard + keo vung TF/Spectrum/mep/Hz dialog.
+  auto clickAlert314=[](juce::AlertWindow&aw,const juce::String&text){
+   for(int i=0;i<aw.getNumChildComponents();++i)
+    if(auto*b=dynamic_cast<juce::TextButton*>(aw.getChildComponent(i)))
+     if(b->getButtonText()==text){b->triggerClick();return true;}
+   return false;};
+  auto nameCapture314=[&](std::shared_ptr<mn::CaptureStore> store,int kind,
+                          const juce::String&name){
+   auto result=std::make_shared<int>(-99);
+   auto aw=std::make_shared<juce::AlertWindow>(
+    juce::String::fromUTF8("Đặt tên Capture"),
+    juce::String::fromUTF8("Tên trace:"),juce::AlertWindow::NoIcon);
+   aw->addTextEditor("capName",name);
+   aw->addButton(juce::String::fromUTF8("Lưu"),1,
+    juce::KeyPress(juce::KeyPress::returnKey));
+   aw->addButton(juce::String::fromUTF8("Hủy"),0,
+    juce::KeyPress(juce::KeyPress::escapeKey));
+   aw->enterModalState(true,juce::ModalCallbackFunction::create(
+    [store,result,aw,kind](int r){*result=r;
+     if(captureNameDialogSaves(r)){mn::TFFrame fr;fr.valid=true;
+      fr.centerHz={100,1000};fr.magDb={0,-3};fr.phaseDeg={0,10};
+      fr.coherence={0.9,0.8};
+      store->addToHistory(fr,aw->getTextEditorContents("capName"),kind);}}),
+    false);
+   bool clicked=clickAlert314(*aw,juce::String::fromUTF8("Lưu"));
+   for(int i=0;i<200&&*result==-99;++i){
+    pumpPostedMessagesMn();juce::Thread::sleep(5);}
+   return clicked&&*result==1;};
+  {juce::KeyPress keyC('C',juce::ModifierKeys(),'c');
+   juce::KeyPress ctrlC('C',juce::ModifierKeys::ctrlModifier,'c');
+   juce::KeyPress shiftSpace(juce::KeyPress::spaceKey,
+    juce::ModifierKeys::shiftModifier,' ');
+   auto plain314=[](const juce::KeyPress&k){auto m=k.getModifiers();
+    return !m.isCtrlDown()&&!m.isAltDown()&&!m.isCommandDown();};
+   auto store=std::make_shared<mn::CaptureStore>();
+   bool named=nameCapture314(store,mn::CaptureStore::kindTF,"CI314 TF");
+   check("hàng 67 CI314 phím C Capture TF lưu đúng tên",
+    captureKeyAction(keyC.getKeyCode(),
+     keyC.getModifiers().isShiftDown(),true)==1
+    &&plain314(keyC)&&!plain314(ctrlC)
+    &&captureKeyAction(shiftSpace.getKeyCode(),
+     shiftSpace.getModifiers().isShiftDown(),true)==3
+    &&named&&store->history.size()==1
+    &&store->kindAt(0)==mn::CaptureStore::kindTF
+    &&store->histMeta[0]=="CI314 TF");}
+  {juce::KeyPress keyC('C',juce::ModifierKeys(),'c');
+   juce::KeyPress shiftSpace(juce::KeyPress::spaceKey,
+    juce::ModifierKeys::shiftModifier,' ');
+   juce::KeyPress keyX('X',juce::ModifierKeys(),'x');
+   auto store=std::make_shared<mn::CaptureStore>();
+   bool named=nameCapture314(store,mn::CaptureStore::kindSpectrum,
+    "CI314 Spectrum");
+   check("hàng 68 CI314 phím C Capture Spectrum lưu đúng tên",
+    captureKeyAction(keyC.getKeyCode(),
+     keyC.getModifiers().isShiftDown(),false)==2
+    &&captureKeyAction(shiftSpace.getKeyCode(),
+     shiftSpace.getModifiers().isShiftDown(),false)==4
+    &&captureKeyAction(keyX.getKeyCode(),
+     keyX.getModifiers().isShiftDown(),false)==0
+    &&named&&store->history.size()==1
+    &&store->kindAt(0)==mn::CaptureStore::kindSpectrum
+    &&store->histMeta[0]=="CI314 Spectrum");}
+  {mn::CaptureStore store;mn::TFFrame bad;bad.valid=false;
+   bool added=store.addToHistory(bad,"thieu-trace",
+    mn::CaptureStore::kindTF);
+   check("hàng 69 CI314 Capture thiếu trace guard nguyên văn",
+    captureEngineGuardMsg(true,0,0,false,false)==juce::String::fromUTF8(
+     "Chưa khai TF Engine — bấm + TF Engine, khai cổng Mea/Ref rồi Chạy mới chụp được")
+    &&captureEngineGuardMsg(false,5,1,true,true)==juce::String::fromUTF8(
+     "Spectrum Engine đang chọn không còn tồn tại")
+    &&captureEngineGuardMsg(true,0,1,false,false)==juce::String::fromUTF8(
+     "Chưa chụp TF: chưa chạy đo hoặc chưa có TF hợp lệ — mở thiết bị, Chạy, phát Pink trước")
+    &&captureEngineGuardMsg(true,0,1,true,true).isEmpty()
+    &&!added&&store.history.empty());}
+  {mn::TFFrame fr;fr.valid=true;fr.centerHz={100,200,400,800};
+   fr.magDb={0,3,6,3};fr.phaseDeg={0,0,0,0};
+   fr.coherence={0.8,0.85,0.9,0.85};
+   double lo=0,hi=0;dragRegionBounds(800,100,lo,hi);
+   std::vector<double>hzList,mags;double cohSum=0;int n=0;
+   for(size_t k=0;k<fr.centerHz.size();++k){
+    if(fr.centerHz[k]<lo||fr.centerHz[k]>hi)continue;
+    hzList.push_back(fr.centerHz[k]);mags.push_back(fr.magDb[k]);
+    cohSum+=fr.coherence[k];++n;}
+   auto st=calcRegionStats(hzList,mags);
+   check("hàng 9 CI314 kéo ngược vùng TF thống kê thật",
+    lo==100&&hi==800&&n==4&&st.n==4
+    &&std::abs(st.magAvg-3.51)<0.01
+    &&std::abs(st.flatRms-2.18)<0.01
+    &&st.peakHz==400&&st.peakDb==6
+    &&std::abs(cohSum/n-0.85)<1e-9);}
+  {mn::TFFrame fr;fr.valid=true;
+   fr.centerHz={100,200,300,400,500,600,700,800};
+   fr.magDb={-12,-9,-6,-3,0,-3,-6,-9};
+   fr.phaseDeg.assign(8,0);fr.coherence.assign(8,0.9);
+   mn::CaptureStore store;
+   bool added=store.addToHistory(fr,"CI314 Spectrum Q",
+    mn::CaptureStore::kindSpectrum);
+   double lo=0,hi=0;dragRegionBounds(100,800,lo,hi);
+   std::vector<double>hzList,mags;
+   if(added)for(size_t k=0;k<store.history[0].centerHz.size();++k){
+    double hz=store.history[0].centerHz[k];
+    if(hz<lo||hz>hi)continue;
+    hzList.push_back(hz);mags.push_back(store.history[0].magDb[k]);}
+   auto st=calcRegionStats(hzList,mags);
+   check("hàng 10 CI314 kéo vùng Spectrum Q đỉnh 500Hz",
+    added&&store.kindAt(0)==mn::CaptureStore::kindSpectrum
+    &&lo==100&&hi==800&&st.n==8
+    &&std::abs(st.magAvg+4.53)<0.01
+    &&st.peakHz==500&&st.peakDb==0
+    &&std::abs(st.bwHz-200)<0.01
+    &&std::abs(st.qVal-2.5)<0.01);}
+  {auto xAtHz314=[](double hz){
+    return (int)std::lround(54+946*std::log(hz/20.0)/std::log(1000.0));};
+   auto hzAtX314=[](int x){
+    return 20.0*std::pow(1000.0,(x-54)/946.0);};
+   int loX=xAtHz314(100),hiX=xAtHz314(800);
+   double anchor=0,lo=0,hi=0;
+   bool leftEdge=regionEdgeAnchor(loX+7,loX,hiX,100,800,anchor)
+    &&anchor==800;
+   dragRegionBounds(anchor,hzAtX314(xAtHz314(200)),lo,hi);
+   double anchor2=0;
+   check("hàng 28 CI314 kéo mép vùng 7px neo đối diện thật",
+    loX==274&&hiX==559&&leftEdge
+    &&std::abs(lo-199.5)<1.0&&hi==800
+    &&regionEdgeAnchor(hiX-7,loX,hiX,100,800,anchor2)&&anchor2==100
+    &&!regionEdgeAnchor(loX+8,loX,hiX,100,800,anchor2));}
+  {juce::KeyPress keyV('V',
+    juce::ModifierKeys::ctrlModifier|juce::ModifierKeys::shiftModifier,'v');
+   auto selLo=std::make_shared<double>(100);
+   auto selHi=std::make_shared<double>(600);
+   auto err=std::make_shared<juce::String>();
+   auto runHzDialog314=[&](const juce::String&txt){
+    auto result=std::make_shared<int>(-99);
+    auto aw=std::make_shared<juce::AlertWindow>(
+     juce::String::fromUTF8("Nhập vùng Hz"),
+     juce::String::fromUTF8("Nhập đầu-cuối (vd 100-600)"),
+     juce::AlertWindow::NoIcon);
+    aw->addTextEditor("hz",txt);
+    aw->addButton("OK",1,juce::KeyPress(juce::KeyPress::returnKey));
+    aw->addButton(juce::String::fromUTF8("Hủy"),0,
+     juce::KeyPress(juce::KeyPress::escapeKey));
+    aw->enterModalState(true,juce::ModalCallbackFunction::create(
+     [result,aw,selLo,selHi,err](int r){*result=r;if(r!=1)return;
+      double lo=0,hi=0;
+      if(!parseRegionHzText(aw->getTextEditorContents("hz"),lo,hi))
+       *err=juce::String::fromUTF8(
+        "Vùng Hz không hợp lệ: nhập dạng 100-600, cần 10≤đầu<cuối≤40000");
+      else{*selLo=lo;*selHi=hi;err->clear();}}),false);
+    bool clicked=clickAlert314(*aw,"OK");
+    for(int i=0;i<200&&*result==-99;++i){
+     pumpPostedMessagesMn();juce::Thread::sleep(5);}
+    return clicked&&*result==1;};
+   bool okValid=runHzDialog314("250-800");
+   bool validSet=okValid&&*selLo==250&&*selHi==800&&err->isEmpty();
+   bool okInvalid=runHzDialog314("800-250");
+   check("hàng 29 CI314 Ctrl+Shift+V nhập vùng Hz thật",
+    keyV.getKeyCode()=='V'&&keyV.getModifiers().isCtrlDown()
+    &&keyV.getModifiers().isShiftDown()&&validSet&&okInvalid
+    &&*selLo==250&&*selHi==800
+    &&*err==juce::String::fromUTF8(
+     "Vùng Hz không hợp lệ: nhập dạng 100-600, cần 10≤đầu<cuối≤40000"));}
 }
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
