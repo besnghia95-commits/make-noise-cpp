@@ -36,6 +36,32 @@ static int captureDialogKeyResult(int code){
  if(code==juce::KeyPress::escapeKey)return 0;
  return -1;}
 static bool captureNameDialogSaves(int r){return r==1;}
+
+// Bom message Windows da post (callback modal JUCE) trong selftest:
+// JUCE_MODAL_LOOPS_PERMITTED=0 nen khong co runDispatchLoopUntil
+// (CI314 do C2039 dong 6061/6085). Khong bat modal loops toan app
+// vi showMessageBoxAsync khong callback co the thanh dong bo.
+// Chi khai bao toi thieu user32, khong include windows.h.
+#if JUCE_WINDOWS
+struct MnWinMsg{void*hwnd;unsigned int message;std::uintptr_t wParam;
+ std::intptr_t lParam;unsigned long time;long x;long y;
+ unsigned long lPrivate;};
+extern "C"{
+__declspec(dllimport) int __stdcall PeekMessageW(MnWinMsg*,void*,
+ unsigned int,unsigned int,unsigned int);
+__declspec(dllimport) int __stdcall TranslateMessage(const MnWinMsg*);
+__declspec(dllimport) std::intptr_t __stdcall DispatchMessageW(
+ const MnWinMsg*);
+__declspec(dllimport) void __stdcall PostQuitMessage(int);
+}
+static void pumpPostedMessagesMn(){
+ for(int i=0;i<1000;++i){MnWinMsg m{};
+  if(!PeekMessageW(&m,nullptr,0,0,1))break;
+  if(m.message==0x0012){PostQuitMessage((int)m.wParam);break;}
+  TranslateMessage(&m);DispatchMessageW(&m);}}
+#else
+static void pumpPostedMessagesMn(){}
+#endif
 // Chong Capture khi thieu trace/engine/du lieu: tra thong bao
 // nguyen van cu, rong nghia la du dieu kien chup. dataOk do noi
 // goi tinh tu frame that cua engine dang chon.
@@ -6058,7 +6084,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
        mn::CaptureStore::kindTF);}}),false);
    bool clicked=clickAlert313(*aw,juce::String::fromUTF8("Lưu"));
    for(int i=0;i<200&&*result==-99;++i)
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    pumpPostedMessagesMn();juce::Thread::sleep(5);
    check("hàng 1 CI313 AlertWindow Lưu thật tăng capture",
     clicked&&*result==1&&store->history.size()==1
     &&store->histMeta[0]=="CI313 Luu");}
@@ -6082,7 +6108,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
       sweepNameCancel(*fresh,*accum,*frozen);}),false);
    bool clicked=clickAlert313(*aw,juce::String::fromUTF8("Hủy"));
    for(int i=0;i<200&&*result==-99;++i)
-    juce::MessageManager::getInstance()->runDispatchLoopUntil(5);
+    pumpPostedMessagesMn();juce::Thread::sleep(5);
    check("hàng 2 CI313 AlertWindow Hủy thật không lưu",
     clicked&&*result==0&&store->history.empty()
     &&!*fresh&&!*frozen&&accum->centerHz.empty());}
