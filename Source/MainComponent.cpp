@@ -971,6 +971,68 @@ static PeqDlgLayout peqDlgLayout(int W,int H,int nTog,int infoDesired){
   left=rest-graphH-8*pr;}
  infoH+=juce::jmax(0,left); // phan du vao info: tong dung aH
  return {togRows,togRowH,rowH,ctrlRows,headH,graphH,pr,infoH};}
+
+// CI322 hang 115/116: validator boost/cut dung chung ap dung/xuat
+// (E-N01 6.1-6.3). Tran tung bang -12..+3, tong -12..+3.5 tren luoi,
+// boost bi cong coherence/null/dispersion/mep coverage.
+static bool validateBoostCut322(
+    const std::vector<mn::PeqPoint>&pts,
+    const std::vector<mn::PeqTraceInput>&traces,
+    juce::String&error){
+ error.clear();
+ for(size_t i=0;i<pts.size();++i){auto&p=pts[i];if(!p.enabled)continue;
+  if(!std::isfinite(p.hz)||p.hz<40||p.hz>16000
+     ||!std::isfinite(p.gainDb)||p.gainDb<-12.0||p.gainDb>3.0
+     ||!std::isfinite(p.q)||p.q<0.4||p.q>10.0){
+   error=juce::String::fromUTF8("PEQ")+juce::String((int)i+1)
+    +juce::String::fromUTF8(" vượt trần boost/cut (gain -12..+3 dB, Hz 40-16000, Q 0,4-10), chưa áp dụng/xuất");
+   return false;}
+  for(size_t j=i+1;j<pts.size();++j)
+   if(pts[j].enabled&&std::abs(pts[j].hz-p.hz)<1e-9){
+    error=juce::String::fromUTF8("Hai băng trùng tâm Hz, chưa áp dụng/xuất");
+    return false;}}
+ for(int i=0;i<=240;++i){
+  double hz=40.0*std::pow(400.0,i/240.0);
+  double tot=mn::peqTotalResponseDb(hz,pts);
+  if(!std::isfinite(tot)||tot>3.5||tot<-12.0){
+   error=juce::String::fromUTF8("Đáp ứng tổng vượt trần an toàn (+3,5/-12 dB) tại ")
+    +juce::String(hz,0)+juce::String::fromUTF8(" Hz, chưa áp dụng/xuất");
+   return false;}}
+ for(size_t i=0;i<pts.size();++i){auto&p=pts[i];
+  if(!p.enabled||p.gainDb<=0||traces.empty())continue;
+  double cohSum=0;int cohN=0;double magMin=1e9,magMax=-1e9;
+  double covLo=1e18,covHi=0;
+  for(auto&t:traces){auto&f=t.frame;
+   for(size_t k=0;k<f.centerHz.size()&&k<f.coherence.size()
+        &&k<f.magDb.size();++k){
+    if(f.coherence[k]>=0.5&&std::isfinite(f.magDb[k])){
+     covLo=std::min(covLo,f.centerHz[k]);
+     covHi=std::max(covHi,f.centerHz[k]);}
+    if(std::abs(std::log2(f.centerHz[k]/p.hz))<=1.0/12.0
+       &&std::isfinite(f.coherence[k])){
+     cohSum+=f.coherence[k];++cohN;}}
+   double mag=0,coh=0,ref=0;
+   if(interpFrame321(f,p.hz,mag,coh)&&anchorDb321(f,ref)){
+    magMin=std::min(magMin,mag-ref);
+    magMax=std::max(magMax,mag-ref);}}
+  double cohAvg=cohN?cohSum/cohN:0;
+  double cap=3.0;juce::String why;
+  if(cohAvg<0.5){cap=0;why=juce::String::fromUTF8("coherence dưới 50%");}
+  else if(cohAvg<0.7){cap=1.5;why=juce::String::fromUTF8("coherence 50-70%");}
+  if(magMin<-9.0||(magMax-magMin)>6.0){
+   cap=std::min(cap,1.0);
+   why=juce::String::fromUTF8("null/dispersion — không boost đầy");}
+  if(covHi>0&&(p.hz<covLo*std::pow(2.0,1.0/12.0)
+     ||p.hz>covHi/std::pow(2.0,1.0/12.0))){
+   cap=0;why=juce::String::fromUTF8("mép coverage");}
+  if(p.gainDb>cap+1e-9){
+   error=juce::String::fromUTF8("PEQ")+juce::String((int)i+1)
+    +juce::String::fromUTF8(" boost vượt trần an toàn (")+why
+    +juce::String::fromUTF8(", tối đa +")+juce::String(cap,1)
+    +juce::String::fromUTF8(" dB), chưa áp dụng/xuất");
+   return false;}}
+ return true;}
+
 struct AutoPeqDialog final:juce::Component{
  std::vector<mn::PeqTraceInput> all;
  std::vector<mn::PeqTraceInput> chosen;
@@ -1314,6 +1376,9 @@ struct AutoPeqDialog final:juce::Component{
   if(!mn::peqPointsValid(pts,&perr)){
    info.setText(perr+juce::String::fromUTF8(", chưa áp dụng điểm nào"),
     juce::dontSendNotification);return false;}
+  juce::String verr;
+  if(!validateBoostCut322(pts,chosen,verr)){
+   info.setText(verr,juce::dontSendNotification);return false;}
   result.points=pts;
   if(targetType>=2&&customFn)
    mn::recomputePeqPredictionCustom(result,chosen,customFn);
@@ -7400,6 +7465,29 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&interpOk&&std::abs(at250321-3.34)<0.15
    &&mr321.coveragePoints>=40&&mr321.worstLabel.isNotEmpty()
    &&!mr321.excluded.isEmpty());
+  { // CI322 hang 115/116 validator boost/cut [DU LIEU MAU]
+   std::vector<mn::PeqTraceInput> tr322;
+   for(auto&it:eq321)tr322.push_back({it.label,it.frame});
+   juce::String e322;
+   bool boostOk=validateBoostCut322(
+     {{250,3.0,2.0,true}},tr322,e322)
+    &&!validateBoostCut322({{250,3.5,2.0,true}},tr322,e322)
+    &&!validateBoostCut322(
+      {{250,3.0,0.4,true},{260,3.0,0.4,true}},tr322,e322);
+   auto lowCoh=tr322;
+   for(auto&t:lowCoh)
+    for(auto&c:t.frame.coherence)c=0.3;
+   boostOk=boostOk
+    &&!validateBoostCut322({{250,1.0,2.0,true}},lowCoh,e322);
+   check("hàng 115 CI322 trần boost coherence tổng",boostOk);
+   bool cutOk=validateBoostCut322(
+     {{250,-9.0,2.0,true}},tr322,e322)
+    &&!validateBoostCut322({{250,-12.5,2.0,true}},tr322,e322)
+    &&!validateBoostCut322(
+      {{250,-9.0,0.4,true},{260,-9.0,0.4,true}},tr322,e322)
+    &&!validateBoostCut322(
+      {{250,-6.0,2.0,true},{250,-6.0,2.0,true}},tr322,e322);
+   check("hàng 116 CI322 trần cut chồng lấn tổng",cutOk);}
   dir321.deleteRecursively();}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
