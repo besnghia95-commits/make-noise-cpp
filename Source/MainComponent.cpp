@@ -6940,6 +6940,113 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     rmsOk);}
   dir319.deleteRecursively();}
 }
+
+ { // CI320 hang 35/36/132/143: assert that tren production
+  // dialog/nut/modal/helper; trace la du lieu mau, chua chung minh
+  // chuot/modal vat ly/popup/DPI/soundcard/file nguoi dung that.
+  auto dir320=juce::File::getSpecialLocation(
+   juce::File::tempDirectory).getChildFile("mn-ci320");
+  dir320.createDirectory();
+  {auto synth=[](int kind,bool nanMid){
+    mn::TFFrame f;f.valid=true;
+    for(int i=0;i<=240;++i){
+     double hz=20.0*std::pow(1000.0,i/240.0);
+     double sub=-10.0*std::log10(1.0+std::pow(hz/100.0,4.0));
+     double mid=-10.0*std::log10(1.0+std::pow(100.0/hz,4.0))
+      -10.0*std::log10(1.0+std::pow(hz/2000.0,4.0));
+     double top=-10.0*std::log10(1.0+std::pow(2000.0/hz,4.0));
+     f.centerHz.push_back(hz);
+     f.magDb.push_back(kind==0?sub:kind==1?(nanMid
+      ?std::numeric_limits<double>::quiet_NaN():mid):top);
+     f.phaseDeg.push_back(0.0);f.coherence.push_back(0.95);}
+    return f;};
+   std::vector<mn::AlignTrace> traces{
+    {"Sub mau CI320",synth(0,false)},
+    {"Mid mau CI320",synth(1,false)},
+    {"Top mau CI320",synth(2,false)}};
+   GiaoThoaDialog dlg(traces,{}, {});
+   dlg.sub3Box.setSelectedId(2,juce::sendNotificationSync);
+   dlg.mid3Box.setSelectedId(3,juce::sendNotificationSync);
+   dlg.top3Box.setSelectedId(4,juce::sendNotificationSync);
+   dlg.xover3Btn.onClick();
+   bool computed=dlg.info.getText().contains("3way #1")
+    &&dlg.last3Text==dlg.info.getText()
+    &&!dlg.graph.manHz.empty()
+    &&dlg.graph.manHz.size()==dlg.graph.manDb.size();
+   juce::SystemClipboard::copyTextToClipboard("CI320 sentinel");
+   GiaoThoaDialog emptyDlg(traces,{}, {});
+   emptyDlg.copy3Btn.onClick();
+   bool blocked=juce::SystemClipboard::getTextFromClipboard()
+    =="CI320 sentinel";
+   dlg.copy3Btn.onClick();
+   check("hàng 36 CI320 X-over 3-way Copy chặn chưa tính",
+    blocked&&computed
+    &&juce::SystemClipboard::getTextFromClipboard()==dlg.last3Text);
+   std::vector<mn::AlignTrace> badTraces{
+    {"Sub mau CI320",synth(0,false)},
+    {"Mid NaN CI320",synth(1,true)},
+    {"Top mau CI320",synth(2,false)}};
+   GiaoThoaDialog badDlg(badTraces,{}, {});
+   badDlg.sub3Box.setSelectedId(2,juce::sendNotificationSync);
+   badDlg.mid3Box.setSelectedId(3,juce::sendNotificationSync);
+   badDlg.top3Box.setSelectedId(4,juce::sendNotificationSync);
+   badDlg.xover3Btn.onClick();
+   check("hàng 35 CI320 X-over 3-way Fc RMS NaN chặn",
+    computed&&!badDlg.info.getText().contains("3way #")
+    &&badDlg.info.getText().contains(juce::String::fromUTF8(
+     "Chưa đủ dữ liệu 3-way.")));}
+  {auto file=dir320.getChildFile("help-vi.txt");
+   auto text=helpQuickGuideViText();
+   bool written=writeAtomicText(file,text)
+    &&file.loadFileAsString()==text
+    &&writeAtomicText(file,text+" CI320")
+    &&file.loadFileAsString()==text+" CI320"
+    &&!dir320.getChildFile("help-vi.txt.tmp").existsAsFile()
+    &&!dir320.getChildFile("help-vi.txt.old").existsAsFile();
+   check("hàng 132 CI320 Help vi atomic ghi đọc lại",
+    helpGuideAction(0)==0&&helpGuideAction(1)==1
+    &&text.contains(juce::String::fromUTF8("Hướng dẫn nhanh"))
+    &&text.contains("Generator Pink -48dB")
+    &&text.contains("Capture")
+    &&text.contains(juce::String::fromUTF8("chuột phải"))
+    &&written);}
+  {std::vector<mn::AlignTrace> traces;
+   GiaoThoaDialog dlg(traces,{}, {});
+   auto runGbf=[&](const char*before,const char*after){
+    dlg.gbfBtn.onClick();
+    auto*mm=juce::ModalComponentManager::getInstance();
+    juce::AlertWindow*aw=nullptr;
+    for(int i=0;i<mm->getNumModalComponents();++i)
+     if(auto*c=dynamic_cast<juce::AlertWindow*>(
+      mm->getModalComponent(i)))aw=c;
+    if(aw==nullptr)return false;
+    if(auto*ed=aw->getTextEditor("before"))
+     ed->setText(before,juce::dontSendNotification);
+    if(auto*ed=aw->getTextEditor("after"))
+     ed->setText(after,juce::dontSendNotification);
+    for(int i=0;i<aw->getNumChildComponents();++i)
+     if(auto*b=dynamic_cast<juce::TextButton*>(
+      aw->getChildComponent(i)))
+      if(b->getButtonText()==juce::String::fromUTF8("Tính")){
+       b->triggerClick();
+       for(int j=0;j<200&&mm->getNumModalComponents()>0;++j){
+        pumpPostedMessagesMn();juce::Thread::sleep(5);}
+       return true;}
+    return false;};
+   bool valid=runGbf("20","27")
+    &&dlg.info.getText().contains(juce::String::fromUTF8(
+     "cải thiện 7.0 dB"))
+    &&dlg.info.getText().contains(juce::String::fromUTF8("đạt tốt"))
+    &&dlg.info.getText().contains(juce::String::fromUTF8(
+     "gain an toàn 24.0 dB"))
+    &&juce::SystemClipboard::getTextFromClipboard()
+     ==dlg.info.getText();
+   bool invalid=runGbf("abc","27")
+    &&dlg.info.getText().contains(juce::String::fromUTF8(
+     "nhập sai hoặc ngoài khoảng -60 đến 60 dB"));
+   check("hàng 143 CI320 Gain Before Feedback modal thật",
+    valid&&invalid);}
+  dir320.deleteRecursively();}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
  // khong them suite moi, khong doi hanh vi UI. FAIL menu keo suite FAIL.
