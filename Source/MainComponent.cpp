@@ -6671,6 +6671,131 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     &&dlg317.xEd[0].getText()=="0.00"
     &&dlg317.yEd[0].getText()=="6.50");}
   dir317.deleteRecursively();}
+ { // CI318 hang 77/79/80/82/84/86/89: assert that tren production
+  // dialog/editor/nut/helper; session Smart Sum la du lieu mau, chua
+  // chung minh phim-chuot vat ly/popup/DPI/soundcard/file that.
+  auto dir318=juce::File::getSpecialLocation(
+   juce::File::tempDirectory).getChildFile("mn-ci318");
+  dir318.createDirectory();
+  {SubMapDialog dlg318(4);
+   dlg318.xEd[0].setText("99",juce::dontSendNotification);
+   dlg318.yEd[0].setText("-99",juce::dontSendNotification);
+   dlg318.zEd[0].setText("99",juce::dontSendNotification);
+   dlg318.delayEd[0].setText("-5",juce::dontSendNotification);
+   dlg318.gainEd[0].setText("99",juce::dontSendNotification);
+   dlg318.applyEditors();dlg318.refreshInfo();
+   auto&s=dlg318.cfg.subs[0];
+   check("hàng 77 CI318 SubMap kẹp 5 ô ngoài vùng",
+    dlg318.subMapClampedFields==5&&s.x==30.0&&s.y==-30.0
+    &&s.z==12.0&&s.delayMs==0.0&&s.gainDb==6.0
+    &&dlg318.info.getText().contains(
+      juce::String::fromUTF8("Đã kẹp 5 ô ngoài vùng")));}
+  {auto*obj=new juce::DynamicObject();juce::var snap(obj);
+   for(auto*k:{"device","engines","tabs","ui","generator"})
+    obj->setProperty(k,juce::var(new juce::DynamicObject()));
+   auto file=dir318.getChildFile("snapshot-ci318.json");
+   bool wrote=writeAtomicText(file,juce::JSON::toString(snap));
+   auto parsed=juce::JSON::parse(file.loadFileAsString());
+   bool blocked=wrote&&parsed.isObject()
+    &&!configSnapshotGroupsOk(parsed);
+   obj->setProperty("spl",juce::var(new juce::DynamicObject()));
+   wrote=writeAtomicText(file,juce::JSON::toString(snap));
+   parsed=juce::JSON::parse(file.loadFileAsString());
+   check("hàng 79 CI318 Manage Config cổng 6 nhóm",
+    blocked&&wrote&&parsed.isObject()
+    &&configSnapshotGroupsOk(parsed));}
+  {auto root=mn::ConfigSnapshotStore::emptyRoot();
+   auto corrupt=juce::JSON::parse("{khong-phai-json");
+   check("hàng 80 CI318 Manage Config restore trống corrupt",
+    !mn::ConfigSnapshotStore::slotSnapshot(root,0).isObject()
+    &&mn::ConfigSnapshotStore::slotName(root,0).isEmpty()
+    &&!corrupt.isObject()
+    &&configRestoreAction(false,false,false,false)==0
+    &&configRestoreAction(false,true,true,false)==1
+    &&configRestoreAction(true,false,false,true)==2
+    &&configRestoreAction(true,false,false,false)==3);}
+  {auto mkTrace=[](const char*name,double mag){
+    mn::AlignTrace tr;tr.name=name;tr.frame.valid=true;
+    tr.frame.centerHz={40,50,100,250,251};
+    tr.frame.magDb={mag,mag,mag,mag,mag};
+    tr.frame.phaseDeg={0,0,0,0,0};
+    tr.frame.coherence={1,1,1,1,1};return tr;};
+   std::vector<mn::AlignTrace> traces{
+    mkTrace("[TF] Full CI318",-6.0),
+    mkTrace("[TF] Sub CI318",-3.0),
+    mkTrace("[TF] Total CI318",0.0)};
+   GiaoThoaDialog dlg(traces,{}, {});
+   dlg.fullBox.setSelectedId(2,juce::sendNotificationSync);
+   dlg.subBox.setSelectedId(2,juce::sendNotificationSync);
+   dlg.analyzeBtn.onClick();
+   bool duplicate=!dlg.session.valid&&dlg.info.getText()
+    ==juce::String::fromUTF8("Full và Sub đang chọn trùng một trace")
+      +juce::String::fromUTF8(
+       " — chọn hai trace khác nhau cho Full/Sub rồi phân tích lại.");
+   dlg.subBox.setSelectedId(3,juce::sendNotificationSync);
+   dlg.analyzeBtn.onClick();
+   check("hàng 82 CI318 Giao Thoa chặn trùng chọn lại",
+    duplicate&&dlg.positions[0].hasFull&&dlg.positions[0].hasSub
+    &&dlg.positions[0].full.name=="[TF] Full CI318"
+    &&dlg.positions[0].sub.name=="[TF] Sub CI318");
+   mn::AlignTrace full=mkTrace("Full RMS",0.0);
+   mn::AlignTrace sub=mkTrace("Sub RMS",0.0);
+   full.frame.magDb={50,0,1,1,50};
+   sub.frame.magDb={50,0,1,1,50};
+   std::vector<std::array<double,3>> points;
+   for(size_t i=0;i<full.frame.centerHz.size();++i)
+    points.push_back({full.frame.centerHz[i],
+     full.frame.magDb[i]+sub.frame.magDb[i],1.0});
+   auto rms=giaoThoaRms50250(points);
+   check("hàng 84 CI318 Giao Thoa RMS 50 250 từ trace",
+    rms.cnt==3&&std::abs(rms.rmsDb-0.9428090416)<1e-9);
+   GiaoThoaDialog smartDlg(traces,{}, {});
+   smartDlg.fullBox.setSelectedId(2,juce::sendNotificationSync);
+   smartDlg.smartBtn.onClick();
+   bool fullOnly=smartDlg.hasSmart&&smartDlg.smartApplied==0
+    &&smartDlg.positions[0].hasFull&&!smartDlg.positions[0].hasSub;
+   smartDlg.subBox.setSelectedId(3,juce::sendNotificationSync);
+   smartDlg.smartBtn.onClick();
+   check("hàng 86 CI318 Smart Sum chọn đủ Full Sub",
+    fullOnly&&smartDlg.hasSmart&&smartDlg.positions[0].hasFull
+    &&smartDlg.positions[0].hasSub
+    &&smartDlg.positions[0].full.name=="[TF] Full CI318"
+    &&smartDlg.positions[0].sub.name=="[TF] Sub CI318");
+   GiaoThoaDialog restoreDlg(traces,{}, {});
+   restoreDlg.restoreBtn.onClick();
+   bool noPoint=restoreDlg.info.getText()
+    ==juce::String::fromUTF8("Restore: chưa có điểm khôi phục. Bấm Phân tích hoặc Áp delay tối ưu trước; Bỏ áp dụng ảo là về 0/không đảo.");
+   restoreDlg.delaySlider.setValue(0.25,juce::dontSendNotification);
+   auto&sm=restoreDlg.smart;sm.valid=true;sm.candidatesValid=true;
+   sm.recommendValid=true;sm.bandReliable=true;
+   sm.bandLowHz=80.0;sm.bandHighHz=160.0;sm.crossoverHz=100.0;
+   sm.currentMatchPct=90.0;sm.currentRmsPhaseDeg=10.0;
+   sm.currentMeanPhaseDeg=5.0;sm.currentSumGainDb=3.0;
+   sm.meanCoherencePct=90.0;sm.coveragePct=90.0;
+   sm.confidencePct=90.0;sm.positionsUsed=1;
+   sm.gridHz={100.0};sm.predictedCurrentDb={0.0};
+   sm.predictedPreviewDb={0.0};sm.predictedADb={0.0};
+   sm.predictedBDb={0.0};sm.deltaPhaseDeg={0.0};
+   auto fillCand=[](mn::SmartSumCandidate&c,bool invert){
+    c.valid=true;c.invertSub=invert;c.addedDelaySubMs=1.5;
+    c.speakerToDelay="Sub";c.delayMs=1.5;c.delayMetres=0.5145;
+    c.matchPct=98.0;c.rmsPhaseDeg=10.0;c.meanPhaseDeg=5.0;
+    c.sumGainDb=3.0;c.confidencePct=90.0;c.score=0.0;};
+   fillCand(sm.keepPolarity,false);fillCand(sm.invertSub,true);
+   restoreDlg.hasSmart=true;
+   restoreDlg.applyABtn.onClick();
+   bool applied=restoreDlg.smartApplied==1
+    &&restoreDlg.virtualApplied&&restoreDlg.hasCommitted
+    &&std::abs(restoreDlg.committedDelayMs-1.5)<1e-9
+    &&std::abs(restoreDlg.delaySlider.getValue()-1.5)<1e-9;
+   restoreDlg.restoreBtn.onClick();
+   check("hàng 89 CI318 Smart Sum Apply Restore thật",
+    noPoint&&applied&&restoreDlg.smartApplied==0
+    &&!restoreDlg.virtualApplied
+    &&std::abs(restoreDlg.delaySlider.getValue()-0.25)<1e-9
+    &&restoreDlg.info.getText().contains(
+      juce::String::fromUTF8("Restore: đã về trạng thái gốc")));}
+  dir318.deleteRecursively();}
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
