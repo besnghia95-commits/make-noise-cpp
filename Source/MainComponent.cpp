@@ -707,21 +707,23 @@ static juce::String serializeTargetPreset321(const TargetPreset321&p){
  return t;}
 static bool parseTargetPreset321(const juce::String&text,
     TargetPreset321&out,juce::String&err){
- TargetPreset321 p;bool header=false,unit=false,cols=false;
+ TargetPreset321 p;bool header=false,unit=false,cols=false,hasName=false,hasVersion=false,hasTol=false;
  double lastHz=0;
  for(auto raw:juce::StringArray::fromLines(text)){
   auto ln=raw.trim();if(ln.isEmpty())continue;
   if(ln.startsWith("#")){
    auto body=ln.substring(1).trim();
    if(body=="Make Noise target v1")header=true;
-   else if(body.startsWith("name:"))p.name=body.substring(5).trim();
+   else if(body.startsWith("name:")){if(hasName){err="metadata name trung";return false;}hasName=true;p.name=body.substring(5).trim();}
    else if(body.startsWith("version:")){
+    if(hasVersion){err="metadata version trung";return false;}hasVersion=true;
     double v=0;if(!parsePeqStrict(body.substring(8),1,1,v)){
      err="version target khong phai 1";return false;}p.version=1;}
    else if(body.startsWith("toleranceDb:")){
+    if(hasTol){err="metadata toleranceDb trung";return false;}hasTol=true;
     if(!parsePeqStrict(body.substring(12),0,6,p.toleranceDb)){
      err="toleranceDb ngoai 0..6 dB";return false;}}
-   else if(body=="unit: Hz,dB")unit=true;
+   else if(body=="unit: Hz,dB"){if(unit){err="metadata unit trung";return false;}unit=true;}
    continue;}
   if(ln=="hz,db"){cols=true;continue;}
   if(!cols){err="thieu header hz,db";return false;}
@@ -733,7 +735,7 @@ static bool parseTargetPreset321(const juce::String&text,
    err="diem target sai mien/NaN";return false;}
   if(hz<=lastHz){err="Hz target khong tang dan/trung";return false;}
   lastHz=hz;p.points.push_back({hz,db});}
- if(!header||!unit||!cols||p.name.isEmpty()||p.points.size()<2){
+ if(!header||!unit||!cols||!hasName||!hasVersion||!hasTol||p.name.isEmpty()||p.points.size()<2){
   err="preset target thieu header/name/unit/diem";return false;}
  out=p;err.clear();return true;}
 static bool saveTargetPreset321(const juce::File&f,
@@ -745,13 +747,37 @@ static bool saveTargetPreset321(const juce::File&f,
    f.loadFileAsString().replace("\r\n","\n"),back,err)
   &&back.name==p.name&&back.version==p.version
   &&std::abs(back.toleranceDb-p.toleranceDb)<0.005
-  &&back.points.size()==p.points.size();}
+  &&back.points.size()==p.points.size()
+  &&[&]{for(size_t i=0;i<p.points.size();++i)
+    if(std::abs(back.points[i].first-p.points[i].first)>0.005
+       ||std::abs(back.points[i].second-p.points[i].second)>0.005)
+     return false;return true;}();}
+
+static bool currentTargetPreset321(int targetType,double houseDb,
+    double houseCorner,const mn::Curve&curve,
+    const juce::String&curveName,double toleranceDb,
+    TargetPreset321&out,juce::String&err){
+ TargetPreset321 p;p.toleranceDb=toleranceDb;
+ std::vector<double> hzList;
+ for(int i=0;i<=104;++i)hzList.push_back(40.0*std::pow(2.0,i/12.0));
+ if(targetType==0){p.name="Flat";
+  for(double hz:hzList)p.points.push_back({hz,0});}
+ else if(targetType==1){p.name="House +6 dB";
+  for(double hz:hzList)p.points.push_back({hz,mn::peqTargetDb(hz,1)});}
+ else if(targetType==2){p.name="House tuy bien";
+  for(double hz:hzList)p.points.push_back(
+   {hz,mn::houseTargetDb(hz,houseDb,houseCorner)});}
+ else{if(curve.size()<2){err="chua nap target CSV/preset";return false;}
+  p.name=curveName.isNotEmpty()?curveName:juce::String("Target CSV");
+  for(auto&pt:curve)p.points.push_back({pt.hz,pt.db});}
+ out=p;err.clear();return true;}
 struct MultiPos321{juce::String label;bool repeat=false;
  double weight=1.0;mn::TFFrame frame;};
 struct MultiPosResult321{bool valid=false;juce::String error;
  int usedPositions=0,repeatCount=0,excludedCount=0;
  double maxWeightSharePct=0,dispersionMedianDb=0,dispersionP90Db=0;
- bool warnDominant=false;mn::TFFrame combined;
+ bool warnDominant=false;int coveragePoints=0;
+ juce::String worstLabel;double worstMaeDb=0;mn::TFFrame combined;
  juce::StringArray excluded;};
 static bool interpFrame321(const mn::TFFrame&f,double hz,
     double&mag,double&coh){
@@ -769,6 +795,17 @@ static bool interpFrame321(const mn::TFFrame&f,double hz,
   double t=std::log(hz/h0)/std::log(h1/h0);
   mag=m0+(m1-m0)*t;coh=c0+(c1-c0)*t;return true;}
  return false;}
+
+static bool anchorDb321(const mn::TFFrame&f,double&anchor){
+ double sum=0;int n=0;
+ for(size_t i=0;i<f.centerHz.size()&&i<f.magDb.size()
+      &&i<f.coherence.size();++i){
+  double hz=f.centerHz[i];
+  if(hz<891.0||hz>1122.0)continue;
+  if(!std::isfinite(f.magDb[i])||!std::isfinite(f.coherence[i])
+     ||f.coherence[i]<0.5||f.coherence[i]>1)continue;
+  sum+=f.magDb[i];++n;}
+ if(n<3)return false;anchor=sum/n;return true;}
 static MultiPosResult321 combineMultiPos321(
     const std::vector<MultiPos321>&in){
  MultiPosResult321 r;std::vector<MultiPos321> used;
@@ -796,23 +833,35 @@ static MultiPosResult321 combineMultiPos321(
  r.combined.valid=true;
  for(int i=0;i<=240;++i){
   double hz=40.0*std::pow(400.0,i/240.0);
-  double sw=0,sp=0,sm=0,sc=0;std::vector<double> mags;
+  double sw=0,sp=0,sm=0,sc=0;std::vector<double> mags,ws;
   for(auto&u:used){double mag=0,coh=0;
    if(!interpFrame321(u.frame,hz,mag,coh))continue;
-   double w=u.weight*coh;if(w<=0)continue;
+   if(coh<0.5)continue;double ref=0;
+   if(!anchorDb321(u.frame,ref))continue;
+   mag-=ref;double w=u.weight*coh;if(w<=0)continue;
    sw+=w;sp+=w*std::pow(10.0,mag/10.0);sm+=w*mag;sc+=w*coh;
-   mags.push_back(mag);}
+   mags.push_back(mag);ws.push_back(w);}
   if(mags.size()<2||sw<=0)continue;
   double mean=sm/sw,var=0;
-  for(double m:mags)var+=(m-mean)*(m-mean);
-  disp.push_back(std::sqrt(var/(double)mags.size()));
+  for(size_t k=0;k<mags.size();++k)
+   var+=ws[k]*(mags[k]-mean)*(mags[k]-mean);
+  disp.push_back(std::sqrt(var/sw));
   r.combined.centerHz.push_back(hz);
   r.combined.magDb.push_back(10.0*std::log10(sp/sw));
-  r.combined.phaseDeg.push_back(0.0);
+  r.combined.phaseDeg.push_back(std::numeric_limits<double>::quiet_NaN());
   r.combined.coherence.push_back(sc/sw);}
  if(r.combined.centerHz.size()<40){
   r.error=juce::String::fromUTF8(
    "Coverage chung dưới 40 điểm lưới");return r;}
+ r.coveragePoints=(int)r.combined.centerHz.size();
+ for(auto&u:used){double sum=0;int n=0;
+  for(size_t i=0;i<r.combined.centerHz.size();++i){
+   double mag=0,coh=0,ref=0;
+   if(!interpFrame321(u.frame,r.combined.centerHz[i],mag,coh)
+      ||coh<0.5||!anchorDb321(u.frame,ref))continue;
+   sum+=std::abs((mag-ref)-r.combined.magDb[i]);++n;}
+  double mae=n?sum/n:0;
+  if(mae>=r.worstMaeDb){r.worstMaeDb=mae;r.worstLabel=u.label;}}
  std::sort(disp.begin(),disp.end());
  r.dispersionMedianDb=disp[disp.size()/2];
  r.dispersionP90Db=disp[(size_t)(0.9*(double)(disp.size()-1))];
@@ -924,7 +973,7 @@ struct AutoPeqDialog final:juce::Component{
  mn::Curve targetCurve; juce::String targetCurveName;
  std::shared_ptr<juce::FileChooser> targetChooser; std::shared_ptr<juce::FileChooser> exportChooser;
  std::function<double(double)> customFn;
- juce::ToggleButton traceToggles[8];
+ juce::ToggleButton traceToggles[8];juce::TextEditor weightEd[8];
  juce::ComboBox targetBox,maxPointsBox;
  juce::TextButton runButton,applyButton,exportTextButton,exportCsvButton,closeButton;
  juce::Label info; juce::Viewport infoViewport;
@@ -937,7 +986,10 @@ struct AutoPeqDialog final:juce::Component{
   for(size_t i=0;i<all.size()&&i<8;++i){
    traceToggles[i].setButtonText(all[i].name);
    traceToggles[i].setToggleState(true,juce::dontSendNotification);
-   addAndMakeVisible(traceToggles[i]);}
+   addAndMakeVisible(traceToggles[i]);
+   weightEd[i].setText("1",juce::dontSendNotification);
+   weightEd[i].setTooltip(U("Trọng số vị trí 0 hoặc 0,25-4,00"));
+   addAndMakeVisible(weightEd[i]);}
   targetBox.addItemList({"Target Flat 0 dB","Target House +6 dB",
    juce::String::fromUTF8("Target House tùy biến"),
    juce::String::fromUTF8("Target CSV (nạp file)")},1);
@@ -972,6 +1024,9 @@ struct AutoPeqDialog final:juce::Component{
        +" dB ("+juce::String((int)preset.points.size())
        +juce::String::fromUTF8(" điểm). Bấm Tính Auto PEQ."),
        juce::dontSendNotification);safe->resized();}
+     else if(fileText.contains("# Make Noise target")){
+      safe->info.setText(juce::String::fromUTF8("Preset target lỗi, không nạp: ")+err,
+       juce::dontSendNotification);safe->resized();}
      else if(mn::parseCurveCsv(fileText,safe->targetCurve,err)){
       safe->targetCurveName=f.getFileName();
       safe->targetBox.setSelectedId(peqTargetIdAfterLoad(safe->targetBox.getSelectedId(),true),juce::dontSendNotification);
@@ -983,16 +1038,37 @@ struct AutoPeqDialog final:juce::Component{
       safe->info.setText(juce::String::fromUTF8("Target CSV lỗi: ")+err,
       juce::dontSendNotification);safe->resized();}});};
   savePresetButton.onClick=[this]{
-   TargetPreset321 p;p.name=targetCurveName.isNotEmpty()
-    ?targetCurveName:juce::String("Make Noise target");
-   p.toleranceDb=targetPreset321.toleranceDb;
-   if(!targetCurve.empty())
-    for(auto&pt:targetCurve)p.points.push_back({pt.hz,pt.db});
-   else p.points={{40,0},{1000,0},{16000,0}};
-   auto txt=serializeTargetPreset321(p);
-   juce::SystemClipboard::copyTextToClipboard(txt);
-   launchSaveText(exportChooser,"make-noise-target-v1.csv",".csv",txt,info,
-    juce::String::fromUTF8(" và sao chép preset target v1."));};
+   int tt=autoPeqTargetFromId(selId(targetBox,1,4,1));
+   double hdb=6,corner=60;
+   if(tt==2&&(!parsePeqStrict(houseDbEd.getText(),-12,12,hdb)
+      ||!parsePeqStrict(houseCornerEd.getText(),25,500,corner))){
+    info.setText(juce::String::fromUTF8(
+     "House tùy biến nhập sai: chưa lưu preset"),juce::dontSendNotification);
+    return;}
+   TargetPreset321 p;juce::String err;
+   if(!currentTargetPreset321(tt,hdb,corner,targetCurve,targetCurveName,
+       targetPreset321.toleranceDb,p,err)){
+    info.setText(juce::String::fromUTF8("Chưa lưu preset: ")+err,
+     juce::dontSendNotification);return;}
+   juce::SystemClipboard::copyTextToClipboard(serializeTargetPreset321(p));
+   exportChooser=std::make_shared<juce::FileChooser>(
+    juce::String::fromUTF8("Lưu preset target Make Noise v1"),
+    juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+     .getChildFile("make-noise-target-v1.csv"),"*.csv");
+   juce::Component::SafePointer<AutoPeqDialog> safe(this);
+   exportChooser->launchAsync(
+    juce::FileBrowserComponent::saveMode
+     |juce::FileBrowserComponent::canSelectFiles
+     |juce::FileBrowserComponent::warnAboutOverwriting,
+    [safe,p,chooser=exportChooser](const juce::FileChooser&fc){
+     auto f=fc.getResult();(void)chooser;if(!safe||f==juce::File())return;
+     if(!f.hasFileExtension(".csv"))f=f.withFileExtension(".csv");
+     bool ok=saveTargetPreset321(f,p);
+     safe->info.setText(ok
+      ?juce::String::fromUTF8("Đã lưu preset target ")+p.name
+       +juce::String::fromUTF8(" + đọc lại khớp: ")+f.getFullPathName()
+      :juce::String::fromUTF8("Lưu preset lỗi, giữ file cũ"),
+      juce::dontSendNotification);safe->resized();});};
   targetBox.setSelectedId(1,juce::dontSendNotification);addAndMakeVisible(targetBox);
   for(int i=1;i<=8;++i)maxPointsBox.addItem(U("Tối đa ")+juce::String(i)+U(" điểm PEQ"),i);
   maxPointsBox.setSelectedId(8,juce::dontSendNotification);
@@ -1032,28 +1108,63 @@ struct AutoPeqDialog final:juce::Component{
   chosen.clear();
   for(size_t i=0;i<all.size()&&i<8;++i)
    if(traceToggles[i].getToggleState())chosen.push_back(all[i]);
-  // Chan trung ten trace phia UI truoc khi tinh (Stage6 cung tu choi):
-  // khong tinh, khong giu ket qua cu de xuat nham.
-  for(size_t i=0;i<chosen.size();++i)for(size_t j=i+1;j<chosen.size();++j)
-   if(chosen[i].name==chosen[j].name){
-    result=mn::PeqResult{};
-    result.error=juce::String::fromUTF8("Trùng tên trace Capture: ")
-     +chosen[i].name+juce::String::fromUTF8(" — đổi tên một trace hoặc bỏ tick một trong hai rồi tính lại");
-    refresh();graph.repaint();return;}
-  {std::vector<MultiPos321> mp;
-   for(auto&c:chosen)mp.push_back({c.name,false,1.0,c.frame});
+  if(chosen.empty()){result={};multiSummary321.clear();
+   info.setText(juce::String::fromUTF8(
+    "Chưa tick trace Capture nào. Tick 1-8 vị trí mic rồi bấm Tính."),
+    juce::dontSendNotification);resized();return;}
+  {std::vector<MultiPos321> mp;juce::String weightErr;
+   for(size_t i=0;i<all.size()&&i<8;++i)
+    if(traceToggles[i].getToggleState()){
+     double w=0;
+     if(!parsePeqStrict(weightEd[i].getText(),0,4,w)
+        ||(w>0&&w<0.25))weightErr=all[i].name;
+     mp.push_back({all[i].name,false,w,all[i].frame});}
+   if(weightErr.isNotEmpty()){
+    multiSummary321=juce::String::fromUTF8(
+     "\nNhiều vị trí: trọng số sai tại ")+weightErr
+     +juce::String::fromUTF8(" (0 hoặc 0,25-4,00)");
+    result={};result.error=multiSummary321;
+    info.setText(result.error,juce::dontSendNotification);
+    resized();return;}
    auto mr=combineMultiPos321(mp);
    multiSummary321=mr.valid
     ?juce::String::fromUTF8("\nNhiều vị trí: dùng ")
      +juce::String(mr.usedPositions)
      +juce::String::fromUTF8(" vị trí, repeat ")
      +juce::String(mr.repeatCount)
+     +juce::String::fromUTF8(", coverage chung ")
+     +juce::String(mr.coveragePoints)
+     +juce::String::fromUTF8(" điểm, max-share ")
+     +uiNum(mr.maxWeightSharePct,1)+"%"
      +juce::String::fromUTF8(", dispersion median/p90 ")
      +uiNum(mr.dispersionMedianDb,2)+"/"+uiNum(mr.dispersionP90Db,2)
-     +" dB"+(mr.warnDominant
+     +juce::String::fromUTF8(" dB, worst ")+mr.worstLabel
+     +" ("+uiNum(mr.worstMaeDb,2)+" dB)"
+     +(mr.excluded.isEmpty()?juce::String()
+       :juce::String::fromUTF8(", loại: ")+mr.excluded.joinIntoString("; "))
+     +(mr.warnDominant
        ?juce::String::fromUTF8(" — CẢNH BÁO một vị trí >70% trọng số")
        :juce::String())
-    :juce::String::fromUTF8("\nNhiều vị trí: ")+mr.error;}
+    :juce::String::fromUTF8("\nNhiều vị trí: ")+mr.error
+     +(mr.excluded.isEmpty()?juce::String()
+       :juce::String::fromUTF8(", loại: ")+mr.excluded.joinIntoString("; "));
+   // Trong so/repeat vao solver that: >=2 vi tri dung trace gop
+   // (da theo trong so x coherence, chuan hoa anchor); 1 vi tri
+   // dung trace dau tien weight>0, repeat/weight0 bi loai.
+   std::vector<mn::PeqTraceInput> solver;
+   if(mr.valid)solver.push_back(
+    {juce::String::fromUTF8("Gộp ")+juce::String(mr.usedPositions)
+     +juce::String::fromUTF8(" vị trí"),mr.combined});
+   else for(auto&it:mp){
+    if(it.weight==0)continue;
+    bool dup=false;for(auto&c:solver)if(c.name==it.label)dup=true;
+    if(!dup)solver.push_back({it.label,it.frame});}
+   if(solver.empty()){result={};
+    result.error=juce::String::fromUTF8(
+     "Mọi vị trí đều trọng số 0/loại, chưa tính Auto PEQ.");
+    info.setText(result.error+multiSummary321,
+     juce::dontSendNotification);resized();return;}
+   chosen=solver;}
   int maxPoints=selId(maxPointsBox,1,8,8);
   targetType=autoPeqTargetFromId(selId(targetBox,1,4,1));
   if(targetType==2){ // House tuy bien: parse strict nhu PEQ (M2),
@@ -1113,6 +1224,7 @@ struct AutoPeqDialog final:juce::Component{
     for(size_t i=0;i<result.excludedTraces.size();++i)
      s+=(i?"; ":"")+result.excludedTraces[i];}
    for(auto&w:result.warnings)s+="\n"+w;
+   s+=multiSummary321;
    info.setText(s,juce::dontSendNotification);resized();return;}
   juce::String s=U("Target ")+result.targetName+U(" | trace neo ")+result.anchorName
    +U(" | dB tương đối Ref 1 kHz (Ref neo ")+uiNum(result.anchorRefDb,1)+U(" dB)")
@@ -1229,7 +1341,7 @@ struct AutoPeqDialog final:juce::Component{
   for(int i=0;i<nTog;++i){
    int col=twoCol?i%2:0,row=twoCol?i/2:i;
    int cw=twoCol?top.getWidth()/2:top.getWidth();
-   traceToggles[i].setBounds(top.getX()+col*cw,top.getY()+row*L.togRowH,cw-4,L.togRowH-2);}
+   traceToggles[i].setBounds(top.getX()+col*cw,top.getY()+row*L.togRowH,cw*3/4-4,L.togRowH-2);weightEd[i].setBounds(top.getX()+col*cw+cw*3/4,top.getY()+row*L.togRowH,cw/4-4,L.togRowH-2);}
   if(L.ctrlRows==2){
    layoutRow(a.removeFromTop(L.rowH),{{&targetBox,3},{&houseDbLab,2},{&houseDbEd,1},{&houseCornerLab,2},{&houseCornerEd,1},{&loadTargetButton,2},{&savePresetButton,2}});
    layoutRow(a.removeFromTop(L.rowH),{{&maxPointsBox,2},{&runButton,2},{&applyButton,2},{&exportTextButton,1},{&exportCsvButton,1},{&closeButton,1}});
@@ -7232,14 +7344,20 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&back.points.size()==5
    &&std::abs(back.points[0].second-4.65)<0.005;
   TargetPreset321 bad;juce::String badErr;
+  TargetPreset321 house321;juce::String houseErr;
+  bool houseOk=currentTargetPreset321(1,6,60,{}, {},1.0,house321,houseErr)
+   &&house321.name=="House +6 dB"&&house321.points[0].second>1.0;
   bool rejected=!parseTargetPreset321(
+    "# Make Noise target v1\n# name: X\n# version: 1\n"
+    "hz,db\n100,0\n1000,0\n",bad,badErr)
+   &&!parseTargetPreset321(
     "# Make Noise target v1\n# name: X\n# version: 2\n"
     "# unit: Hz,dB\nhz,db\n100,0\n100,1\n",bad,badErr)
    &&!parseTargetPreset321(
     "# Make Noise target v1\n# name: X\n# version: 1\n"
     "# unit: Hz,dB\nhz,db\n100,NaN\n1000,0\n",bad,badErr);
   check("hàng 113 CI321 target preset v1 lưu nạp strict",
-   saved&&rejected);
+   saved&&rejected&&houseOk);
   auto synth321=[](double peak){
    mn::TFFrame f;f.valid=true;
    for(int i=0;i<=240;++i){
@@ -7251,19 +7369,27 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    return f;};
   std::vector<MultiPos321> mp321{
    {juce::String::fromUTF8("P1-trục [DỮ LIỆU MẪU]"),false,4.0,synth321(6)},
-   {juce::String::fromUTF8("P2-trái [DỮ LIỆU MẪU]"),false,0.25,synth321(0)},
+   {juce::String::fromUTF8("P2-trái [DỮ LIỆU MẪU]"),false,0.25,synth321(3)},
    {juce::String::fromUTF8("P3-phải [DỮ LIỆU MẪU]"),false,0.25,synth321(-3)},
    {juce::String::fromUTF8("P1-trục [DỮ LIỆU MẪU]"),true,1.0,synth321(6)}};
   auto mr321=combineMultiPos321(mp321);
   auto single321=combineMultiPos321({mp321[0]});
   auto badW321=mp321;badW321[0].weight=5.0;
+  auto eq321=mp321;for(auto&it:eq321)it.weight=1.0;
+  eq321.pop_back();auto mrEq321=combineMultiPos321(eq321);
+  double at250321=0,coh250321=0;
+  bool interpOk=mrEq321.valid
+   &&interpFrame321(mrEq321.combined,250.0,at250321,coh250321);
   check("hàng 114 CI321 nhiều vị trí trọng số dispersion",
    mr321.valid&&mr321.usedPositions==3&&mr321.repeatCount==1
    &&mr321.warnDominant&&mr321.maxWeightSharePct>70.0
    &&mr321.dispersionMedianDb>0&&mr321.dispersionP90Db
      >=mr321.dispersionMedianDb
    &&mr321.combined.centerHz.size()>=40
-   &&!single321.valid&&!combineMultiPos321(badW321).valid);
+   &&!single321.valid&&!combineMultiPos321(badW321).valid
+   &&interpOk&&std::abs(at250321-3.34)<0.15
+   &&mr321.coveragePoints>=40&&mr321.worstLabel.isNotEmpty()
+   &&!mr321.excluded.isEmpty());
   dir321.deleteRecursively();}
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
