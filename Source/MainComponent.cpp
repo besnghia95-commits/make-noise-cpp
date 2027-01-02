@@ -6796,6 +6796,148 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     &&restoreDlg.info.getText().contains(
       juce::String::fromUTF8("Restore: đã về trạng thái gốc")));}
   dir318.deleteRecursively();}
+ { // CI319 hang 90/92/93/94/95/99/100: assert that tren production
+  // dialog/editor/nut/helper; trace la du lieu mau, chua chung minh
+  // chuot/modal/popup/DPI/soundcard/file nguoi dung qua chooser.
+  auto dir319=juce::File::getSpecialLocation(
+   juce::File::tempDirectory).getChildFile("mn-ci319");
+  dir319.createDirectory();
+  {mn::TFFrame frame;frame.valid=true;
+   for(int i=0;i<=240;++i){
+    double hz=40.0*std::pow(400.0,i/240.0);
+    frame.centerHz.push_back(hz);
+    frame.magDb.push_back(
+     8.0*std::exp(-std::pow(std::log2(hz/250.0),2.0)));
+    frame.phaseDeg.push_back(0.0);frame.coherence.push_back(0.95);}
+   AutoPeqDialog dlg({{"[TF] Mau CI319",frame}});
+   dlg.targetBox.setSelectedId(1,juce::dontSendNotification);
+   dlg.runButton.onClick();
+   bool flat=dlg.result.valid&&!dlg.result.points.empty()
+    &&dlg.targetType==0&&dlg.targetBox.getText()=="Target Flat 0 dB";
+   dlg.targetBox.setSelectedId(2,juce::dontSendNotification);
+   dlg.applyButton.onClick();
+   check("hàng 90 CI319 Auto PEQ target Flat stale House",
+    flat&&dlg.info.getText()==juce::String::fromUTF8(
+     "Target đã đổi sau lần tính: bấm Tính Auto PEQ lại trước khi áp dụng/xuất"));
+   dlg.targetBox.setSelectedId(1,juce::dontSendNotification);
+   dlg.hzEd[0].setText("250,0",juce::dontSendNotification);
+   dlg.gainEd[0].setText("-3,5",juce::dontSendNotification);
+   dlg.qEd[0].setText("1,5",juce::dontSendNotification);
+   dlg.applyButton.onClick();
+   bool edited=dlg.result.valid&&!dlg.result.points.empty()
+    &&std::abs(dlg.result.points[0].hz-250.0)<1e-9
+    &&std::abs(dlg.result.points[0].gainDb+3.5)<1e-9
+    &&std::abs(dlg.result.points[0].q-1.5)<1e-9;
+   dlg.gainEd[0].setText("99",juce::dontSendNotification);
+   dlg.applyButton.onClick();
+   check("hàng 92 CI319 Auto PEQ sửa tay dấu phẩy chặn gain",
+    edited&&std::abs(dlg.result.points[0].gainDb+3.5)<1e-9
+    &&dlg.info.getText().contains(juce::String::fromUTF8(
+     "PEQ1: gain nhập sai hoặc ngoài khoảng -15..+15 dB")));
+   auto txt=mn::peqExportText(dlg.result);
+   auto csv=mn::peqExportCsv(dlg.result);
+   auto txtFile=dir319.getChildFile("auto-peq.txt");
+   auto csvFile=dir319.getChildFile("auto-peq.csv");
+   bool exported=writeAtomicText(txtFile,txt)
+    &&writeAtomicText(csvFile,csv)
+    &&txtFile.loadFileAsString()==txt
+    &&csvFile.loadFileAsString()==csv&&csv.contains("250");
+   mn::Curve curve;juce::String err;
+   bool loaded=mn::parseCurveCsv(
+     "100,3\n1000,0\n10000,0\n",curve,err);
+   int targetId=peqTargetIdAfterLoad(1,loaded);
+   mn::Curve bad;juce::String badErr;
+   bool rejected=!mn::parseCurveCsv(
+     "1000,99\n2000,0\n",bad,badErr)&&badErr.isNotEmpty();
+   check("hàng 93 CI319 Auto PEQ export nạp Target CSV",
+    exported&&loaded&&curve.size()==3
+    &&std::abs(mn::curveDbAt(curve,100.0)-3.0)<1e-9
+    &&targetId==4&&rejected
+    &&peqTargetIdAfterLoad(targetId,false)==4);}
+  {auto mkTrace=[](const char*name){
+    mn::AlignTrace tr;tr.name=name;tr.frame.valid=true;
+    tr.frame.centerHz={40,100,1000,10000};
+    tr.frame.magDb={0,0,0,0};tr.frame.phaseDeg={0,0,0,0};
+    tr.frame.coherence={0.95,0.95,0.95,0.95};return tr;};
+   std::vector<mn::AlignTrace> traces{
+    mkTrace("Sub CI319"),mkTrace("Mid CI319"),
+    mkTrace("Top CI319")};
+   GiaoThoaDialog dlg(traces,{}, {});
+   dlg.sub3Box.setSelectedId(2,juce::sendNotificationSync);
+   dlg.mid3Box.setSelectedId(2,juce::sendNotificationSync);
+   dlg.top3Box.setSelectedId(4,juce::sendNotificationSync);
+   dlg.xover3Btn.onClick();
+   bool subDup=dlg.info.getText().contains(juce::String::fromUTF8(
+    "3 vai phải là 3 trace khác nhau, đang chọn trùng"));
+   dlg.mid3Box.setSelectedId(3,juce::sendNotificationSync);
+   dlg.xover3Btn.onClick();
+   check("hàng 94 CI319 X-over Sub khác Mid Top",
+    subDup&&!dlg.info.getText().contains(juce::String::fromUTF8(
+     "đang chọn trùng"))
+    &&dlg.sub3Box.getSelectedId()==2
+    &&dlg.mid3Box.getSelectedId()==3
+    &&dlg.top3Box.getSelectedId()==4);
+   dlg.top3Box.setSelectedId(2,juce::sendNotificationSync);
+   dlg.xover3Btn.onClick();
+   bool topDup=dlg.info.getText().contains(juce::String::fromUTF8(
+    "3 vai phải là 3 trace khác nhau, đang chọn trùng"));
+   dlg.top3Box.setSelectedId(4,juce::sendNotificationSync);
+   dlg.xover3Btn.onClick();
+   check("hàng 95 CI319 X-over Top khác Sub Mid",
+    topDup&&!dlg.info.getText().contains(juce::String::fromUTF8(
+     "đang chọn trùng"))
+    &&dlg.sub3Box.getSelectedId()==2
+    &&dlg.mid3Box.getSelectedId()==3
+    &&dlg.top3Box.getSelectedId()==4);}
+  {auto synth=[](int kind,double delayMs){
+    mn::TFFrame f;f.valid=true;
+    for(int i=0;i<=240;++i){
+     double hz=20.0*std::pow(1000.0,i/240.0);
+     double fullMag=-10.0*std::log10(1.0+std::pow(100.0/hz,4.0));
+     double subMag=-10.0*std::log10(1.0+std::pow(hz/100.0,4.0));
+     double ph=-360.0*hz*delayMs/1000.0;
+     while(ph>180.0)ph-=360.0;while(ph<=-180.0)ph+=360.0;
+     f.centerHz.push_back(hz);
+     f.magDb.push_back(kind==0?fullMag:subMag);
+     f.phaseDeg.push_back(ph);f.coherence.push_back(0.95);}
+    return f;};
+   std::vector<mn::AlignTrace> traces{
+    {"Full mau CI319",synth(0,0.0)},
+    {"Sub mau CI319",synth(1,0.28)},
+    {"Tong mau CI319",synth(0,0.14)}};
+   GiaoThoaDialog dlg(traces,{}, {});
+   dlg.fullBox.setSelectedId(2,juce::sendNotificationSync);
+   dlg.subBox.setSelectedId(3,juce::sendNotificationSync);
+   dlg.manTopEd.setText("99,100",juce::dontSendNotification);
+   dlg.manSubEd.setText("99,100",juce::dontSendNotification);
+   dlg.manTgl.setToggleState(true,juce::dontSendNotification);
+   dlg.xoverBtn.onClick();
+   bool invalid=dlg.info.getText().contains(juce::String::fromUTF8(
+     "ô mã,Fc chưa hợp lệ"))&&dlg.graph.manHz.empty();
+   dlg.manTopEd.setText("24,100",juce::dontSendNotification);
+   dlg.manSubEd.setText("24,100",juce::dontSendNotification);
+   dlg.xoverBtn.onClick();
+   bool manual=dlg.info.getText().contains(juce::String::fromUTF8(
+     "Chỉnh tay X-over mô phỏng thật"))
+    &&!dlg.graph.manHz.empty()
+    &&dlg.graph.manHz.size()==dlg.graph.manDb.size();
+   std::vector<std::array<double,3>> points;
+   for(size_t i=0;i<dlg.graph.manHz.size();++i)
+    points.push_back({dlg.graph.manHz[i],dlg.graph.manDb[i],0.95});
+   auto rms=xoverManualSimRms(points);
+   juce::String rmsText=juce::String::fromUTF8("RMS 50–250Hz ")
+    +juce::String(rms.rmsDb,2)
+    +juce::String::fromUTF8(
+     "dB, delay/đảo cực giữ phương án tốt nhất");
+   bool rmsOk=manual&&rms.cnt>0&&dlg.info.getText().contains(rmsText);
+   dlg.manTgl.setToggleState(false,juce::dontSendNotification);
+   dlg.xoverBtn.onClick();
+   check("hàng 99 CI319 X-over chỉnh tay tick mô phỏng",
+    invalid&&manual&&dlg.graph.manHz.empty()
+    &&dlg.graph.manDb.empty());
+   check("hàng 100 CI319 X-over RMS mô phỏng khớp info",
+    rmsOk);}
+  dir319.deleteRecursively();}
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
