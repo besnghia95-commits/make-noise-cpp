@@ -6549,12 +6549,12 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    for(double v:{-40.0,-20.0,-10.0,-35.0,
         std::numeric_limits<double>::quiet_NaN()})
     peak=peakHoldNext(peak,v);
-   juce::Image img(juce::Image::RGB,120,60,true);
-   juce::Graphics g(img);g.fillAll(juce::Colours::black);
+   juce::Image img(juce::Image::ARGB,120,60,true);
+   {juce::Graphics g(img);g.fillAll(juce::Colours::black);
    g.setColour(juce::Colours::darkgrey);
    g.fillRect(10,35,100,10); // cot hien tai -35 dB
    g.setColour(juce::Colours::yellow);
-   g.fillRect(10,20,100,3); // thanh vang Peak 3 px
+   g.fillRect(10,20,100,3);} // thanh vang Peak 3 px
    int yellow=0,rowAbove=0;
    for(int y=0;y<60;++y)for(int x=0;x<120;++x){
     bool isYellow=(img.getPixelAt(x,y).getARGB()&0x00ffffff)==(juce::Colours::yellow.getARGB()&0x00ffffff);
@@ -6568,8 +6568,8 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    fr.coherence={1,1,1,1,1};
    bool added=store.addToHistory(fr,"CI317 Phase",
     mn::CaptureStore::kindTF);
-   juce::Image img(juce::Image::RGB,120,80,true);
-   juce::Graphics g(img);g.fillAll(juce::Colours::black);
+   juce::Image img(juce::Image::ARGB,120,80,true);
+   {juce::Graphics g(img);g.fillAll(juce::Colours::black);
    g.setColour(juce::Colours::cyan);
    auto pt=[&](int i){return juce::Point<float>(
     10.0f+20.0f*(float)i,40.0f-(float)fr.phaseDeg[(size_t)i]/10.0f);};
@@ -6577,7 +6577,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     if(std::abs(fr.phaseDeg[(size_t)i]-fr.phaseDeg[(size_t)i-1])<=180.0)
      g.drawLine({pt(i-1),pt(i)},2.0f);
    for(int i=0;i<5;++i)g.fillEllipse(
-    juce::Rectangle<float>(4.0f,4.0f).withCentre(pt(i)));
+    juce::Rectangle<float>(4.0f,4.0f).withCentre(pt(i)));}
    int jumpPixels=0,normalPixels=0;
    for(int y=0;y<80;++y)for(int x=0;x<120;++x)
     if((img.getPixelAt(x,y).getARGB()&0x00ffffff)==(juce::Colours::cyan.getARGB()&0x00ffffff)){
