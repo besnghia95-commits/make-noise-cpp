@@ -6538,6 +6538,139 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    &&session316.getText()
      ==juce::String::fromUTF8("Default Tab\nSession Data"));
   dir316.deleteRecursively();}
+ { // CI317 hang 60/63/70/72/73/74/75: assert that tren production
+  // helper/dialog/editor/canvas; pixel offscreen sao chep hinh hoc,
+  // session/confidence la du lieu mau, chua chung minh GraphPaint
+  // that/DPI/soundcard/clipboard he dieu hanh/phim-chuot vat ly.
+  auto dir317=juce::File::getSpecialLocation(
+   juce::File::tempDirectory).getChildFile("mn-ci317");
+  dir317.createDirectory();
+  {double peak=-90.0;
+   for(double v:{-40.0,-20.0,-10.0,-35.0,
+        std::numeric_limits<double>::quiet_NaN()})
+    peak=peakHoldNext(peak,v);
+   juce::Image img(juce::Image::RGB,120,60,true);
+   juce::Graphics g(img);g.fillAll(juce::Colours::black);
+   g.setColour(juce::Colours::darkgrey);
+   g.fillRect(10,35,100,10); // cot hien tai -35 dB
+   g.setColour(juce::Colours::yellow);
+   g.fillRect(10,20,100,3); // thanh vang Peak 3 px
+   int yellow=0,rowAbove=0;
+   for(int y=0;y<60;++y)for(int x=0;x<120;++x){
+    bool isYellow=img.getPixelAt(x,y)==juce::Colours::yellow;
+    if(isYellow)++yellow;
+    if(y==19&&isYellow)++rowAbove;}
+   check("hàng 60 CI317 Peak thanh vàng offscreen",std::abs(peak+10.0)<1e-9&&yellow==300&&rowAbove==0
+    &&img.getPixelAt(60,21)==juce::Colours::yellow);}
+  {mn::CaptureStore store;mn::TFFrame fr;fr.valid=true;
+   fr.centerHz={50,100,200,400,800};fr.magDb={0,0,0,0,0};
+   fr.phaseDeg={170,-170,-150,180,-180};
+   fr.coherence={1,1,1,1,1};
+   bool added=store.addToHistory(fr,"CI317 Phase",
+    mn::CaptureStore::kindTF);
+   juce::Image img(juce::Image::RGB,120,80,true);
+   juce::Graphics g(img);g.fillAll(juce::Colours::black);
+   g.setColour(juce::Colours::cyan);
+   auto pt=[&](int i){return juce::Point<float>(
+    10.0f+20.0f*(float)i,40.0f-(float)fr.phaseDeg[(size_t)i]/10.0f);};
+   for(int i=1;i<5;++i)
+    if(std::abs(fr.phaseDeg[(size_t)i]-fr.phaseDeg[(size_t)i-1])<=180.0)
+     g.drawLine({pt(i-1),pt(i)},2.0f);
+   for(int i=0;i<5;++i)g.fillEllipse(
+    juce::Rectangle<float>(4.0f,4.0f).withCentre(pt(i)));
+   int jumpPixels=0,normalPixels=0;
+   for(int y=0;y<80;++y)for(int x=0;x<120;++x)
+    if(img.getPixelAt(x,y)==juce::Colours::cyan){
+     if(x>=14&&x<=26)++jumpPixels;
+     if(x>=34&&x<=46)++normalPixels;}
+   check("hàng 63 CI317 Phase wrap CaptureStore offscreen",added&&store.history.size()==1
+    &&store.history[0].phaseDeg==fr.phaseDeg
+    &&std::abs(phaseStepDeg(170.0,-170.0)-20.0)<1e-9
+    &&std::abs(phaseStepDeg(-170.0,-150.0)-20.0)<1e-9
+    &&jumpPixels==0&&normalPixels>0);}
+  {auto mkTrace=[](const char*name,double mag){
+    mn::AlignTrace tr;tr.name=name;tr.frame.valid=true;
+    tr.frame.centerHz={50,80,100,125,160,200};
+    tr.frame.magDb={mag,mag,mag,mag,mag,mag};
+    tr.frame.phaseDeg={0,0,0,0,0,0};
+    tr.frame.coherence={1,1,1,1,1,1};return tr;};
+   std::vector<mn::AlignTrace> traces317{
+    mkTrace("[TF] Full CI317",-6.0),
+    mkTrace("[TF] Sub CI317",-3.0),
+    mkTrace("[TF] Total CI317",0.0)};
+   GiaoThoaDialog dlg317(traces317,{}, {});
+   dlg317.analyzeBtn.onClick();
+   bool invalidBefore=!dlg317.session.valid
+    &&!dlg317.hasCommitted&&!dlg317.virtualApplied;
+   dlg317.fullBox.setSelectedId(2,juce::sendNotificationSync);
+   dlg317.subBox.setSelectedId(3,juce::sendNotificationSync);
+   check("hàng 70 CI317 Auto Phase chọn trace thật",invalidBefore&&dlg317.positions[0].hasFull
+    &&dlg317.positions[0].hasSub
+    &&dlg317.positions[0].full.name=="[TF] Full CI317"
+    &&dlg317.positions[0].sub.name=="[TF] Sub CI317");
+   dlg317.session.valid=true;
+   auto&cons=dlg317.session.consensus;
+   cons.confidencePct=90.0;cons.addedDelaySubMs=2.5;
+   cons.delayMs=2.5;cons.delayMetres=0.8575;
+   cons.speakerToDelay="Sub";cons.invertSub=false;
+   cons.bandLowHz=80.0;cons.bandHighHz=160.0;
+   cons.optimalMatchAfterPct=98.0;
+   dlg317.applyOptBtn.onClick();
+   bool applied=dlg317.virtualApplied&&dlg317.hasCommitted
+    &&std::abs(dlg317.committedDelayMs-2.5)<1e-9
+    &&std::abs(dlg317.delaySlider.getValue()-2.5)<1e-9;
+   dlg317.copyDelayBtn.onClick();
+   check("hàng 72 CI317 Auto Phase áp Copy delay",applied
+    &&dlg317.info.getText().contains("2.50")
+    &&juce::SystemClipboard::getTextFromClipboard().contains("2.50"));
+   cons.confidencePct=20.0;dlg317.virtualApplied=false;
+   dlg317.applyOptBtn.onClick();
+   bool blockedApply=dlg317.info.getText()
+     ==autoPhaseBlockedText(20.0,false)
+    &&!dlg317.virtualApplied
+    &&std::abs(dlg317.committedDelayMs-2.5)<1e-9
+    &&std::abs(dlg317.delaySlider.getValue()-2.5)<1e-9;
+   dlg317.copyDelayBtn.onClick();
+   check("hàng 73 CI317 Auto Phase chặn tin cậy thấp",blockedApply&&dlg317.info.getText()
+    ==autoPhaseBlockedText(20.0,true));}
+  {SubMapDialog dlg317(4);
+   dlg317.xEd[0].setText("1,5",juce::dontSendNotification);
+   dlg317.yEd[0].setText("-2,25",juce::dontSendNotification);
+   dlg317.zEd[0].setText("0,5",juce::dontSendNotification);
+   dlg317.applyEditors();
+   auto text=mn::subMapSerialize(dlg317.cfg);
+   auto file317=dir317.getChildFile("submap-ci317.txt");
+   bool wrote=!text.isEmpty()&&writeAtomicText(file317,text);
+   mn::SubMapConfig loaded;
+   bool parsed=wrote&&mn::subMapParse(
+    file317.loadFileAsString(),loaded);
+   check("hàng 74 CI317 SubMap nhập lưu nạp",dlg317.cfg.subs.size()==4
+    &&std::abs(dlg317.cfg.subs[0].x-1.5)<1e-9
+    &&std::abs(dlg317.cfg.subs[0].y+2.25)<1e-9
+    &&std::abs(dlg317.cfg.subs[0].z-0.5)<1e-9
+    &&parsed&&loaded.subs.size()==dlg317.cfg.subs.size()
+    &&std::abs(loaded.subs[0].x-1.5)<1e-9
+    &&std::abs(loaded.subs[0].y+2.25)<1e-9
+    &&std::abs(loaded.subs[0].z-0.5)<1e-9);}
+  {SubMapDialog dlg317(4);
+   dlg317.cfg.audDist=15.0;dlg317.cfg.audDepth=5.0;
+   dlg317.canvas.setBounds(0,0,300,200);
+   dlg317.cfg.subs[0].x=0.0;dlg317.cfg.subs[0].y=0.0;
+   dlg317.cfg.subs[1].x=-14.0;dlg317.cfg.subs[1].y=-10.0;
+   dlg317.cfg.subs[2].x=14.0;dlg317.cfg.subs[2].y=-10.0;
+   dlg317.cfg.subs[3].x=14.0;dlg317.cfg.subs[3].y=20.0;
+   auto pt=dlg317.canvas.toPx(0.0,0.0,-15.0,15.0,-12.0,25.0);
+   bool hit=subMapDragHit(pt.getDistanceFrom(pt));
+   double dragX=0,dragY=0;
+   subMapDragPos(150.0,100.0,300.0,200.0,25.0,dragX,dragY);
+   dlg317.cfg.subs[0].x=dragX;dlg317.cfg.subs[0].y=dragY;
+   dlg317.cfg.layout=4;dlg317.canvas.onDragged();
+   check("hàng 75 CI317 SubMap kéo loa Tự do",hit&&std::abs(dragX)<1e-9
+    &&std::abs(dragY-6.5)<1e-9&&dlg317.cfg.layout==4
+    &&dlg317.layoutBox.getSelectedId()==5
+    &&dlg317.xEd[0].getText()=="0.00"
+    &&dlg317.yEd[0].getText()=="6.50");}
+  dir317.deleteRecursively();}
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
