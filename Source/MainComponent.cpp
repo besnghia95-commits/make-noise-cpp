@@ -6277,6 +6277,128 @@ bool engineCardVisibilitySelfTest(juce::String& log){
      "Vùng Hz không hợp lệ: nhập dạng 100-600, cần 10≤đầu<cuối≤40000"));}
 }
 }
+
+ { // CI315: Group Delay/Flat/House/slope + dropdown TF that.
+  auto dir315=juce::File::getSpecialLocation(juce::File::tempDirectory)
+   .getChildFile("mn-ci315");dir315.createDirectory();
+  {mn::TFFrame fr;fr.valid=true;
+   fr.centerHz={50,100,200,300,400,500,600,700,800,1000};
+   fr.magDb={0,0,0,0,0,
+    std::numeric_limits<double>::quiet_NaN(),0,0,0,0};
+   fr.phaseDeg={-162,-180,144,108,72,36,0,-36,-72,-144};
+   fr.coherence.assign(10,0.9);
+   double lo=0,hi=0;dragRegionBounds(800,100,lo,hi);
+   std::vector<double>hzList,mags,phaseHz,phases;
+   for(size_t k=0;k<fr.centerHz.size()&&k<fr.magDb.size();++k){
+    double hz=fr.centerHz[k];
+    if(hz<lo||hz>hi||!std::isfinite(fr.magDb[k]))continue;
+    hzList.push_back(hz);mags.push_back(fr.magDb[k]);
+    if(k<fr.phaseDeg.size()&&std::isfinite(fr.phaseDeg[k])){
+     phases.push_back(fr.phaseDeg[k]);phaseHz.push_back(hz);}}
+   double gd=0;bool gdOk=regionGroupDelayMs(phaseHz,phases,gd);
+   check("hàng 30 CI315 Group Delay lọc NaN qua biên Phase",
+    lo==100&&hi==800&&hzList.size()==7&&phaseHz.size()==7
+    &&phases[0]==-180&&phases[1]==144&&phases[2]==108
+    &&gdOk&&std::abs(gd-1.0)<0.01);}
+  mn::CaptureStore store315,loaded315;juce::String err315;
+  mn::TFFrame fr315;fr315.valid=true;
+  fr315.centerHz={125,250,500,1000,2000};
+  fr315.magDb={0,1,2,3,4};fr315.phaseDeg.assign(5,0);
+  fr315.coherence.assign(5,0.9);
+  auto szs315=dir315.getChildFile("region.szs");
+  bool loadedOk315=store315.addToHistory(fr315,"[TF] CI315 MAU",
+    mn::CaptureStore::kindTF)
+   &&store315.saveSessionSzsAtomic(szs315,&err315)
+   &&loaded315.loadSessionSzsFile(szs315,&err315)
+   &&loaded315.history.size()==1
+   &&loaded315.kindAt(0)==mn::CaptureStore::kindTF;
+  double lo315=0,hi315=0;dragRegionBounds(2000,125,lo315,hi315);
+  std::vector<double>hz315,mag315;
+  if(loadedOk315)
+   for(size_t k=0;k<loaded315.history[0].centerHz.size()
+       &&k<loaded315.history[0].magDb.size();++k){
+    double hz=loaded315.history[0].centerHz[k];
+    if(hz<lo315||hz>hi315
+       ||!std::isfinite(loaded315.history[0].magDb[k]))continue;
+    hz315.push_back(hz);mag315.push_back(loaded315.history[0].magDb[k]);}
+  auto st315=calcRegionStats(hz315,mag315);
+  check("hàng 37 CI315 Flat RMS store lưu nạp kéo ngược",
+   loadedOk315&&lo315==125&&hi315==2000&&st315.n==5
+   &&std::abs(st315.magAvg-2.23)<0.01
+   &&std::abs(st315.flatRms-1.43)<0.01);
+  check("hàng 38 CI315 House RMS store lưu nạp kéo ngược",
+   loadedOk315&&st315.n==5&&std::abs(st315.houseRms-1.85)<0.01);
+  check("hàng 39 CI315 phần trăm ±3dB Flat House",
+   loadedOk315&&st315.n==5&&st315.flatIn3Pct==100
+   &&st315.houseIn3Pct==80);
+  check("hàng 40 CI315 slope hồi quy log2 store thật",
+   loadedOk315&&st315.n==5&&std::abs(st315.slopeDbOct-1.0)<0.01);
+  juce::ComboBox mid315,bot315;
+  mid315.addItemList({tfFrameOrderLabel(1,0),tfFrameOrderLabel(1,1),
+   tfFrameOrderLabel(1,2),tfFrameOrderLabel(1,3)},1);
+  bot315.addItemList({tfFrameOrderLabel(2,0),tfFrameOrderLabel(2,1),
+   tfFrameOrderLabel(2,2),tfFrameOrderLabel(2,3)},1);
+  int midType315=0,botType315=0;
+  mid315.onChange=[&]{midType315=tfPaneTypeFromSelectedId(
+   1,mid315.getSelectedId());};
+  bot315.onChange=[&]{botType315=tfPaneTypeFromSelectedId(
+   2,bot315.getSelectedId());};
+  bool ok46=mid315.getNumItems()==4&&bot315.getNumItems()==4;
+  const int midTypes315[4]={1,5,6,2};
+  const int botTypes315[4]={2,5,1,6};
+  for(int i=0;i<4;++i){
+   ok46=ok46&&mid315.getItemId(i)==i+1&&bot315.getItemId(i)==i+1
+    &&mid315.getItemText(i)==tfFrameOrderLabel(1,i)
+    &&bot315.getItemText(i)==tfFrameOrderLabel(2,i);
+   mid315.setSelectedId(i+1,juce::dontSendNotification);
+   if(mid315.onChange)mid315.onChange();
+   bot315.setSelectedId(i+1,juce::dontSendNotification);
+   if(bot315.onChange)bot315.onChange();
+   ok46=ok46&&midType315==midTypes315[i]
+    &&botType315==botTypes315[i]
+    &&mid315.getText()==tfFrameOrderLabel(1,i)
+    &&bot315.getText()==tfFrameOrderLabel(2,i);}
+  check("hàng 46 CI315 ComboBox dropdown TF thứ tự onChange",ok46);
+  mid315.setSelectedId(4,juce::dontSendNotification);
+  if(mid315.onChange)mid315.onChange();
+  bot315.setSelectedId(3,juce::dontSendNotification);
+  if(bot315.onChange)bot315.onChange();
+  auto obj315=new juce::DynamicObject();
+  obj315->setProperty("tfFrameType1",midType315);
+  obj315->setProperty("tfFrameType2",botType315);
+  auto json315=dir315.getChildFile("dropdown.json");
+  bool saved315=writeAtomicText(json315,
+   juce::JSON::toString(juce::var(obj315)));
+  auto parsed315=juce::JSON::parse(json315.loadFileAsString());
+  int loadedMid315=tfFrameTypeLoaded(1,
+   (int)parsed315.getProperty("tfFrameType1",1));
+  int loadedBot315=tfFrameTypeLoaded(2,
+   (int)parsed315.getProperty("tfFrameType2",2));
+  juce::ComboBox midLoaded315,botLoaded315;
+  midLoaded315.addItemList({tfFrameOrderLabel(1,0),
+   tfFrameOrderLabel(1,1),tfFrameOrderLabel(1,2),
+   tfFrameOrderLabel(1,3)},1);
+  botLoaded315.addItemList({tfFrameOrderLabel(2,0),
+   tfFrameOrderLabel(2,1),tfFrameOrderLabel(2,2),
+   tfFrameOrderLabel(2,3)},1);
+  midLoaded315.setSelectedId(tfFrameIndexForType(1,loadedMid315)+1,
+   juce::dontSendNotification);
+  botLoaded315.setSelectedId(tfFrameIndexForType(2,loadedBot315)+1,
+   juce::dontSendNotification);
+  bool labels315=midType315==2&&botType315==1&&saved315
+   &&loadedMid315==2&&loadedBot315==1
+   &&midLoaded315.getText()=="Magnitude"
+   &&botLoaded315.getText()=="Phase";
+  midLoaded315.setSelectedId(
+   tfFrameIndexForType(1,tfFrameTypeLoaded(1,99))+1,
+   juce::dontSendNotification);
+  botLoaded315.setSelectedId(
+   tfFrameIndexForType(2,tfFrameTypeLoaded(2,0))+1,
+   juce::dontSendNotification);
+  check("hàng 47 CI315 dropdown lưu nạp nhãn type sai mặc định",
+   labels315&&midLoaded315.getText()=="Phase"
+   &&botLoaded315.getText()=="Magnitude");
+  dir315.deleteRecursively();}
 }
  // MenuBuilder vong E: 10 check (which sai/id trung/tick/disabled/
  // activeTab/nhan Viet) chay trong suite da dang ky o Main.cpp;
