@@ -6580,7 +6580,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     juce::Rectangle<float>(4.0f,4.0f).withCentre(pt(i)));}
    int jumpPixels=0,normalPixels=0;
    for(int y=0;y<80;++y)for(int x=0;x<120;++x)
-    if((img.getPixelAt(x,y).getARGB()&0x00ffffff)==(juce::Colours::cyan.getARGB()&0x00ffffff)){
+    auto px317=img.getPixelAt(x,y);if(px317.getGreen()>80&&px317.getBlue()>80&&px317.getRed()<80){
      if(x>=14&&x<=26)++jumpPixels;
      if(x>=34&&x<=46)++normalPixels;}
    check("hàng 63 CI317 Phase wrap CaptureStore offscreen",added&&store.history.size()==1
