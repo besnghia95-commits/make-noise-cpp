@@ -6557,11 +6557,11 @@ bool engineCardVisibilitySelfTest(juce::String& log){
    g.fillRect(10,20,100,3); // thanh vang Peak 3 px
    int yellow=0,rowAbove=0;
    for(int y=0;y<60;++y)for(int x=0;x<120;++x){
-    bool isYellow=img.getPixelAt(x,y)==juce::Colours::yellow;
+    bool isYellow=(img.getPixelAt(x,y).getARGB()&0x00ffffff)==(juce::Colours::yellow.getARGB()&0x00ffffff);
     if(isYellow)++yellow;
     if(y==19&&isYellow)++rowAbove;}
    check("hàng 60 CI317 Peak thanh vàng offscreen",std::abs(peak+10.0)<1e-9&&yellow==300&&rowAbove==0
-    &&img.getPixelAt(60,21)==juce::Colours::yellow);}
+    &&(img.getPixelAt(60,21).getARGB()&0x00ffffff)==(juce::Colours::yellow.getARGB()&0x00ffffff));}
   {mn::CaptureStore store;mn::TFFrame fr;fr.valid=true;
    fr.centerHz={50,100,200,400,800};fr.magDb={0,0,0,0,0};
    fr.phaseDeg={170,-170,-150,180,-180};
@@ -6580,7 +6580,7 @@ bool engineCardVisibilitySelfTest(juce::String& log){
     juce::Rectangle<float>(4.0f,4.0f).withCentre(pt(i)));
    int jumpPixels=0,normalPixels=0;
    for(int y=0;y<80;++y)for(int x=0;x<120;++x)
-    if(img.getPixelAt(x,y)==juce::Colours::cyan){
+    if((img.getPixelAt(x,y).getARGB()&0x00ffffff)==(juce::Colours::cyan.getARGB()&0x00ffffff)){
      if(x>=14&&x<=26)++jumpPixels;
      if(x>=34&&x<=46)++normalPixels;}
    check("hàng 63 CI317 Phase wrap CaptureStore offscreen",added&&store.history.size()==1
